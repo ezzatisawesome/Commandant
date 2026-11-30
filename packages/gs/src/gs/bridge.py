@@ -1597,6 +1597,13 @@ class Bridge:
         # single active op (one at a time) and is mav-thread-owned.
         self._mission_queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._mission: dict[str, Any] | None = None
+        # Whether the vehicle was armed at its last HEARTBEAT: arming is when its
+        # fence is read (see the HEARTBEAT handler). None after a reboot.
+        self._was_armed: bool | None = None
+        # The last fence read from the vehicle, handed to every console that
+        # connects later, as the track is: a page opened after the arm-time read
+        # otherwise drew no boundary. Cleared on a reboot.
+        self._last_fence: dict[str, Any] | None = None
 
     # --- MAVLink ingest ------------------------------------------------------
     def _on_reopen(self) -> None:
@@ -1930,6 +1937,8 @@ class Bridge:
     def _broadcast(self, obj: dict[str, Any]) -> None:
         """Fan a message to every client from the mav thread (schedules the actual
         send on the asyncio loop, which owns the websockets)."""
+        if obj.get("type") == "fence":
+            self._last_fence = obj
         loop = self._loop
         if loop is not None:
             loop.call_soon_threadsafe(self._do_broadcast, dumps(obj), obj.get("type", "event"))
@@ -2315,6 +2324,8 @@ class Bridge:
         print(f"[gs] vehicle rebooted (uptime restarted at {boot_ms} ms)")
         # A new run: its track starts here, not where the last one ended.
         self._track.clear()
+        self._was_armed = None
+        self._last_fence = None
         aborted = self._abandon_in_flight("vehicle rebooted")
         # The extra streams have to be re-requested: the new instance is back on
         # PX4's defaults and never saw our SET_MESSAGE_INTERVALs. The backoff
@@ -3376,6 +3387,18 @@ class Bridge:
             self._broadcast({"type": "mission_reached", "seq": msg.seq})
 
         elif t == "HEARTBEAT":
+            # A fence nobody downloaded was drawn nowhere: a console only had one
+            # after pressing Download, so a fence another client uploaded (the
+            # sim puts one up with its mission) never appeared, least of all on
+            # the relay's read-only view, which cannot ask. Read it when the
+            # vehicle arms: PX4 checks the fence before it will arm, so by then
+            # it is the one being enforced. (MISSION_CURRENT's fence_id would say
+            # when it changes, but pymavlink 2.4.50 does not decode it.)
+            armed = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+            if armed and self._was_armed is False:
+                self._mission_queue.put({"kind": "pull", "mtype": MAV_MISSION_TYPE_FENCE,
+                                         "rtype": "fence", "ack_type": "fence_ack"})
+            self._was_armed = armed
             if self._mode_verify:
                 mode = decode_mode(msg.custom_mode)
                 for cid, v in list(self._mode_verify.items()):
@@ -3903,6 +3926,8 @@ class Bridge:
             # reloaded or late page draws the track instead of starting blank.
             if not self.replaying:
                 await self._send(ws, self._track.message())
+                if self._last_fence is not None:
+                    await self._send(ws, self._last_fence)
             self._clients.add(ws)
             try:
                 async for raw in ws:

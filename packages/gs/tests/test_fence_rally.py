@@ -74,11 +74,20 @@ def _fake_px4_upload(port: int, received: dict, seen_type: dict, stop: threading
 
 
 def _fake_px4_download(port: int, items: list[dict], mtype: int, seen_type: dict,
-                       stop: threading.Event) -> None:
+                       stop: threading.Event, arm_after_s: float | None = None) -> None:
+    """Answer downloads; with `arm_after_s`, heartbeat disarmed and then armed."""
     px4 = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}", source_system=1, source_component=1)
     last_hb = 0.0
+    t0 = time.time()
     while not stop.is_set():
-        last_hb = _hb(px4, last_hb)
+        if arm_after_s is None:
+            last_hb = _hb(px4, last_hb)
+        elif time.time() - last_hb > 0.1:
+            armed = time.time() - t0 > arm_after_s
+            px4.mav.heartbeat_send(m.MAV_TYPE_FIXED_WING, m.MAV_AUTOPILOT_PX4,
+                                   m.MAV_MODE_FLAG_SAFETY_ARMED if armed else 0, 0,
+                                   m.MAV_STATE_ACTIVE)
+            last_hb = time.time()
         msg = px4.recv_match(blocking=True, timeout=0.1)
         if msg is None:
             continue
@@ -203,3 +212,36 @@ def test_fence_download_roundtrip(ports):
         stop.set()
 
     assert seen.get("list") == m.MAV_MISSION_TYPE_FENCE, "REQUEST_LIST not on the FENCE plane"
+
+
+def test_fence_pulled_when_the_vehicle_arms(ports):
+    """No client asks: the vehicle arming makes gs read the fence and broadcast
+    it, so a console that never pressed Download still draws it."""
+    items = [{"cmd": m.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, "lat": la, "lon": lo, "p1": 3}
+             for la, lo in ((37.40, -122.20), (37.41, -122.20), (37.41, -122.19))]
+    seen: dict = {}
+    bridge = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{ports['mav']}", json_port=ports["json"], ws_port=ports["ws"])
+    threading.Thread(target=bridge._mav_loop, daemon=True).start()
+    stop = threading.Event()
+    threading.Thread(target=_fake_px4_download,
+                     args=(ports["mav"], items, m.MAV_MISSION_TYPE_FENCE, seen, stop, 1.0),
+                     daemon=True).start()
+
+    async def scenario():
+        serve_task = asyncio.create_task(bridge._serve())
+        await asyncio.sleep(0.4)
+        async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as ws:
+            fence = await _recv_until(ws, lambda x: x.get("type") == "fence")
+            assert fence is not None, "the fence was never read when the vehicle armed"
+            assert fence["count"] == 3 and fence["items"][0]["kind"] == "fence_inclusion"
+        # A console that connects afterwards is handed the same fence at once.
+        async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as late:
+            again = await _recv_until(late, lambda x: x.get("type") == "fence", tries=5)
+            assert again is not None and again["count"] == 3, "a late console got no fence"
+        serve_task.cancel()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        stop.set()
+    assert seen.get("list") == m.MAV_MISSION_TYPE_FENCE
