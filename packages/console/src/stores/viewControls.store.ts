@@ -12,6 +12,10 @@ export const $showHorizPlane = atom(true);
 export const $showClearance = atom(true);
 export const $showWind = atom(false);
 export const $showSun = atom(false);
+// The geofence walls and corners (GeoLayer). On by default, like clearance: a
+// boundary is a safety readout. Hiding it only stops the drawing; the vehicle
+// enforces its fence either way, and edit mode always shows it.
+export const $showFence = atom(true);
 
 // Follow the aircraft (chase camera). A store, not the View panel's own state:
 // the panel unmounts when it closes -- and any press on the globe closes it --

@@ -4,7 +4,7 @@ import { useStore } from "@nanostores/react";
 
 import {
 	$showTriad, $showHorizPlane, $showClearance, $showWind, $showSun, $followAircraft,
-	$exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads,
+	$exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads, $showFence,
 } from "@/stores/viewControls.store";
 import { $aircraftEntityStore } from "@/stores/aircraft.store";
 
@@ -17,6 +17,7 @@ export default function ViewControls() {
 	const showClearance = useStore($showClearance);
 	const showWind = useStore($showWind);
 	const showSun = useStore($showSun);
+	const showFence = useStore($showFence);
 	// Follow (chase camera): a toggle on $followAircraft, applied by Aircraft.tsx
 	// so it outlives this panel (which closes on any press on the globe).
 	const entity = useStore($aircraftEntityStore);
@@ -64,6 +65,10 @@ export default function ViewControls() {
 				<label className="flex items-center gap-2" title="Vertical line to the terrain below, coloured by clearance">
 					<input type="checkbox" checked={showClearance} onChange={(e) => $showClearance.set(e.target.checked)} />
 					Terrain clearance
+				</label>
+				<label className="flex items-center gap-2" title="The fence's walls and corners; the vehicle enforces it whether drawn or not">
+					<input type="checkbox" checked={showFence} onChange={(e) => $showFence.set(e.target.checked)} />
+					Geofence boundaries
 				</label>
 				<label className="flex items-center gap-2" title="Arrow pointing the way the wind blows, scaled by speed">
 					<input type="checkbox" checked={showWind} onChange={(e) => $showWind.set(e.target.checked)} />

@@ -23,7 +23,9 @@ import {
 
 import { $viewerStore } from "@/stores/cesium.store";
 import { IS_VIEW } from "@/lib/envs";
-import { $aircraftStore } from "@/stores/aircraft.store";
+import { $aircraftEntityStore, $aircraftStore } from "@/stores/aircraft.store";
+import { $followAircraft, $showFence } from "@/stores/viewControls.store";
+import { FenceMaterialProperty } from "@/lib/fenceMaterial";
 import { endHandleDrag, setHandleDrag } from "@/stores/drag.store";
 import { openRadiusEntry } from "@/stores/radiusEntry.store";
 import { enuBearing, enuOffset } from "@/lib/enu";
@@ -66,14 +68,49 @@ function fenceColor(kind: FenceItem["kind"]): Color {
 // a height that keeps it meaningful next to the aircraft: tall enough to be a
 // barrier, not so tall it fills the sky.
 const FENCE_BASE_M = 0;
-const FENCE_MIN_TOP_M = 300;
-const FENCE_HEADROOM_M = 150;
+// A fence, not a curtain: 300 m with 150 m of headroom over a 120 m loiter
+// filled the sky from inside the field. It now stands a little above the
+// aircraft, which is all it needs to read as the barrier it flies inside.
+const FENCE_MIN_TOP_M = 120;
+const FENCE_HEADROOM_M = 40;
 
 function fenceCeilingM(): number {
 	const alt = $aircraftStore.get()?.alt;
 	return typeof alt === "number" && Number.isFinite(alt)
 		? Math.max(FENCE_MIN_TOP_M, alt + FENCE_HEADROOM_M)
 		: FENCE_MIN_TOP_M;
+}
+
+// The ceiling in steps, so a static wall is rebuilt when the aircraft climbs
+// past its top rather than on every metre of altitude (the step is part of the
+// layer's structural signature).
+const FENCE_CEILING_STEP_M = 50;
+function fenceCeilingStepM(): number {
+	return Math.ceil(fenceCeilingM() / FENCE_CEILING_STEP_M) * FENCE_CEILING_STEP_M;
+}
+
+// Spacing of the wall's points along the ground (see the wall's positions).
+const FENCE_SAMPLE_M = 10;
+
+/** The closed ring through `pts`, with points every `stepM` along each edge
+ *  and the first point repeated at the end. Straight lines in ECEF: over a few
+ *  hundred metres the chord sags below the ellipsoid by millimetres. */
+function resampleRing(pts: Cartesian3[], stepM: number): Cartesian3[] {
+	const out: Cartesian3[] = [];
+	for (let k = 0; k < pts.length; k++) {
+		const a = pts[k];
+		const b = pts[(k + 1) % pts.length];
+		const n = Math.max(1, Math.ceil(Cartesian3.distance(a, b) / stepM));
+		for (let s = 0; s < n; s++) out.push(Cartesian3.lerp(a, b, s / n, new Cartesian3()));
+	}
+	if (out.length) out.push(Cartesian3.clone(out[0]));
+	return out;
+}
+
+function ringPerimeterM(pts: Cartesian3[]): number {
+	let m = 0;
+	for (let k = 0; k < pts.length; k++) m += Cartesian3.distance(pts[k], pts[(k + 1) % pts.length]);
+	return m;
 }
 
 export default function GeoLayer() {
@@ -110,13 +147,18 @@ export default function GeoLayer() {
 		const rebuild = () => {
 			const sig = $fenceItems.get().map((it) => `${it.seq}:${it.kind}`).join(",")
 				+ "|" + $rallyItems.get().map((it) => it.seq).join(",")
-				// Toggling edit mode adds/removes every grabber, so it is structural.
-				+ `|${editing() ? 1 : 0}`;
+				// Toggling edit mode adds/removes every grabber, so it is structural;
+				// so is hiding the fence.
+				+ `|${editing() ? 1 : 0}|${$showFence.get() ? 1 : 0}`
+				// A static wall is drawn to the ceiling it was built with.
+				+ `|${fenceCeilingStepM()}`;
 			if (sig === structure) return;
 			structure = sig;
 			ents.forEach((e) => $viewer.entities.remove(e));
 			ents = [];
-			const fence = $fenceItems.get();
+			// Hidden from the View panel, nothing of the fence is drawn -- except
+			// while editing it, when a boundary you cannot see cannot be shaped.
+			const fence = $showFence.get() || editing() ? $fenceItems.get() : [];
 			// Live polygon vertices for the run [i, j) of the same kind.
 			const ringPoints = (kind: FenceItem["kind"], i: number, j: number) => {
 				const cur = $fenceItems.get();
@@ -132,8 +174,6 @@ export default function GeoLayer() {
 				const pts = ringPoints(kind, i, j);
 				return pts.length >= 3 ? new PolygonHierarchy(pts) : undefined;
 			};
-			const ringLength = (kind: FenceItem["kind"], i: number, j: number) =>
-				ringPoints(kind, i, j).length;
 
 			// Polygons: each contiguous run of the same polygon kind is one polygon.
 			let i = 0;
@@ -143,9 +183,25 @@ export default function GeoLayer() {
 					let j = i;
 					while (j < fence.length && fence[j].kind === it.kind) j++;
 					const group = fence.slice(i, j);
+					// The run's bounds, fixed now: the callbacks below are evaluated by
+					// Cesium every frame, long after this loop has moved `i` on to the
+					// fence's end -- reading `i`/`j` there gave every one an empty
+					// slice, and the wall was never drawn at all.
+					const i0 = i, j0 = j;
 					if (group.length >= 3) {
 						const col = fenceColor(it.kind);
 						const exclusion = it.kind.includes("exclusion");
+						// Static unless the fence is being edited. A CallbackProperty
+						// geometry is rebuilt by Cesium on EVERY frame, and the wall,
+						// rails, posts and floor were all callbacks, so a fence nobody
+						// was touching was re-tessellated 60 times a second. Outside
+						// edit mode its corners cannot move, so it is built once (and
+						// rebuilt only on a structural change, see `sig`).
+						const live = editing();
+						const prop = <T,>(f: () => T): T | CallbackProperty =>
+							live ? new CallbackProperty(f, false) : f();
+						const corners = () => ringPoints(it.kind, i0, j0);
+						const dense = () => resampleRing(corners(), FENCE_SAMPLE_M);
 						// A fence is a VOLUME the aircraft may not cross, so draw it as
 						// one: a vertical curtain standing on the terrain. A flat ground
 						// outline reads as a drawing on a map; a wall reads as a barrier,
@@ -153,34 +209,55 @@ export default function GeoLayer() {
 						// actually see from the cockpit view.
 						ents.push($viewer.entities.add({
 							wall: {
-								positions: new CallbackProperty(() => {
-									const h = polyPositions(it.kind, i, j)();
-									if (!h) return undefined;
-									// Close the ring so there is no gap in the barrier.
-									const pts = h.positions.slice();
-									if (pts.length) pts.push(pts[0]);
-									return pts;
-								}, false),
+								// Evenly spaced points, not the corners: Cesium spreads a
+								// wall's texture by vertex, so a 300 m edge and a 5 m one
+								// got the same share and the mesh stretched on one and
+								// crushed on the other.
+								positions: prop(() => (corners().length >= 3 ? dense() : undefined)) as never,
 								// Stand the wall from the ground up to the fence ceiling.
-								minimumHeights: new CallbackProperty(() => {
-									const n = ringLength(it.kind, i, j) + 1;
-									return new Array(n).fill(FENCE_BASE_M);
-								}, false),
-								maximumHeights: new CallbackProperty(() => {
-									const n = ringLength(it.kind, i, j) + 1;
-									return new Array(n).fill(fenceCeilingM());
-								}, false),
-								// Exclusion reads as "keep out", so it is more opaque and
-								// more saturated than an inclusion boundary you fly inside.
-								material: col.withAlpha(exclusion ? 0.28 : 0.14),
-								outline: true,
-								outlineColor: col.withAlpha(0.9),
+								minimumHeights: prop(() => new Array(dense().length).fill(FENCE_BASE_M)) as never,
+								maximumHeights: prop(() => new Array(dense().length).fill(fenceCeilingStepM())) as never,
+								// A chain-link mesh with a cutaway toward the aircraft while
+								// the camera follows it (lib/fenceMaterial). Exclusion reads
+								// as "keep out", so its cells are less open than those of an
+								// inclusion boundary you fly inside.
+								material: new FenceMaterialProperty({
+									color: col,
+									cellAlpha: exclusion ? 0.12 : 0.04,
+									perimeterM: () => ringPerimeterM(corners()),
+									heightM: () => fenceCeilingStepM() - FENCE_BASE_M,
+									aircraft: (time) => {
+										if (!$followAircraft.get()) return undefined;
+										return $aircraftEntityStore.get()?.position?.getValue(time);
+									},
+									viewMatrix: () => $viewer.camera.viewMatrix,
+								}),
+								// No outline: it is drawn at every one of the wall's points
+								// (one per FENCE_SAMPLE_M) and along its top, uncut by the
+								// cutaway -- a picket of vertical lines across the view.
+								outline: false,
+							},
+						}));
+						// Where the wall meets the ground: a line traced on the terrain. The
+						// top rail is drawn by the wall's material (lib/fenceMaterial), so
+						// the cutaway removes it with the mesh; corner posts were separate
+						// lines the cutaway could not cut, and are gone for that reason.
+						ents.push($viewer.entities.add({
+							polyline: {
+								positions: prop(() => {
+									const pts = corners();
+									if (pts.length < 3) return undefined;
+									return [...pts, pts[0]];
+								}) as never,
+								width: 4,
+								clampToGround: true,
+								material: col.withAlpha(0.95),
 							},
 						}));
 						// Translucent floor, so the footprint is still legible from above.
 						ents.push($viewer.entities.add({
 							polygon: {
-								hierarchy: new CallbackProperty(polyPositions(it.kind, i, j), false),
+								hierarchy: prop(polyPositions(it.kind, i0, j0)) as never,
 								material: col.withAlpha(exclusion ? 0.16 : 0.07),
 								outline: true,
 								outlineColor: col.withAlpha(0.8),
@@ -416,6 +493,8 @@ export default function GeoLayer() {
 		const unsubF = $fenceItems.subscribe(rebuild);
 		const unsubR = $rallyItems.subscribe(rebuild);
 		const unsubE = $geoEdit.subscribe(rebuild);
+		const unsubS = $showFence.subscribe(rebuild);
+		const unsubA = $aircraftStore.subscribe(rebuild);
 
 		// --- authoring: click to place, drag to move/resize/reshape ----------
 		const handler = new ScreenSpaceEventHandler($viewer.scene.canvas);
@@ -607,6 +686,8 @@ export default function GeoLayer() {
 			unsubF();
 			unsubR();
 			unsubE();
+			unsubS();
+			unsubA();
 			handler.destroy();
 			ents.forEach((e) => $viewer.entities.remove(e));
 			ents = [];
