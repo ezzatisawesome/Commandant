@@ -2,6 +2,10 @@
 // runtime from CESIUM_BASE_URL. Next doesn't bundle them, so copy them into
 // public/cesium/ and point CESIUM_BASE_URL there (see Globe.tsx). Runs on
 // predev / prebuild / postinstall. No dependencies.
+//
+// Cesium.js itself comes too: the browser runs Cesium's release build, loaded by
+// app/layout.tsx, rather than a webpack bundle of its debug source. See the
+// `externals` note in next.config.mjs for why and what it measured.
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -29,4 +33,5 @@ mkdirSync(dest, { recursive: true });
 for (const dir of ["Workers", "Assets", "Widgets", "ThirdParty"]) {
 	cpSync(join(src, dir), join(dest, dir), { recursive: true });
 }
+cpSync(join(src, "Cesium.js"), join(dest, "Cesium.js"));
 console.log(`[copy-cesium] copied Cesium assets -> public/cesium`);
