@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { firstTaggedId, pickedId, tagSeq } from "@/lib/pickTag";
+import { firstTaggedId, isGrabId, pickedId, tagSeq, withinReach } from "@/lib/pickTag";
 
 // A Cesium pick entry wrapping a tagged entity.
 const ent = (id: string) => ({ id: { id } });
@@ -72,5 +72,26 @@ describe("tagSeq", () => {
 		expect(tagSeq("mission-wp-x", "mission-wp-")).toBeNull();
 		expect(tagSeq("mission-wp--1", "mission-wp-")).toBeNull();
 		expect(tagSeq(null, "mission-wp-")).toBeNull();
+	});
+});
+
+describe("the hover pre-check", () => {
+	it("knows every grabbable prefix, and nothing else", () => {
+		expect(isGrabId("mission-wp-3")).toBe(true);
+		expect(isGrabId("geo-rally-alt-0")).toBe(true);
+		expect(isGrabId("geo-fence-12")).toBe(true);
+		// An untagged entity's id is a guid; a fence wall carries one.
+		expect(isGrabId("0b6c0c6e-3a2b-4c1d-9f7e-1234567890ab")).toBe(false);
+		expect(isGrabId(undefined)).toBe(false);
+	});
+
+	it("reaches past the furthest-offset handle on either axis", () => {
+		// The altitude chevron is drawn 26 px above its anchor (ALT_HANDLE_OFFSET_PX):
+		// a pointer on it must count as near, or the cursor would sit on top of it.
+		const anchor = { x: 100, y: 100 };
+		expect(withinReach(anchor, { x: 100, y: 100 - 26 - 7 })).toBe(true);
+		expect(withinReach(anchor, { x: 100 + 40, y: 100 - 30 })).toBe(true);
+		expect(withinReach(anchor, { x: 100 + 65, y: 100 })).toBe(false);
+		expect(withinReach(anchor, { x: 100, y: 100 + 65 })).toBe(false);
 	});
 });

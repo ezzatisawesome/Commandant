@@ -77,3 +77,28 @@ export const GRAB_PREFIXES = [
 export function isOverHandle(picks: readonly (PickLike | null | undefined)[]): boolean {
 	return firstTaggedId(picks, GRAB_PREFIXES) !== null;
 }
+
+/** Does this entity id belong to a grabbable handle? */
+export function isGrabId(id: unknown): boolean {
+	return typeof id === "string" && GRAB_PREFIXES.some((pre) => id.startsWith(pre));
+}
+
+/**
+ * How far from the point it is anchored at, in CSS pixels, a handle can draw
+ * anything a pick could hit.
+ *
+ * The furthest-reaching handles today: the altitude chevrons and their readouts
+ * sit ALT_HANDLE_OFFSET_PX (26 px) above their anchor and the rally one's label
+ * a further 16 px to the side; a radius grabber's label hangs ~30 px above its
+ * rim point and is ~50 px wide. 64 is the largest of those with room to spare.
+ * A handle that grows a longer label or a bigger offset must grow this too, or
+ * hovering its far edge stops hiding the cursor.
+ */
+export const HANDLE_REACH_PX = 64;
+
+/** Is `at` within `reach` pixels (a square, per axis) of the anchor `of`? */
+export function withinReach(
+	of: { x: number; y: number }, at: { x: number; y: number }, reach = HANDLE_REACH_PX,
+): boolean {
+	return Math.abs(of.x - at.x) <= reach && Math.abs(of.y - at.y) <= reach;
+}

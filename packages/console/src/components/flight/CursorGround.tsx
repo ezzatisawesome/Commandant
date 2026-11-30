@@ -14,6 +14,7 @@ import {
 	Entity,
 	LabelStyle,
 	Math as CesiumMath,
+	SceneTransforms,
 	ScreenSpaceEventHandler,
 	ScreenSpaceEventType,
 	VerticalOrigin,
@@ -21,7 +22,7 @@ import {
 
 import { $viewerStore } from "@/stores/cesium.store";
 import { $handleDrag } from "@/stores/drag.store";
-import { isOverHandle } from "@/lib/pickTag";
+import { isGrabId, isOverHandle, withinReach } from "@/lib/pickTag";
 import { isTouchPrimary } from "@/lib/touchCamera";
 
 // Where is the mouse, in the world?
@@ -54,8 +55,10 @@ import { isTouchPrimary } from "@/lib/touchCamera";
 // says what the drag is changing instead of lat/lon/MSL, and the pointer is a
 // closed hand.
 //
-// Cost: one pick per mouse-move and three entities driven by callback
+// Cost: one terrain pick per mouse-move and three entities driven by callback
 // properties, so nothing is created or destroyed as the mouse travels. The
+// handle test is a drillPick only when a handle is near enough the pointer for
+// one to be under it (see `handleNear`). The
 // entities hide themselves whenever the cursor leaves the globe — sky, or off
 // the canvas entirely.
 
@@ -145,7 +148,11 @@ export default function CursorGround() {
 				semiMajorAxis: new CallbackProperty(() => stem * 0.12, false) as unknown as number,
 				semiMinorAxis: new CallbackProperty(() => stem * 0.12, false) as unknown as number,
 				height: new CallbackProperty(() => ground?.height ?? 0, false) as unknown as number,
-				material: Color.TRANSPARENT,
+				// Outline only. The fill was Color.TRANSPARENT: it drew nothing,
+				// but its radii are callbacks, so Cesium re-tessellated an invisible
+				// disc on every frame the ring was up -- and it was the one entity
+				// sitting under the pointer, taking a slot in every drillPick there.
+				fill: false,
 				outline: true,
 				outlineColor: new CallbackProperty(() => tint(0.45), false) as unknown as Color,
 			},
@@ -181,6 +188,34 @@ export default function CursorGround() {
 		setShown(false);
 
 		const handler = new ScreenSpaceEventHandler($viewer.scene.canvas);
+
+		// Could a handle be under this pixel at all? Answered from the handles'
+		// own screen positions before asking the scene.
+		//
+		// MEASURED (headless M1, Metal, the aircraft flying a loiter, the mouse
+		// sweeping the globe): the drillPick below was 229 ms of main-thread time
+		// per second of mouse movement, 42 % of everything the page did. Each
+		// pass renders the scene again into a pick buffer and reads it back with
+		// readPixels, which stalls on the GPU, and a drillPick repeats that once
+		// per thing found under the pointer -- so it costs most over the terrain
+		// and the fence wall, which is where the pointer almost always is, and
+		// where no handle is. The few dozen tagged entities project to screen in
+		// microseconds; only when one lands within HANDLE_REACH_PX (the furthest
+		// any handle draws from its anchor) is the answer worth a drillPick, and
+		// then it is the same drillPick as before, so the answer is unchanged.
+		const scratchPx = new Cartesian2();
+		const handleNear = (px: Cartesian2): boolean => {
+			const scene = $viewer.scene;
+			const time = $viewer.clock.currentTime;
+			for (const e of $viewer.entities.values) {
+				if (!isGrabId(e.id) || !e.isShowing) continue;
+				const at = e.position?.getValue(time);
+				if (!at) continue;
+				const s = SceneTransforms.worldToWindowCoordinates(scene, at, scratchPx);
+				if (s && withinReach(s, px)) return true;
+			}
+			return false;
+		};
 
 		const canvas = $viewer.scene.canvas;
 		const setPointer = (c: string) => { if (canvas.style.cursor !== c) canvas.style.cursor = c; };
@@ -230,7 +265,8 @@ export default function CursorGround() {
 			// and obviously the thing the click will hit. drillPick with a small
 			// limit: the handles sit inside and behind translucent geometry, so
 			// the topmost primitive is routinely not one of them.
-			const overHandle = isOverHandle(scene.drillPick(m.endPosition, 6));
+			const overHandle = handleNear(m.endPosition)
+				&& isOverHandle(scene.drillPick(m.endPosition, 6));
 			setPointer(overHandle ? "grab" : "");
 			if (overHandle) {
 				if (ground !== null || shown) {
