@@ -4,21 +4,31 @@ import { useEffect, useRef } from "react";
 import { useStore } from "@nanostores/react";
 import {
 	ArcType,
+	BoundingSphere,
 	Cartesian2,
 	Cartesian3,
 	Cartographic,
 	CallbackProperty,
 	CallbackPositionProperty,
 	Color,
+	ColorGeometryInstanceAttribute,
+	ComponentDatatype,
 	Entity,
+	Geometry,
+	GeometryAttribute,
+	GeometryInstance,
 	HeadingPitchRoll,
 	Math as CesiumMath,
 	Matrix3,
 	Matrix4,
+	PerInstanceColorAppearance,
 	PolygonHierarchy,
+	Primitive,
+	PrimitiveType,
 	PropertyBag,
 	Quaternion,
 	ScreenSpaceEventHandler,
+	SceneMode,
 	ScreenSpaceEventType,
 	Transforms,
 } from "cesium";
@@ -196,6 +206,8 @@ export default function Aircraft() {
 			return [corner(1, 1), corner(1, -1), corner(-1, -1), corner(-1, 1)];
 		};
 		const horizPlane = $viewer.entities.add({
+			// Shown only outside 3D; see placePlane below.
+			show: false,
 			polygon: {
 				hierarchy: new CallbackProperty(() => {
 					const c = horizPlaneCorners();
@@ -208,6 +220,89 @@ export default function Aircraft() {
 			},
 		});
 		horizPlaneRef.current = horizPlane;
+
+		// ...and the same quad again, built ONCE, for the 3D view: what is drawn
+		// there by default.
+		//
+		// A polygon whose corners are a CallbackProperty is a dynamic geometry:
+		// Cesium throws its primitives away and builds new ones (a polygon
+		// triangulation, an outline, two Primitives with fresh vertex buffers and
+		// batch tables) on every tick of its clock -- every animation frame, not
+		// only the frames it draws, so a parked aircraft paid it too. MEASURED
+		// (production build, headless M1 over Metal, aircraft looping at 25 Hz):
+		// that rebuild was the largest per-frame cost the console itself added to
+		// Cesium's own.
+		//
+		// The quad never changes shape: it is 24 m square and level, i.e. fixed
+		// in the local east-north-up frame, and only that frame moves. So it is
+		// built once in that frame and carried by a model matrix, which is a
+		// uniform. Same geometry, same appearances the entity path uses
+		// (DynamicGeometryUpdater: a lit PerInstanceColorAppearance for the
+		// fill, a flat one with 1 px lines for the outline), same colours.
+		//
+		// Primitive.modelMatrix is honoured only in 3D, so in 2D and Columbus
+		// view the entity above still draws it, exactly as before.
+		const quad = new Float64Array([
+			PLANE_HALF, PLANE_HALF, 0, PLANE_HALF, -PLANE_HALF, 0,
+			-PLANE_HALF, -PLANE_HALF, 0, -PLANE_HALF, PLANE_HALF, 0,
+		]);
+		const quadSphere = new BoundingSphere(Cartesian3.ZERO, PLANE_HALF * Math.SQRT2);
+		const position = (values: Float64Array) => new GeometryAttribute({
+			componentDatatype: ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values,
+		});
+		const planeFill = $viewer.scene.primitives.add(new Primitive({
+			geometryInstances: new GeometryInstance({
+				geometry: new Geometry({
+					attributes: {
+						position: position(quad),
+						normal: new GeometryAttribute({
+							componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 3,
+							values: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+						}),
+					} as never,
+					indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
+					primitiveType: PrimitiveType.TRIANGLES,
+					boundingSphere: quadSphere,
+				}),
+				attributes: { color: ColorGeometryInstanceAttribute.fromColor(Color.WHITE.withAlpha(0.15)) },
+			}),
+			appearance: new PerInstanceColorAppearance({ closed: false, flat: false, translucent: true }),
+			asynchronous: false,
+			show: false,
+		})) as Primitive;
+		const planeOutline = $viewer.scene.primitives.add(new Primitive({
+			geometryInstances: new GeometryInstance({
+				geometry: new Geometry({
+					attributes: { position: position(quad) } as never,
+					indices: new Uint16Array([0, 1, 1, 2, 2, 3, 3, 0]),
+					primitiveType: PrimitiveType.LINES,
+					boundingSphere: quadSphere,
+				}),
+				attributes: { color: ColorGeometryInstanceAttribute.fromColor(Color.WHITE.withAlpha(0.7)) },
+			}),
+			appearance: new PerInstanceColorAppearance({
+				flat: true, translucent: true,
+				renderState: { lineWidth: 1 },   // the entity outline default, which no GPU clamps
+			}),
+			asynchronous: false,
+			show: false,
+		})) as Primitive;
+		// Before each frame: carry the quad to the drawn pose, and decide which of
+		// the two draws it (the entity is shown only outside 3D).
+		const placePlane = $viewer.scene.preUpdate.addEventListener(() => {
+			const wanted = $showHorizPlane.get();
+			const in3D = $viewer.scene.mode === SceneMode.SCENE3D;
+			const p = in3D && wanted ? easedPose() : null;
+			if (p) {
+				Transforms.eastNorthUpToFixedFrame(
+					Cartesian3.fromDegrees(p.lon, p.lat, p.alt), undefined, planeFill.modelMatrix,
+				);
+				Matrix4.clone(planeFill.modelMatrix, planeOutline.modelMatrix);
+			}
+			planeFill.show = planeOutline.show = p !== null;
+			const entityShown = wanted && !in3D;
+			if (horizPlane.show !== entityShown) horizPlane.show = entityShown;
+		});
 
 		// The flight path is drawn as FROZEN CHUNKS plus one short active tail.
 		//
@@ -380,6 +475,11 @@ export default function Aircraft() {
 			$aircraftEntityStore.set(null);
 			axesRef.current = [];
 			horizPlaneRef.current = null;
+			placePlane();
+			if (!$viewer.isDestroyed()) {
+				$viewer.scene.primitives.remove(planeFill);
+				$viewer.scene.primitives.remove(planeOutline);
+			}
 			entitiesRef.current.forEach((id) => $viewer.entities.removeById(id));
 			entitiesRef.current = [];
 		};
@@ -391,7 +491,8 @@ export default function Aircraft() {
 		$viewer?.scene.requestRender();
 	}, [showTriad, $viewer]);
 	useEffect(() => {
-		if (horizPlaneRef.current) horizPlaneRef.current.show = showHorizPlane;
+		// Which of the entity and the 3D quad shows is decided per frame
+		// (placePlane); this only has to ask for that frame.
 		$viewer?.scene.requestRender();
 	}, [showHorizPlane, $viewer]);
 
