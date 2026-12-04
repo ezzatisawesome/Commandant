@@ -40,8 +40,20 @@ F_CHARGE, F_DISCHARGE, F_BALANCING, F_CELLS_STALE, F_UNCONFIRMED = 1, 2, 4, 8, 1
 # 3 and worse stay up until dismissed.
 CRITICAL, ERROR, WARNING, NOTICE, INFO = 2, 3, 4, 5, 6
 
-_LOCKOUT_DO = ("Wait out the lockout (5 to 60 s), clear faults, then send on; "
-               "on is allowed while armed.")
+# A fault that changes 3 times in 60 s is said once as flapping, then not again
+# until it has held one state for 60 s: a chattering fault must not bury a
+# lockout. State changes are never held back.
+FLAP_TRANSITIONS = 3
+FLAP_WINDOW_MS = 60_000
+FLAP_STABLE_MS = 60_000
+
+# Leaving lockout clears the chip's latched faults itself (bms-fsw protection.py
+# tick), so there is no "clear faults" step for the operator.
+_LOCKOUT_DO = "Wait out the lockout (5 to 60 s), then send on; on is allowed while armed."
+# The hard faults that mean the pack or its protection is damaged
+# (protection._HARD_FAULTS, less the ones with their own advice below).
+_STAYS_OFF_DO = ("This pack stays off. Land on the remaining packs. "
+                 "Do not re-enable it in flight.")
 _USB_DO = "Check the pack over its USB before sending on."
 _CHARGE_DO = ("Nothing: the pack keeps powering the aircraft and tries its charge "
               "switch again every 30 s.")
@@ -51,28 +63,31 @@ _CHARGE_DO = ("Nothing: the pack keeps powering the aircraft and tries its charg
 FAULTS: tuple[tuple[str, str, str, int, str], ...] = (
     ("OV", "a cell is too full (4.25 V)", "charge only", NOTICE, _CHARGE_DO),
     ("UV", "a cell is too low (warns at 2.80 V, cuts at 2.60 V)", "warns, then locks out on a cut",
-     CRITICAL, "This pack is nearly empty. If it cuts it stays off: " + _LOCKOUT_DO),
+     CRITICAL, "This pack is nearly empty. If it cuts: " + _STAYS_OFF_DO),
     ("PACK_OV", "the pack is too full (25.8 V)", "charge only", NOTICE, _CHARGE_DO),
     ("PACK_UV", "the pack voltage is too low (cuts at 15.6 V)", "warns, then locks out on a cut",
-     CRITICAL, "This pack is nearly empty. If it cuts it stays off: " + _LOCKOUT_DO),
+     CRITICAL, "This pack is nearly empty. If it cuts: " + _STAYS_OFF_DO),
     ("OC_CHG", "charging too fast (10 A)", "charge only", NOTICE, _CHARGE_DO),
     ("OC_DIS", "discharge current too high (warns at 20 A; cuts at 40 A for 2.5 s or 75 A)",
-     "warns, then locks out on a cut", CRITICAL, "Reduce the load. If it cuts: " + _LOCKOUT_DO),
-    ("SC", "short circuit on discharge (100 A)", "locks out", CRITICAL, _LOCKOUT_DO),
+     "warns, then locks out on a cut", CRITICAL, "Reduce the load. If it cuts: " + _STAYS_OFF_DO),
+    ("SC", "short circuit on discharge (100 A)", "locks out", CRITICAL, _STAYS_OFF_DO),
     ("OT", "the measurement chip is too hot (105 C)", "locks out", CRITICAL, _LOCKOUT_DO),
     ("NTC_CHG", "too cold to charge (0 C or below)", "charge only", NOTICE,
      "Nothing. Charging resumes at 3 C."),
     ("NTC_DSG", "cells too hot or too cold to discharge", "nothing: no cell temperature sensors are fitted",
      WARNING, "Not expected: this check is not active. Check the pack over its USB."),
     ("PCB_HOT", "the switch area is hot (warns at 85 C, cuts at 100 C)", "warns, then locks out on a cut",
-     CRITICAL, "Reduce the load. If it cuts: " + _LOCKOUT_DO),
+     CRITICAL, "Reduce the load. If it cuts: " + _STAYS_OFF_DO),
     ("OPEN_WIRE", "a cell sense wire is broken", "blocks on", ERROR, _USB_DO),
-    ("MISMATCH", "gross cell imbalance (0.30 V)", "warns", WARNING, _USB_DO),
+    ("MISMATCH", "gross cell imbalance (0.30 V)",
+     "stops charge and refuses on while it is up; the measurement chip may cut the pack "
+     "at 0.30 V, and that locks it out (AFE_CUT)", CRITICAL,
+     "Expect to lose this pack: plan to land on the remaining packs. If it cuts: " + _STAYS_OFF_DO),
     ("DEAD", "a dead cell (under 1.50 V)", "locks out", CRITICAL, _USB_DO),
-    ("DRIVER", "the measurement chip reports a switch driver fault", "locks out", CRITICAL, _LOCKOUT_DO),
-    ("VDD_UV", "the measurement chip's supply is low", "locks out", CRITICAL, _LOCKOUT_DO),
-    ("3V3_UV", "the 3.3 V rail is low", "locks out", CRITICAL, _LOCKOUT_DO),
-    ("OTP_CRC", "the measurement chip's factory settings fail their check", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("DRIVER", "the measurement chip reports a switch driver fault", "locks out", CRITICAL, _STAYS_OFF_DO),
+    ("VDD_UV", "the measurement chip's supply is low", "locks out", CRITICAL, _STAYS_OFF_DO),
+    ("3V3_UV", "the 3.3 V rail is low", "locks out", CRITICAL, _STAYS_OFF_DO),
+    ("OTP_CRC", "the measurement chip's factory settings fail their check", "locks out", CRITICAL, _STAYS_OFF_DO),
     ("IMBALANCE", "cells have spread apart (0.15 V)", "warns, and blocks on", WARNING,
      "Nothing in flight. The pack will refuse on while this is up."),
     ("UT", "cells too cold", "nothing: no cell temperature sensors are fitted",
@@ -81,13 +96,16 @@ FAULTS: tuple[tuple[str, str, str, int, str], ...] = (
      ERROR, _USB_DO),
     ("FET_FAIL", "a switch reads closed when told to open", "locks out, remembered across restarts",
      CRITICAL, "Needs someone at the pack: clear_fet_fail over its USB. Clear faults does not clear this one."),
-    ("AFE_CUT", "the measurement chip opened discharge by itself", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("AFE_CUT", "the measurement chip opened discharge by itself", "locks out", CRITICAL, _STAYS_OFF_DO),
     ("SC_CHG", "short on the charge path (25 A)", "charge only", WARNING, _CHARGE_DO),
-    ("AFE_RESET", "the measurement chip lost its settings", "repairs itself and switches back on in about 1 s",
-     WARNING, "Nothing if it comes back on. Send on if it stayed off."),
+    ("AFE_RESET", "the measurement chip lost its settings",
+     "repairs itself and switches back on in about 1 s; raised for one reading only, "
+     "so the chip reset count is the record", WARNING,
+     "Nothing if it comes back on. Send on if it stayed off."),
     ("THERM_FAIL", "a temperature sensor is open or shorted", "warns, and blocks on", WARNING, _USB_DO),
 )
 CHARGE_ONLY = frozenset(n for n, _m, does, _s, _d in FAULTS if does == "charge only")
+STAYS_OFF = frozenset(n for n, _m, _does, _s, do in FAULTS if do == _STAYS_OFF_DO)
 
 
 def unit_of(node: int) -> int:
@@ -100,15 +118,25 @@ def fault_names(bits: int) -> list[str]:
             for b in range(bits.bit_length()) if bits >> b & 1]
 
 
+def unreadable(data: Any) -> str | None:
+    """Why this array is not read, in words, or None when `decode` reads it."""
+    d = list(data[:LAYOUT_LEN])
+    if len(d) < LAYOUT_LEN:
+        return f"it has {len(d)} values and the layout needs {LAYOUT_LEN}"
+    if not all(math.isfinite(x) for x in d):
+        return "it holds a value that is not a number (NaN or infinity)"
+    if round(d[0]) < LAYOUT_VERSION:
+        return (f"its layout version is {round(d[0])} and this gs reads "
+                f"{LAYOUT_VERSION} and later")
+    return None
+
+
 def decode(data: Any) -> dict[str, Any] | None:
     """DEBUG_FLOAT_ARRAY "BMS" data -> the pack's status, or None for a layout
-    this does not read (a version below 1, a short or non-finite array)."""
-    d = list(data[:LAYOUT_LEN])
-    if len(d) < LAYOUT_LEN or not all(math.isfinite(x) for x in d):
+    this does not read (`unreadable` says why)."""
+    if unreadable(data) is not None:
         return None
-    d = [int(round(x)) for x in d]
-    if d[0] < LAYOUT_VERSION:
-        return None
+    d = [int(round(x)) for x in data[:LAYOUT_LEN]]
     cells = [mv / 1000.0 for mv in d[6:6 + CELLS]]
     temps = [None if t == TEMP_ABSENT else t for t in d[12:12 + NTCS]]
     return {
@@ -152,16 +180,29 @@ def doing(p: dict[str, Any]) -> str:
 class PackWatch:
     """Each pack's last status, and the events its changes make.
 
-    `heard` and `silent` return events: dicts with `event`, `severity`, `pack`,
-    `node`, `what`, `now`, `do` and `codes`. Times are the caller's monotonic ms."""
+    `heard`, `silent` and `settled` return events: dicts with `event`,
+    `severity`, `pack`, `node`, `what`, `now`, `do` and `codes`. Times are the
+    caller's monotonic ms."""
 
     def __init__(self) -> None:
         self.packs: dict[int, dict[str, Any]] = {}      # node -> last decode, plus bookkeeping
-        self._link_since: int | None = None             # see silent()
+        self.link_since: int | None = None              # see silent()
+        # (node, fault bit) -> {"times": recent transitions, "quiet": held back}
+        self._flap: dict[tuple[int, int], dict[str, Any]] = {}
 
     def clear(self) -> None:
+        """Another vehicle's packs. A reopened link to the same vehicle keeps them."""
         self.packs.clear()
-        self._link_since = None
+        self._flap.clear()
+        self.link_since = None
+
+    @staticmethod
+    def _on_do(p: dict[str, Any], otherwise: str) -> str:
+        """What to say about switching the pack back on: never "send on" after
+        a fault that means it must stay off."""
+        if not p["cut_by"]:
+            return otherwise
+        return f"It was cut by {', '.join(sorted(p['cut_by']))}. {_STAYS_OFF_DO}"
 
     def _event(self, node: int, p: dict[str, Any], event: str, severity: int,
                what: str, do: str, now_text: str | None = None, **codes: Any) -> dict[str, Any]:
@@ -180,18 +221,25 @@ class PackWatch:
             return self._event(
                 node, p, "state", CRITICAL if armed else WARNING,
                 f"{lead} is off. It was switched off, or stayed off after a restart or a lockout.",
-                "It stays off until told: send on if it should be on (allowed while armed).")
+                self._on_do(p, "It stays off until told: send on if it should be on "
+                               "(allowed while armed)."))
         if s == 2:
             return self._event(node, p, "state", CRITICAL,
-                               f"{lead} is locked out. It never comes back by itself.", _LOCKOUT_DO)
+                               f"{lead} is locked out. It never comes back by itself.",
+                               self._on_do(p, _LOCKOUT_DO))
         return self._event(node, p, "state", ERROR,
                            f"{lead} reports state code {s}, which this gs does not know.", _USB_DO)
 
     def heard(self, node: int, p: dict[str, Any], now: int, armed: bool = False) -> list[dict[str, Any]]:
         """Fold one decoded array in and return what changed."""
         old = self.packs.get(node)
+        # cut_by: the stay-off faults seen since the pack was last on. They
+        # clear when the lockout ends, and the advice must outlive them.
+        raised = STAYS_OFF.intersection(fault_names(p["faults"]))
         p = dict(p, at=now, silent=False,
-                 chg_closed_at=old["chg_closed_at"] if old else None)
+                 chg_closed_at=old["chg_closed_at"] if old else None,
+                 cut_by=raised if old is None or (p["state"] == 1 and not raised)
+                 else old["cut_by"] | raised)
         self.packs[node] = p
         out: list[dict[str, Any]] = []
         if old is None:
@@ -202,7 +250,17 @@ class PackWatch:
                 out.append(self._event(
                     node, p, "returned", INFO,
                     f"is reporting again after {(now - old['at']) / 1000:.0f} s of silence.",
-                    "Nothing if it is on. Send on if it should be on and is not."))
+                    self._on_do(p, "Nothing if it is on. Send on if it should be on and is not.")))
+            if p["uptime"] >= old["uptime"] and p["resets"] > old["resets"]:
+                # AFE_RESET is raised for one evaluation, which a 1 Hz report
+                # mostly misses: the count is what shows it happened.
+                out.append(self._event(
+                    node, p, "chip_reset", WARNING,
+                    f"had its measurement chip lose its settings and be set up again "
+                    f"(chip resets went from {old['resets']} to {p['resets']}). Both switches "
+                    "open while that happens; the pack switches back on by itself if it was on.",
+                    "Nothing if it is on. Send on if it stayed off.",
+                    chipResetsBefore=old["resets"]))
             if p["uptime"] < old["uptime"]:
                 out.append(self._event(
                     node, p, "restart", WARNING,
@@ -217,14 +275,28 @@ class PackWatch:
             name, meaning, does, severity, do = (
                 FAULTS[bit] if bit < len(FAULTS) else
                 (f"BIT{bit}", "a fault newer than this gs knows", "unknown", ERROR, _USB_DO))
-            if p["faults"] >> bit & 1:
+            up = p["faults"] >> bit & 1
+            flap = self._flap.setdefault((node, bit), {"times": [], "quiet": False})
+            flap["times"] = [t for t in flap["times"] if now - t < FLAP_WINDOW_MS] + [now]
+            if flap["quiet"]:
+                continue
+            if len(flap["times"]) >= FLAP_TRANSITIONS:
+                flap["quiet"] = True
+                out.append(self._event(
+                    node, p, "fault_flapping", min(severity, WARNING),
+                    f"keeps raising and clearing {name} ({meaning}): {len(flap['times'])} changes "
+                    f"in {FLAP_WINDOW_MS / 1000:.0f} s. It is {'raised' if up else 'clear'} now. "
+                    f"Its changes are not announced again until it has held one state for "
+                    f"{FLAP_STABLE_MS / 1000:.0f} s; a change of pack state always is.",
+                    do, fault=name, bit=bit))
+            elif up:
                 out.append(self._event(node, p, "fault_raised", severity,
                                        f"raised {name}: {meaning}. The firmware's response: {does}.",
                                        do, fault=name, bit=bit))
             else:
                 out.append(self._event(
                     node, p, "fault_cleared", INFO, f"cleared {name} ({meaning}).",
-                    "Nothing." if p["state"] == 1 else "Send on if it should be on.",
+                    "Nothing." if p["state"] == 1 else self._on_do(p, "Send on if it should be on."),
                     fault=name, bit=bit))
         chg, was = p["flags"] & F_CHARGE, old["flags"] & F_CHARGE
         if chg and not was:
@@ -239,21 +311,44 @@ class PackWatch:
                 FAULTS[[f[0] for f in FAULTS].index(why[0])][4], faultsCharge=why))
         return out
 
-    def silent(self, now: int, link_fresh: bool) -> list[dict[str, Any]]:
+    def settled(self, now: int) -> list[dict[str, Any]]:
+        """Flapping faults that have now held one state for FLAP_STABLE_MS:
+        said, with the state they ended in, and announced normally again."""
+        out = []
+        for (node, bit), flap in list(self._flap.items()):
+            if now - flap["times"][-1] < FLAP_STABLE_MS:
+                continue
+            del self._flap[(node, bit)]
+            p = self.packs.get(node)
+            if not flap["quiet"] or p is None:
+                continue
+            name, meaning, _does, severity, do = (
+                FAULTS[bit] if bit < len(FAULTS) else
+                (f"BIT{bit}", "a fault newer than this gs knows", "unknown", ERROR, _USB_DO))
+            up = p["faults"] >> bit & 1
+            out.append(self._event(
+                node, p, "fault_settled", severity if up else INFO,
+                f"has stopped changing {name} ({meaning}): it has been "
+                f"{'raised' if up else 'clear'} for {FLAP_STABLE_MS / 1000:.0f} s.",
+                do if up else "Nothing.", fault=name, bit=bit))
+        return out
+
+    def silent(self, now: int, link_fresh: bool, armed: bool = False) -> list[dict[str, Any]]:
         """Packs that stopped reporting while the vehicle link kept talking. A
         dead link is the link's failure, not every pack's, so a pack's clock
-        only runs while the link is up."""
+        only runs while the link is up. Armed, a silent pack is CRITICAL:
+        nothing says whether it still powers the aircraft."""
         if not link_fresh:
-            self._link_since = None
+            self.link_since = None
             return []
-        if self._link_since is None:
-            self._link_since = now
+        if self.link_since is None:
+            self.link_since = now
         out = []
         for node, p in self.packs.items():
-            if not p["silent"] and now - max(p["at"], self._link_since) > SILENT_MS:
+            if not p["silent"] and now - max(p["at"], self.link_since) > SILENT_MS:
                 p["silent"] = True
                 out.append(self._event(
-                    node, p, "silent", ERROR,
+                    node, p, "silent", CRITICAL if armed else ERROR,
                     f"went silent: no status for {SILENT_MS / 1000:.0f} s while the vehicle link is up.",
                     "Check the pack over its USB: CAN wiring, or a stalled BMS.",
                     now_text="Unknown. Silence says nothing about its switches; "

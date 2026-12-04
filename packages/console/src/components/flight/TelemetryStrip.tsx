@@ -18,6 +18,7 @@ import { GROUP_STALE_MS, groupAgeMs } from "@/lib/flightGeometry";
 import {
 	NO_VALUE, STALE_DATA_MS, cellHoverText, cellMinRem, fmtNum as fmt, heartbeatStaleMs, isClipped, netAmpsView, batteryTone, sameCellView,
 } from "@/lib/strip";
+import { batterySourceView, packTiles } from "@/lib/packs";
 import { Sparkline } from "./Sparkline";
 import { HealthStrip } from "./HealthStrip";
 import { ControlBar } from "./ControlBar";
@@ -205,6 +206,8 @@ const Cell = memo(function Cell({
 	// flight, all 22 cells re-rendered on every 10 Hz tick (236 renders/s).
 	a.editing === b.editing && a.spark === b.spark && sameCellView(a.view, b.view));
 
+const NO_EDIT = () => {};
+
 const Divider = () => <div className="mx-0.5 mt-0.5 h-7 w-px shrink-0 bg-white/10" />;
 
 /** The link column, reserved on every row so the channels line up under it.
@@ -235,6 +238,10 @@ export function TelemetryStrip() {
 		}
 		return out;
 	}, [history, charted]);
+
+	// One tile per battery pack gs has heard, always shown: a pack's standing
+	// state is not a channel the operator has to think to add. See lib/packs.ts.
+	const packs = packTiles(f);
 
 	const dot = LINK_DOT[linkState];
 	const age = f?.dataAgeMs;
@@ -399,15 +406,15 @@ export function TelemetryStrip() {
 			});
 		}
 		if (def.key === "batteryRemaining") {
-			// gs shows one battery and says which (batterySource): the
-			// simulator's pack must not read as the aircraft's.
-			const sim = f?.batterySource === "simulated";
+			// gs shows one battery and says which (batterySource): PX4's
+			// battery instance 0 must not read as the aircraft's packs.
+			const src = batterySourceView(f?.batterySource);
 			return stale({
-				label: sim ? `${def.label} (sim)` : def.label,
+				label: src.label ?? def.label,
 				value: fmt(raw, def.digits ?? 0), unit: def.unit,
 				tone: batteryTone(f?.batteryWarning),
-				title: [sim ? "the simulator's pack, as PX4 reports it" : f?.batterySource ? "the real packs" : "",
-					f?.batteryWarning ? `battery ${f.batteryWarning}` : ""].filter(Boolean).join("; ") || undefined,
+				title: [src.title, f?.batteryWarning ? `battery ${f.batteryWarning}` : ""]
+					.filter(Boolean).join("; ") || undefined,
 			});
 		}
 		return stale({
@@ -681,6 +688,17 @@ export function TelemetryStrip() {
 						{row.length === 0 && !editing ? <span className="h-7 flex-1" /> : null}
 					</div>
 				))}
+
+				{packs.length ? (
+					<div data-pack-tiles className="cmd-scroll-x flex items-start overflow-x-auto
+						border-t border-white/10 py-1.5">
+						<div className={`sticky left-0 z-10 shrink-0 self-stretch ${LINK_GUTTER}`} aria-hidden />
+						<Divider />
+						{packs.map((p) => (
+							<Cell key={p.pack} view={p} editing={false} onEdit={NO_EDIT} />
+						))}
+					</div>
+				) : null}
 			</div>
 		</div>
 	);

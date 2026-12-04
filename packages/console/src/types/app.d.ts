@@ -17,7 +17,8 @@ export interface Satellite extends ClassicalOrbitalElements {
 // Fields are the latest-known value for each MAVLink source message; any may be
 // undefined until its first message arrives.
 // The Packet Digital MPPTs PX4 hears on DroneCAN (gs MPPT_FIELDS), slot 1..4 in
-// ascending node id: `mppt1OutW`, `mppt2InV`, ... `Node` is the DroneCAN node id,
+// the order gs was told (`--mppts 124,125`: slot 1 is node 124, on every run):
+// `mppt1OutW`, `mppt2InV`, ... `Node` is the DroneCAN node id,
 // `Faults` a bitmask (1 over-voltage, 2 under-voltage, 4 over-current, 8
 // over-temperature), In* the array side, Out* the bus side.
 type MpptFrame = {
@@ -49,17 +50,23 @@ export interface TelemetryFrame extends MpptFrame, PackFrame {
     yaw?: number,           // rad
     airspeed?: number,      // m/s   (VFR_HUD)
     groundspeed?: number,   // m/s
-    heading?: number,       // deg
+    heading?: number,       // deg   (VFR_HUD: whole degrees, and it survives a GPS loss)
     throttle?: number,      // %
     elevator?: number,      // %     (ACTUATOR_OUTPUT_STATUS, -100..100)
     aileron?: number,       // %
     rudder?: number,        // %
-    voltage?: number,       // V     (BATTERY_STATUS)
-    current?: number,       // A     NET pack current after solar: + charging, - discharging
-    batteryRemaining?: number, // %
-    /** Which battery the three above are: the real packs, or the simulator's
-     *  pack as PX4 reports it. One source, never switched on a timer. */
-    batterySource?: "packs" | "simulated",
+    voltage?: number | null,   // V     (BATTERY_STATUS)
+    current?: number | null,   // A     NET pack current after solar: + charging, - discharging
+    batteryRemaining?: number | null, // %
+    /** Which battery the three above are: the real packs; PX4's battery
+     *  instance 0, which is not a pack (a simulator's model, or a power
+     *  module: gs cannot tell which); or the simulator's feed when that is the
+     *  vehicle. One source, never switched on a timer. With "packs" and no pack
+     *  measuring, the three are null: never the last value, never another battery. */
+    batterySource?: "packs" | "px4_instance0" | "feed",
+    /** What the vehicle is this session, as gs was told (`--vehicle`): an
+     *  autopilot on MAVLink, or the simulator's feed with no autopilot. */
+    vehicleSource?: "mavlink" | "feed",
     // Power decomposition (sim `flightlink` JSON path): solar vs load vs the
     // gross propulsion draw, so a near-zero net current in daylight is legible.
     genW?: number,          // W     solar array output

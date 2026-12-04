@@ -41,8 +41,8 @@ export interface Alert extends StatusEntry {
 }
 
 export interface AlertSelection {
-	/** What is on screen: the newest `limit` alerting, not-yet-dismissed
-	 *  entries, newest first. */
+	/** What is on screen: the `limit` worst alerting, not-yet-dismissed
+	 *  entries, worst severity first and newest first within a severity. */
 	visible: Alert[];
 	/** Alerting, not-yet-dismissed entries OLDER than the visible window.
 	 *
@@ -65,18 +65,21 @@ export interface AlertSelection {
 
 /** What to show, given the log and the set the operator has already dismissed.
  *
- *  Newest first because during a cascade (a failsafe triggers three messages in
- *  a second) the latest is the one that explains the current state. */
+ *  Worst severity first, then newest first. It used to be the newest `limit`
+ *  whatever their severity, so three warnings arriving after a battery pack's
+ *  LOCKOUT (severity 2) pushed it into the overflow, where the component
+ *  retires it on sight: a fault chattering once a second took a lost pack off
+ *  the screen for good. Within one severity the newest still leads, because
+ *  during a cascade the latest is the one that explains the current state. */
 export function selectAlerts(
 	entries: StatusEntry[], dismissed: ReadonlySet<number>, limit = 3,
 ): AlertSelection {
-	const visible: Alert[] = [];
-	const overflow: Alert[] = [];
+	const alerts: Alert[] = [];
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const e = entries[i];
 		if (!isAlerting(e.severity) || dismissed.has(e.id)) continue;
-		const alert: Alert = { ...e, sticky: dwellMs(e.severity) === null };
-		(visible.length < limit ? visible : overflow).push(alert);
+		alerts.push({ ...e, sticky: dwellMs(e.severity) === null });
 	}
-	return { visible, overflow };
+	alerts.sort((a, b) => a.severity - b.severity);     // stable: recency survives
+	return { visible: alerts.slice(0, limit), overflow: alerts.slice(limit) };
 }

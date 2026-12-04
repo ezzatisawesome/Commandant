@@ -108,6 +108,7 @@ def _no_side_effects(monkeypatch) -> list[list[str]]:
     monkeypatch.setattr(hub, "cmd_install", lambda a: calls.append(["install"]) or 0)
     monkeypatch.setattr(hub, "cmd_status", lambda a: 0)
     monkeypatch.setattr(hub, "_saved", lambda elevate=False: {})
+    monkeypatch.setattr(hub, "_declared_radio", lambda o: True)      # this hub has its radio
     return calls
 
 

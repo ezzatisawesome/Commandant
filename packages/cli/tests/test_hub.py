@@ -748,10 +748,46 @@ def test_only_explicit_settings_are_remembered(monkeypatch, tmp_path):
 def test_update_leaves_hand_edits_to_gs_env_alone(monkeypatch, tmp_path):
     """The relay token and GS_EVENTS_META are set by editing gs.env, as the file
     says to. Re-rendering it on every update wiped them."""
-    edited = ("GS_MAVLINK=serial:/dev/ttyUSB0:57600\nGS_WS_PORT=8790\n"
+    edited = ("GS_MAVLINK=serial:/dev/ttyUSB0:57600\nGS_VEHICLE=mavlink\nGS_WS_PORT=8790\n"
               "COMMANDANT_RELAY_TOKEN=abc123\n")
     written, _ = _install_run(monkeypatch, tmp_path, gs_env=edited)
     assert str(tmp_path / "gs.env") not in written
+
+
+def test_an_older_gs_env_gains_the_vehicle_declaration_and_nothing_else(monkeypatch, tmp_path, capsys):
+    """gs exits without GS_VEHICLE. An update onto a gs.env written before it
+    existed would leave a hub whose daemon restarts for ever: the one line is
+    added, said, and every hand edit stays."""
+    edited = ("GS_MAVLINK=serial:/dev/ttyUSB0:57600\nGS_WS_PORT=8790\n"
+              "COMMANDANT_RELAY_TOKEN=abc123\n")
+    written, _ = _install_run(monkeypatch, tmp_path, gs_env=edited)
+    text, mode = written[str(tmp_path / "gs.env")]
+    assert text == edited + "GS_VEHICLE=mavlink\n" and mode == "0600"
+    assert "added GS_VEHICLE=mavlink" in capsys.readouterr().out
+    first, _ = _install_run(monkeypatch, tmp_path)               # and a first install has it
+    assert "\nGS_VEHICLE=mavlink\n" in first[str(tmp_path / "gs.env")][0]
+
+
+def test_update_checks_the_declared_radio_before_it_pulls(monkeypatch, tmp_path, capsys):
+    """The check sat in install, which update runs AFTER `git pull`: a hub with
+    no declared radio was moved onto new code and then refused."""
+    from commandant_cli import main as cli_main
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    ran = []
+    _captured(monkeypatch)
+    monkeypatch.setattr(hub, "_saved", lambda elevate=False: {})
+    monkeypatch.setattr(hub, "_refuse_in_flight", lambda o, args, verb: False)
+    monkeypatch.setattr(hub, "_as_user", lambda user, cmd, **k: ran.append(cmd) or 0)
+    monkeypatch.setattr(hub, "cmd_install", lambda args: ran.append("install") or 0)
+    env = tmp_path / "gs.env"
+    env.write_text("GS_MAVLINK=auto\n")
+    monkeypatch.setattr(hub, "GS_ENV", str(env))
+    assert cli_main.main(["update", "--repo", str(repo)]) == 2
+    assert ran == [] and "which gs no longer accepts" in capsys.readouterr().err
+    env.write_text("GS_MAVLINK=udpin:0.0.0.0:14550\n")
+    assert cli_main.main(["update", "--repo", str(repo)]) == 0
+    assert ran == [["git", "pull", "--ff-only"], "install"]
 
 
 def test_radio_flag_changes_only_its_own_line(monkeypatch, tmp_path):
@@ -787,7 +823,7 @@ def test_a_first_install_turns_on_the_command_token(monkeypatch, tmp_path, capsy
 def test_update_keeps_the_token(monkeypatch, tmp_path, capsys):
     """An update must not rotate the token out from under operators who know
     it."""
-    edited = "GS_MAVLINK=udpin:0.0.0.0:14550\nGS_COMMAND_TOKEN=keepme-0123456789\n"
+    edited = "GS_MAVLINK=udpin:0.0.0.0:14550\nGS_VEHICLE=mavlink\nGS_COMMAND_TOKEN=keepme-0123456789\n"
     written, _ = _install_run(monkeypatch, tmp_path, gs_env=edited)
     assert str(tmp_path / "gs.env") not in written
     out = capsys.readouterr().out

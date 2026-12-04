@@ -573,7 +573,7 @@ def _declared_radio(o: dict[str, str]) -> bool:
           "     --radio serial:/dev/serial/by-id/<the radio>:57600   (ls -l /dev/serial/by-id/)\n"
           "     --radio serial:/dev/serial0:57600                    (a radio on a Pi's UART)\n"
           "     --radio udpin:0.0.0.0:14550                          (SITL, or a HITL bridge)\n"
-          "   `python -m gs` with no --mavlink lists what this machine can see.",
+          "   `python -m gs --vehicle mavlink` with no --mavlink lists what this machine can see.",
           file=sys.stderr)
     return False
 
@@ -596,9 +596,18 @@ def _install_gs_env(o: dict[str, str], radio_given: bool) -> str:
         _install_text(text, str(dest), "0600")
         return token
     current = _read(str(dest), elevate=True)
-    if radio_given:
-        lines = [f"GS_MAVLINK={o['radio']}" if l.startswith("GS_MAVLINK=") else l
-                 for l in current.splitlines()]
+    lines = current.splitlines()
+    # gs now needs to be told what the vehicle is (GS_VEHICLE) and exits
+    # without it. A hub is installed around a declared radio, which is a
+    # MAVLink link, so an older file gains that one line, and install says so.
+    added = not _env_value(current, "GS_VEHICLE")
+    if added:
+        lines.append("GS_VEHICLE=mavlink")
+        print(f"   added GS_VEHICLE=mavlink to {dest}: gs must be told what the vehicle "
+              "is, and this hub's is the autopilot on its declared radio")
+    if radio_given or added:
+        lines = [f"GS_MAVLINK={o['radio']}" if radio_given and l.startswith("GS_MAVLINK=") else l
+                 for l in lines]
         _install_text("\n".join(lines) + "\n", str(dest), "0600")
     else:
         # Still tightened: an older install wrote it world-readable.
@@ -855,6 +864,11 @@ def cmd_update(args: Any) -> int:
     # and pulling the default path instead would update the wrong checkout.
     o = _opts(args, _saved(elevate=True))
     if _refuse_in_flight(o, args, "update"):
+        return 2
+    # Before the pull, not after it (cmd_install checks again): a hub whose
+    # radio is not declared would otherwise be left on new code it then
+    # refuses to install, with the old daemon still running the old.
+    if not _declared_radio(o):
         return 2
     repo = Path(o["repo"])
     if (repo / ".git").exists() and not args.no_pull:

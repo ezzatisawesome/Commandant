@@ -31,6 +31,10 @@ Environment=PYTHONUNBUFFERED=1
 # The gs package is installed editable into its own venv by `commandant install`.
 # GS_MAVLINK is the declared vehicle link, e.g. serial:/dev/serial0:57600 (telemetry radio) or
 # udpin:0.0.0.0:14550. `commandant install` refuses to leave it empty; gs exits on empty or `auto`.
+# gs.env also declares what the vehicle is (GS_VEHICLE, required; a hub's is `mavlink`), the
+# MPPT in each slot (GS_MPPTS) and GS_WAIT_FOR_PORT=1: a radio port another process holds is
+# waited for, with the reason told to every console, instead of an exit that Restart=always
+# turns into a silent two-second loop.
 ExecStart=/opt/commandant/packages/gs/.venv/bin/python -m gs --mavlink ${GS_MAVLINK} --ws-host 0.0.0.0 --ws-port ${GS_WS_PORT} --log-dir ${GS_LOG_DIR}
 # Creates /var/lib/commandant owned by the service user, so the flight log has
 # somewhere to go without a provisioning step that can be forgotten.

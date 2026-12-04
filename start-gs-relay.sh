@@ -3,10 +3,15 @@
 # so it never has to be pasted into a chat or a shell history.
 #
 #   echo -n '<relay token>' > ~/.commandant_relay_token && chmod 600 ~/.commandant_relay_token
-#   GS_MAVLINK=udpin:0.0.0.0:14550 ./start-gs-relay.sh [flight-id]
+#   GS_VEHICLE=mavlink GS_MAVLINK=udpin:0.0.0.0:14550 ./start-gs-relay.sh [flight-id]
+#   GS_VEHICLE=feed ./start-gs-relay.sh [flight-id]      # no autopilot: the sim's feed is the vehicle
 #
-# GS_MAVLINK is the vehicle link and has no default: gs opens the endpoint it is
-# told and does not search for one (`uv run python -m gs` lists what it sees).
+# GS_VEHICLE says what the vehicle is and has no default: `mavlink` (an autopilot
+# on GS_MAVLINK owns flight state and the battery) or `feed` (no autopilot; the
+# simulator's JSON feed owns them and no MAVLink link is opened).
+# GS_MAVLINK is the vehicle link and has no default either: gs opens the endpoint
+# it is told and does not search for one (`uv run python -m gs --vehicle mavlink`
+# lists what it sees). GS_MPPTS (e.g. 124,125) declares the MPPT in each slot.
 set -euo pipefail
 TOKEN_FILE="${COMMANDANT_RELAY_TOKEN_FILE:-$HOME/.commandant_relay_token}"
 # Found relative to this script, not written down. The path here was absolute and
@@ -22,13 +27,28 @@ fi
 FLIGHT_ID="${1:-coyote-hill-live}"
 # Checked before the running gs is stopped: a start that is going to be refused
 # must not take the working daemon down first.
-if [ -z "${GS_MAVLINK:-}" ] || [ "$GS_MAVLINK" = "auto" ]; then
-  echo "GS_MAVLINK is not set (or is 'auto'): say which link the vehicle is on, e.g." >&2
-  echo "  GS_MAVLINK=udpin:0.0.0.0:14550 $0 $FLIGHT_ID" >&2
-  echo "  GS_MAVLINK=serial:/dev/ttyUSB0:57600 $0 $FLIGHT_ID" >&2
-  echo "'cd packages/gs && uv run python -m gs' lists what this machine can see." >&2
-  exit 2
-fi
+case "${GS_VEHICLE:-}" in
+  mavlink)
+    if [ -z "${GS_MAVLINK:-}" ] || [ "$GS_MAVLINK" = "auto" ]; then
+      echo "GS_MAVLINK is not set (or is 'auto'): say which link the vehicle is on, e.g." >&2
+      echo "  GS_VEHICLE=mavlink GS_MAVLINK=udpin:0.0.0.0:14550 $0 $FLIGHT_ID" >&2
+      echo "  GS_VEHICLE=mavlink GS_MAVLINK=serial:/dev/ttyUSB0:57600 $0 $FLIGHT_ID" >&2
+      echo "'cd packages/gs && uv run python -m gs --vehicle mavlink' lists what this machine can see." >&2
+      exit 2
+    fi
+    LINK=(--mavlink "$GS_MAVLINK") ;;
+  feed)
+    if [ -n "${GS_MAVLINK:-}" ]; then
+      echo "GS_VEHICLE=feed opens no MAVLink link, and GS_MAVLINK=$GS_MAVLINK is set too: unset one." >&2
+      exit 2
+    fi
+    LINK=() ;;
+  *)
+    echo "GS_VEHICLE is not set (or is not mavlink|feed): say what the vehicle is. There is no default." >&2
+    echo "  GS_VEHICLE=mavlink GS_MAVLINK=udpin:0.0.0.0:14550 $0 $FLIGHT_ID   # an autopilot (PX4)" >&2
+    echo "  GS_VEHICLE=feed $0 $FLIGHT_ID                                     # no autopilot: the sim's JSON feed" >&2
+    exit 2 ;;
+esac
 
 # Stopping the old daemon is NOT optional on the uplink path only -- it was
 # written that way and the local-only branch `exec`ed before ever reaching it,
@@ -90,11 +110,11 @@ if [ ! -s "$TOKEN_FILE" ]; then
   # somebody, or a paste accident -- closed the quote and ran the remainder as
   # a command. `cd` above plus a direct exec needs no quoting at all.
   exec env -u COMMANDANT_RELAY -u COMMANDANT_RELAY_TOKEN \
-    uv run python -u -m gs --mavlink "$GS_MAVLINK" --flight-id "$FLIGHT_ID"
+    uv run python -u -m gs --vehicle "$GS_VEHICLE" ${LINK[@]+"${LINK[@]}"} --flight-id "$FLIGHT_ID"
 fi
 
 # The token goes in the environment, never in argv: `ps` shows argv to every
 # user on the box, and on a hub that includes the console's service account.
 COMMANDANT_RELAY="wss://commandant-relay.fly.dev/publish" \
 COMMANDANT_RELAY_TOKEN="$(cat "$TOKEN_FILE")" \
-exec uv run python -u -m gs --mavlink "$GS_MAVLINK" --flight-id "$FLIGHT_ID"
+exec uv run python -u -m gs --vehicle "$GS_VEHICLE" ${LINK[@]+"${LINK[@]}"} --flight-id "$FLIGHT_ID"

@@ -74,12 +74,13 @@ def test_reads_queued_while_the_link_was_down_still_run(monkeypatch):
 
 # --- a value kept from a stream that stopped ---------------------------------
 
-def test_vfr_hud_supplies_speed_climb_and_heading_once_the_position_stream_stops(monkeypatch):
-    """GLOBAL_POSITION_INT is the better source for groundspeed, climb and
-    heading, and VFR_HUD deferred to it by asking "has one EVER arrived". PX4
-    stops sending it when it loses its global position (GPS loss), while
-    VFR_HUD keeps coming -- and the frame went on showing the climb rate of
-    the last fix, as current, for the rest of the flight."""
+def test_heading_climb_and_groundspeed_each_have_one_owner_and_no_timer(monkeypatch):
+    """Heading and climb are VFR_HUD's, groundspeed GLOBAL_POSITION_INT's
+    (MAVLINK_OWNER). They used to pass from one message to the other on a 5 s
+    freshness timer: PX4 stops GLOBAL_POSITION_INT when it loses its global
+    position, and the frame showed the climb rate of the last fix as current.
+    Now the climb never came from that message, and groundspeed goes stale with
+    its `position` age instead of changing source."""
     clock = [bridgemod._mono_ms()]
     monkeypatch.setattr(bridgemod, "_mono_ms", lambda: clock[0])
     b, _ = _bridge_with_loop(monkeypatch)
@@ -89,24 +90,27 @@ def test_vfr_hud_supplies_speed_climb_and_heading_once_the_position_stream_stops
                          vx=1500, vy=0, vz=-300))
     hud = dict(airspeed=15.0, throttle=60, alt=233.0)
     b._on_mav(conn, _msg("VFR_HUD", groundspeed=9.0, climb=-2.0, heading=270, **hud))
-    # While position is arriving it keeps the three fields.
-    assert (b.latest["groundspeed"], b.latest["climb"], b.latest["heading"]) == (15.0, 3.0, 90.0)
+    assert (b.latest["groundspeed"], b.latest["climb"], b.latest["heading"]) == (15.0, -2.0, 270)
 
-    clock[0] += bridgemod.STREAM_STALE_MS + 1       # ...and then it stops
-    b._on_mav(conn, _msg("VFR_HUD", groundspeed=9.0, climb=-2.0, heading=270, **hud))
-    assert (b.latest["groundspeed"], b.latest["climb"], b.latest["heading"]) == (9.0, -2.0, 270)
+    clock[0] += bridgemod.STREAM_STALE_MS + 1       # ...and then the position stops
+    b._on_mav(conn, _msg("VFR_HUD", groundspeed=9.0, climb=-1.0, heading=280, **hud))
+    assert (b.latest["groundspeed"], b.latest["climb"], b.latest["heading"]) == (15.0, -1.0, 280)
+    assert clock[0] - b._src_at["position"] > bridgemod.STREAM_STALE_MS     # and its age says so
+    assert set(bridgemod.MAVLINK_OWNER) == {"heading", "climb", "groundspeed",
+                                            "aileron", "elevator", "rudder"}
+    assert not hasattr(bridgemod, "HIL_CONTROLS_FRESH_MS")
 
 
 def test_heading_follows_vfr_hud_on_a_vehicle_with_no_position(monkeypatch):
     """Indoors, on a bench, before GPS lock: PX4 sends no GLOBAL_POSITION_INT at
     all, and VFR_HUD's heading was taken once ("if there is none yet") and
-    never again -- the compass frozen at its first reading."""
+    never again -- the compass frozen at its first reading. VFR_HUD owns it."""
     b, _ = _bridge_with_loop(monkeypatch)
     conn = FakeConn()
     hud = dict(airspeed=0.0, throttle=0, alt=10.0, groundspeed=0.0, climb=0.0)
     b._on_mav(conn, _msg("VFR_HUD", heading=10, **hud))
     b._on_mav(conn, _msg("VFR_HUD", heading=200, **hud))
-    assert b.latest["heading"] == 200
+    assert b.latest["heading"] == 200 and "groundspeed" not in b.latest
 
 
 # --- the blind drill ----------------------------------------------------------
@@ -144,6 +148,7 @@ def test_an_mppt_report_with_a_non_finite_fault_word_is_not_a_handler_error(monk
     length of the flight, and that MPPT's readings never shown."""
     b, _ = _bridge_with_loop(monkeypatch)
     data = [1.0, float("nan"), 41.5, 30.1, 4.2, 126.4, 25.0, 5.0, 125.0] + [0.0] * 49
+    b.mppts = (42,)
     b._on_mav(FakeConn(), _msg("DEBUG_FLOAT_ARRAY", name="MPPT", array_id=42, data=data))
     assert b.latest["mppt1Node"] == 42 and b.latest["mppt1InV"] == 30.1
     assert b.latest["mppt1Faults"] is None

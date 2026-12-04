@@ -63,7 +63,7 @@ From a real hub, point the daemon at it:
 
 ```sh
 cd packages/gs
-uv run python -m gs --mavlink udpin:0.0.0.0:14550 --relay ws://127.0.0.1:8791/publish --relay-token devtoken
+uv run python -m gs --vehicle mavlink --mavlink udpin:0.0.0.0:14550 --relay ws://127.0.0.1:8791/publish --relay-token devtoken
 # deployed:  --relay wss://commandant-relay.fly.dev/publish --relay-token "<secret>"
 ```
 

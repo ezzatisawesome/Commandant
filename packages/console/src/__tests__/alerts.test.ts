@@ -67,6 +67,21 @@ describe("selecting what to show", () => {
 		expect(shown([a, b, c]).map((x) => x.text)).toEqual(["third", "second", "first"]);
 	});
 
+	it("keeps a lockout on screen under any number of newer warnings", () => {
+		// A pack locks out (severity 2), then one of its faults chatters. The
+		// newest three used to win whatever their severity, and the overflow is
+		// retired on sight: the lockout left the screen and never came back.
+		const lockout = entry(2, "Pack 2 changed state: it is locked out.");
+		const log = [entry(4, "before"), lockout,
+			...Array.from({ length: 30 }, (_, i) => entry(4, `OV flapping ${i}`)), entry(3, "silent")];
+		const { visible, overflow } = selectAlerts(log, new Set());
+		expect(visible.map((x) => x.text)).toEqual([lockout.text, "silent", "OV flapping 29"]);
+		expect(overflow.some((x) => x.id === lockout.id)).toBe(false);
+		// Worst first, and newest first within a severity, through the overflow too.
+		expect(overflow.map((x) => x.text).slice(0, 2)).toEqual(["OV flapping 28", "OV flapping 27"]);
+		expect(overflow[overflow.length - 1].text).toBe("before");
+	});
+
 	it("caps the stack so a cascade cannot cover the globe", () => {
 		const log = Array.from({ length: 20 }, () => entry(2, "critical"));
 		expect(shown(log)).toHaveLength(3);

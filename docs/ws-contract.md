@@ -61,28 +61,50 @@ report `alive` with a negative `dataAgeMs` for as long as the step lasted.
 
 **One owner per key.** Every key in the frame comes from ONE declared source,
 always. gs takes two feeds, MAVLink from the autopilot and the simulator's
-flightlink JSON, and this table (gs `bridge.py`, `FEED_KEYS`) is the whole
-rule:
+flightlink JSON, and what the vehicle is, is declared at start with no default:
+`--vehicle mavlink` or `--vehicle feed`. Every frame says which in
+**`vehicleSource`** (`"mavlink"` | `"feed"`). These tables (gs `bridge.py`,
+`FEED_KEYS`, `FEED_VEHICLE_KEYS`, `MAVLINK_OWNER`) are the whole rule. With
+`vehicleSource: "mavlink"`:
 
 | owner | keys |
 |---|---|
 | **the simulator's JSON feed** (what MAVLink has no carrier for) | `genW`, `loadW`, `propW`, `motorCurrent`, `motorRpm`, `irradiance`, `sunEpochMs` (the solar and power model); `trackDeg`; `windN`, `windE`, `windD` (the sim's MODELLED wind, never the wind shown); `truthLat`, `truthLon`, `truthAlt`, `daylight`, `cloudCover` (the scene) |
 | **the vehicle's MAVLink** | every other key: position, attitude, air data, mode, armed, health, wind (`WIND_COV`), the **battery** (`voltage`, `current`, `batteryRemaining`, `batterySource`, `pack<unit>…`: `BATTERY_STATUS` and the packs' `BMS` arrays), the **target** (`targetLat`, `targetLon`, `targetAlt`, `targetAltFrame`: `POSITION_TARGET_GLOBAL_INT`), the MPPTs |
 
+With `vehicleSource: "feed"` there is no autopilot (a flight-dynamics-only rig)
+and no MAVLink link is opened. The feed then also owns flight state and the
+battery: `lat`, `lon`, `alt`, `roll`, `pitch`, `yaw`, `airspeed`,
+`groundspeed`, `heading`, `throttle`, `elevator`, `aileron`, `rudder`, `armed`
+(bool), `mode` (string), `voltage`, `current`, `batteryRemaining`
+(`batterySource` is then `"feed"`). The target is still not the feed's (only an
+autopilot tracks one), and a `claim` is refused: there is nothing to command.
+
+Where two MAVLink messages carry the same value, one owns it (`MAVLINK_OWNER`):
+
+| key | owner | why |
+|---|---|---|
+| `heading`, `climb` | `VFR_HUD` | PX4 fills them from attitude and local vertical velocity, so they keep arriving with no global position (a bench, a GPS loss). Whole degrees. Age group `airdata` |
+| `groundspeed` | `GLOBAL_POSITION_INT` | with the velocity it is made from (`vn`, `ve`, `trackDeg`). Goes stale with age group `position` |
+| `aileron`, `elevator`, `rudder` | by the vehicle's `SYS_HITL` param: set, `HIL_ACTUATOR_CONTROLS`; clear, `ACTUATOR_OUTPUT_STATUS` | on a HITL board the PWM report is its real, idle outputs. Absent until the param is read |
+
 Nothing is arbitrated at run time and nothing changes source on a timer. gs
 used to hand the battery to the feed while the feed's last packet was under 3 s
 old, the target to the feed whenever PX4's setpoint was 2 s quiet, and all of
 flight state to the feed until a vehicle was seen, so a number on screen
 changed source with nothing saying so (the target that way sat a constant
-2310 m from the aircraft: the feed projects it about its own home).
+2310 m from the aircraft: the feed projects it about its own home). It also
+switched `groundspeed`, `climb` and `heading` between two MAVLink messages on a
+5 s timer, and the surfaces between two on a 1 s timer.
 
 A feed that sends a key MAVLink owns (`voltage`, `current`, `batteryRemaining`,
 `targetLat`, `targetLon`, `targetAlt`, or any flight-state key) is **ignored for
 that key**, and gs says so once per key per session: a `statustext` beginning
 `gs: the simulator's JSON feed sent …`, also in the event log, and listed in
-`status.feedRefusedKeys`. The consequence to know: with no autopilot on the
-link (a power-only bench rig) the frame has the feed's power model and scene,
-and no position, mode or battery.
+`status.feedRefusedKeys`. The consequence to know: with `--vehicle mavlink` and
+no autopilot on the link (a power-only bench rig) the frame has the feed's
+power model and scene, and no position, mode or battery. A rig whose feed IS
+the vehicle is started with `--vehicle feed`.
 
 **Link health is attributed per source.** Only MAVLink speaks for the vehicle:
 once any MAVLink vehicle has been seen, only MAVLink freshness sets
@@ -95,21 +117,37 @@ traffic there is and set `linkState` on their own.
 `DEBUG_FLOAT_ARRAY` named `MPPT` (`array_id` = the MPPT's node id, 1 Hz). gs puts
 up to four in the frame as `mppt<slot>Node`, `…Faults` (bitmask: 1 over-voltage,
 2 under-voltage, 4 over-current, 8 over-temperature), `…TempC`, `…InV`, `…InA`,
-`…InW` (array side) and `…OutV`, `…OutA`, `…OutW` (bus side). A slot is a
-position in ascending node id, and each has its own entry in `ages` (`mppt1`,
-`mppt2`, …), so one MPPT going quiet shows as that slot's age growing. These are
-the real converters; `genW` is still the sim's modelled array.
+`…InW` (array side) and `…OutV`, `…OutA`, `…OutW` (bus side). A slot is the
+MPPT's position in the **declared** list (`--mppts 124,125`: slot 1 is node
+124), so an MPPT is the same slot on every run, whichever speaks first or is
+missing; slots used to be positions among the nodes heard so far and moved when
+a lower id spoke late. An MPPT that is not declared is not shown, and gs says
+so once (`gs: MPPT node 41 is reporting but is not declared …`). Each slot has
+its own entry in `ages` (`mppt1`, `mppt2`, …), so one MPPT going quiet shows as
+that slot's age growing. These are the real converters; `genW` is still the
+sim's modelled array.
 
 **Battery: one source, and the frame says which.** `voltage` (V), `current`
 (A) and `batteryRemaining` (%) come from PX4's `BATTERY_STATUS` and nowhere
 else: it is what the vehicle itself believes and what flight uses. Real packs
 (`BATTERY_STATUS.id` = CAN node id - 1) are read as one bus: mean voltage,
 summed current, mean remaining; a pack PX4 reports with nothing measured leaves
-the numbers. In simulation the simulator gives PX4 its modelled pack and PX4
-reports it as id 255; that battery is shown only while no real pack has been
-reported on this link. `batterySource` says which is on screen: `"packs"` or
-`"simulated"` (absent until a battery is heard). Once a real pack is known the
-source does not go back to `"simulated"`, whatever goes quiet.
+the numbers. `BATTERY_STATUS` id 255 is PX4's battery instance 0: a simulator's
+modelled pack in simulation, a power module on an airframe. gs cannot tell
+which, so it is named for what it is, and is shown only on a vehicle that has
+never reported a real pack. `batterySource` says which is on screen: `"packs"`,
+`"px4_instance0"` (the console labels it "Battery (not a pack)"), or `"feed"`
+with `--vehicle feed`; absent until a battery is heard. The change from
+instance 0 to the packs is said once (`gs: the battery shown is now the real
+packs …`) and recorded. Once a real pack is known the source does not go back,
+whatever goes quiet:
+
+- A battery id PX4 has not reported for 5 s, with the link up, is dropped from
+  the three numbers and gs says so (`gs: PX4 has sent no battery report for
+  pack 2 (battery id 40) for 5 s …`, severity 3).
+- With no real pack measuring, `voltage`, `current` and `batteryRemaining` are
+  **`null`**, and gs says so once (`gs: no real pack is reporting a measurement
+  …`, severity 2). They never show the last value or another battery.
 
 **Battery: `current` is charge-positive.** `current` is the pack's NET current
 after solar: **positive while the pack is charging, negative while it is
@@ -138,12 +176,19 @@ speaks first: `pack<unit>…`, with its own entry in `ages` (`pack2`, …).
 | `pack<u>UptimeS`, `pack<u>ChipResets` | the BMS's uptime, and how often its chip lost its settings |
 
 A pack that stops reporting keeps its last values and its `ages` entry grows.
+The console draws one tile per pack from these keys (state, switches, faults),
+red when it is locked out, off while armed, or 5 s silent. A link reopen keeps
+the packs; they are forgotten only when a different sysid locks.
 
 **Every change to a pack is said**, as a `statustext` (below) so it lands in
 the log feed and, at warning or worse, in the alerts, with no new UI concept:
 a state change (on, off, locked out), each fault raised or cleared, a restart
-(uptime going backwards), the charge switch opening on a charge-only fault, a
-pack silent for 5 s while the vehicle link is up, and its return. These carry
+(uptime going backwards), the measurement chip resetting (its reset count
+going up: the `AFE_RESET` fault bit lasts one reading), the charge switch
+opening on a charge-only fault, a pack silent for 5 s while the vehicle link
+is up, and its return. A fault that changes 3 times in 60 s is said once as
+`fault_flapping` and then not again until it has held one state for 60 s
+(`fault_settled` says which); state changes are never held back. These carry
 extra fields beside `severity`, `text` and `t`:
 
 ```json
@@ -151,18 +196,22 @@ extra fields beside `severity`, `text` and `t`:
   "event": "fault_raised", "pack": 2, "node": 41,
   "what": "Pack 2 raised SC: short circuit on discharge (100 A). The firmware's response: locks out.",
   "now": "Locked out: both switches open.",
-  "do": "Wait out the lockout (5 to 60 s), clear faults, then send on; on is allowed while armed.",
+  "do": "This pack stays off. Land on the remaining packs. Do not re-enable it in flight.",
   "text": "<what> Now: <now> Do: <do>",
   "codes": { "state": 2, "flags": 0, "faults": 64, "uptimeS": 601, "chipResets": 0, "fault": "SC", "bit": 6 } }
 ```
 
-`event`: `state` | `fault_raised` | `fault_cleared` | `restart` | `charge_open`
-| `silent` | `returned`. `now` is what the pack itself just reported (its state
+`event`: `state` | `fault_raised` | `fault_cleared` | `fault_flapping` |
+`fault_settled` | `restart` | `chip_reset` | `charge_open` | `silent` |
+`returned`. `now` is what the pack itself just reported (its state
 and switches), never an assumption from the fault; `codes` are the raw words
 (`flags`: 1 charge switch, 2 discharge switch, 4 balancing, 8 cells stale,
-16 switch opening unconfirmed). Severity: a lockout, a fault that locks out, or
-a pack off while armed is 2; silence and faults that block "on" are 3; warnings
-4; charge-only faults 5; recoveries 6. Each is also appended to gs's event log
+16 switch opening unconfirmed). Severity: a lockout, a fault that locks out,
+`MISMATCH`, or a pack off or silent while armed is 2; silence on the ground and
+faults that block "on" are 3; warnings 4; charge-only faults 5; recoveries 6.
+`do` follows the firmware (bms-fsw `protection.py`): after `SC`, `DRIVER`,
+`VDD_UV`, `3V3_UV`, `OTP_CRC` or `AFE_CUT` it never says to send on, and keeps
+saying so after the lockout has ended and the fault has cleared. Each is also appended to gs's event log
 (`packages/gs/README.md`).
 
 **Setpoint altitude: `targetAltFrame`.** `targetAlt` is passed through as PX4
@@ -233,6 +282,7 @@ console → gs: `{ "type": "status" }` → one `status` back.
 ```json
 { "type": "status", "endpoint": "serial:/dev/ttyUSB0:57600",
   "linkBudgetBps": 3456, "paramFetch": "paced",
+  "vehicleSource": "mavlink", "mppts": [124, 125],
   "vehicle": [1, 1], "batterySource": "packs", "feedRefusedKeys": [],
   "linkState": "alive", "streamAges": { "position": 42 },
   "pendingCommands": 0, "missionOp": null,

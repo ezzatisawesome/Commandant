@@ -70,7 +70,8 @@ def test_mavlink_to_ws_decode():
             # The vehicle states its output map, as PX4 does when asked (gs reads
             # it rather than assuming channel positions): rev6's SITL wiring,
             # channels 6/7/8 = servos 1/2/3 = left aileron, right aileron, elevator.
-            for name, value in (("PWM_MAIN_FUNC6", 201), ("PWM_MAIN_FUNC7", 202),
+            for name, value in (("SYS_HITL", 0),
+                                ("PWM_MAIN_FUNC6", 201), ("PWM_MAIN_FUNC7", 202),
                                 ("PWM_MAIN_FUNC8", 203), ("CA_SV_CS0_TYPE", 1),
                                 ("CA_SV_CS1_TYPE", 2), ("CA_SV_CS2_TYPE", 3)):
                 mav.param_value_send(name.encode(), struct.unpack("<f", struct.pack("<i", value))[0],
@@ -137,20 +138,39 @@ def _mppt_msg(node: int, name: str = "MPPT", version: float = 1.0, out_w: float 
     return mavutil.mavlink.MAVLink_debug_float_array_message(0, name.encode(), node, data)
 
 
-def test_mppts_are_slots_in_node_order_each_with_its_own_age():
-    bridge = Bridge(mavlink_endpoint="udpin:127.0.0.1:0", json_port=0, ws_port=0)
+def test_mppts_are_the_declared_slots_each_with_its_own_age():
+    """A slot is the MPPT's place in --mppts, not its place among the nodes
+    heard so far: in ascending-id order, node 41 speaking late moved 42 and 43
+    to other slots mid-flight."""
+    bridge = Bridge(mavlink_endpoint="udpin:127.0.0.1:0", json_port=0, ws_port=0, mppts=(42, 43))
+    said = []
+    bridge._broadcast = said.append
 
     def hear(now: int, msg) -> None:
         with bridge._lock:
             bridge._on_mav_state(now, "DEBUG_FLOAT_ARRAY", msg)
+        bridge._say_pack_events()
 
-    # The higher node speaks first; it is still slot 2 once the lower one is heard.
+    # The second slot speaks first; it is slot 2 before the first is heard.
     hear(1000, _mppt_msg(43, out_w=80.0))
+    assert bridge.latest["mppt2Node"] == 43 and "mppt1Node" not in bridge.latest
     hear(1500, _mppt_msg(42, out_w=60.0))
-    # PX4's BMS rides the same message under another name, and a layout older
-    # than this one is not this layout: neither is an MPPT.
+    # An undeclared node, even a lower one, takes no slot and is said once.
+    hear(1550, _mppt_msg(41, out_w=10.0))
+    hear(1560, _mppt_msg(41, out_w=10.0))
+    assert [s["text"] for s in said] == [
+        "gs: MPPT node 41 is reporting but is not declared, so it is not shown. Declared: "
+        "42, 43. To show it, start gs with --mppts listing it (GS_MPPTS). Said once."]
+    # PX4's BMS rides the same message under another name: not an MPPT. A layout
+    # older than this one is not read, and that is said once too.
     hear(1600, _mppt_msg(7, name="BMS"))
-    hear(1600, _mppt_msg(8, version=0.0))
+    hear(1600, _mppt_msg(42, version=0.0))
+    hear(1600, _mppt_msg(42, version=0.0))
+    assert [s["text"] for s in said[1:]] == [
+        "gs: a BMS status array came from node 7. Packs are nodes 40 to 51, so it is not "
+        "shown as a pack and its faults are not announced. Said once.",
+        "gs: MPPT node 42's status cannot be read: its layout version is 0 and this gs reads "
+        "1 and later. It is not shown. Said once."]
     hear(2000, _mppt_msg(43, out_w=85.0))
 
     L = bridge.latest
@@ -161,3 +181,12 @@ def test_mppts_are_slots_in_node_order_each_with_its_own_age():
     assert "mppt3Node" not in L
     # Node 42 went quiet at 1500 while 43 kept talking: its age says so.
     assert (bridge._src_at["mppt1"], bridge._src_at["mppt2"]) == (1500, 2000)
+
+
+def test_mppts_are_declared_as_a_list_of_node_ids():
+    import pytest
+    from gs.bridge import parse_mppts
+    assert parse_mppts("") == () and parse_mppts("124, 125") == (124, 125)
+    for bad in ("124,124", "0", "200", "a,b", "1,2,3,4,5"):
+        with pytest.raises(ValueError, match="--mppts"):
+            parse_mppts(bad)

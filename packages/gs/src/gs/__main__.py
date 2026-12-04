@@ -16,7 +16,8 @@ from typing import Any
 
 from . import __version__
 from . import endpoint as _endpoint
-from .bridge import Bridge
+from .bridge import VEHICLE_SOURCES, Bridge, parse_mppts
+from .replay import recorded_session, replay_owner as _replay_owner
 
 
 class _StampedLines:
@@ -95,7 +96,13 @@ def _print_status(s: dict) -> None:
 
     print(f"\ngs {s.get('version')} — up {s.get('upMs', 0) / 1000:.0f}s\n")
     print(" link")
-    line("endpoint", f"{s.get('endpoint')}   (declared; gs opens no other)")
+    if s.get("vehicleSource") == "feed":
+        line("vehicle is", "the simulator's JSON feed (--vehicle feed): no MAVLink link is open")
+    else:
+        line("endpoint", f"{s.get('endpoint')}   (declared; gs opens no other)")
+    if s.get("mppts"):
+        line("MPPTs declared", ", ".join(f"slot {i} = node {n}"
+                                         for i, n in enumerate(s["mppts"], start=1)))
     line("budget", f"{s.get('linkBudgetBps')} B/s"
                    + ("  [pinned]" if s.get("linkBudgetPinned") else "  [inferred]"))
     line("param fetch", s.get("paramFetch"))
@@ -106,8 +113,10 @@ def _print_status(s: dict) -> None:
     line("vehicle", f"sysid {v[0]} compid {v[1]}" if v else "none locked")
     if s.get("batterySource"):
         line("battery shown", {"packs": "the real packs (BATTERY_STATUS)",
-                               "simulated": "the simulator's pack, as PX4 reports it "
-                                            "(BATTERY_STATUS id 255)"}[s["batterySource"]])
+                               "px4_instance0": "PX4's battery instance 0, not a pack "
+                                                "(BATTERY_STATUS id 255)",
+                               "feed": "the simulator's feed"}.get(s["batterySource"],
+                                                                 s["batterySource"]))
     if s.get("feedRefusedKeys"):
         line("feed keys ignored", ", ".join(s["feedRefusedKeys"]) + "  (MAVLink owns them)")
     ages = s.get("streamAges") or {}
@@ -172,7 +181,8 @@ def _print_status(s: dict) -> None:
         line("writing", fl.get("path"))
         if fl.get("eventsPath"):
             line("events", f"{fl.get('eventRecords', 0)} lines  "
-                           f"({os.path.basename(fl['eventsPath'])})")
+                           f"({os.path.basename(fl['eventsPath'])})"
+                           + (f"   <-- STOPPED: {fl['eventsError']}" if fl.get("eventsError") else ""))
         if fl.get("jsonRecords"):
             # Only when the feed is actually in use, so a plain PX4 flight is
             # not told about a file it has no reason to care about.
@@ -203,8 +213,23 @@ def _print_status(s: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="gs", description="Commandant ground-station daemon")
     parser.add_argument("--version", action="version", version=f"gs {__version__}")
+    parser.add_argument("--vehicle", default=os.environ.get("GS_VEHICLE", ""),
+                        help="REQUIRED (or $GS_VEHICLE), no default: what the vehicle is. "
+                             "`mavlink`: an autopilot on --mavlink owns flight state and "
+                             "the battery. `feed`: there is no autopilot; the simulator's "
+                             "JSON feed owns them and no MAVLink link is opened")
+    parser.add_argument("--mppts", default=os.environ.get("GS_MPPTS", ""), metavar="NODE[,NODE...]",
+                        help="the DroneCAN node id of the solar MPPT in each slot, in slot "
+                             "order, e.g. 124,125 ($GS_MPPTS). An MPPT not listed is not "
+                             "shown, and gs says so once")
+    parser.add_argument("--wait-for-port", action="store_true",
+                        default=os.environ.get("GS_WAIT_FOR_PORT", "") not in ("", "0"),
+                        help="when the serial port is held by another process at start, "
+                             "wait for it and tell the consoles why, instead of exiting "
+                             "($GS_WAIT_FOR_PORT=1). For a service manager, where an exit "
+                             "is only a silent restart loop")
     parser.add_argument("--mavlink", default=os.environ.get("GS_MAVLINK", ""),
-                        help="REQUIRED (or $GS_MAVLINK): the one MAVLink endpoint the "
+                        help="REQUIRED with --vehicle mavlink (or $GS_MAVLINK): the one MAVLink endpoint the "
                              "vehicle is on -- udpin/udpout/tcp:host:port, "
                              "serial:<device>[:baud], or a bare /dev/… device. gs "
                              "does not search for it: with none, or `auto`, it "
@@ -247,6 +272,10 @@ def main() -> int:
                              "The console connects as usual and every frame is "
                              "marked as a replay. The .jsonl sidecar beside the "
                              "file is interleaved automatically.")
+    parser.add_argument("--replay-owner", choices=VEHICLE_SOURCES, default=None,
+                        help="with --replay, for a recording that does not say what its "
+                             "vehicle was (no session line beside it): who owned flight "
+                             "state and the battery")
     parser.add_argument("--replay-speed", type=float, default=1.0,
                         metavar="X", help="replay faster or slower (default 1x)")
     parser.add_argument("--replay-loop", action="store_true",
@@ -296,16 +325,47 @@ def main() -> int:
 
     if args.status:
         return print_status(args.ws_host, args.ws_port, as_json=args.json)
+    try:
+        mppts = parse_mppts(args.mppts)
+        # A replay talks to no vehicle; who owned its keys is the recording's to say.
+        owner = (_replay_owner(args.replay, args.replay_owner, VEHICLE_SOURCES)
+                 if args.replay else None)
+        if args.replay and not mppts:
+            # ...and so are its MPPT slots.
+            mppts = parse_mppts(",".join(map(str, recorded_session(args.replay).get("mppts") or ())))
+    except ValueError as exc:
+        print(f"[gs] {exc}", file=sys.stderr)
+        return 2
     if args.replay:
-        pass                # a replay talks to no vehicle
+        pass
+    elif args.vehicle not in VEHICLE_SOURCES:
+        print("[gs] " + (f"--vehicle {args.vehicle!r} is not one gs knows."
+                         if args.vehicle else "gs needs to be told what the vehicle is, "
+                                              "and --vehicle was not given.")
+              + "\n  --vehicle mavlink   an autopilot (PX4) on --mavlink: it owns flight state "
+                "and the battery\n  --vehicle feed      no autopilot: the simulator's JSON feed "
+                "owns them, and no MAVLink link is opened\n(or GS_VEHICLE=mavlink|feed). "
+                "There is no default.", file=sys.stderr)
+        return 2
+    elif args.vehicle == "feed":
+        if args.mavlink:
+            print(f"[gs] --vehicle feed opens no MAVLink link, and --mavlink {args.mavlink} "
+                  "(or GS_MAVLINK) was given too. Remove one: gs will not pick.", file=sys.stderr)
+            return 2
     elif not args.mavlink or args.mavlink == _endpoint.AUTO:
         print(_endpoint.usage(args.mavlink or None), file=sys.stderr)
         return 2
     # Before anything is bound or opened: a serial port someone else holds.
-    # (The same check runs before every reopen; there it waits instead.)
+    # Started by hand that is an exit with the reason. Under a service manager
+    # (--wait-for-port) an exit is a restart two seconds later, for ever, with
+    # the reason only in the journal: so gs starts, and the open waits on the
+    # port and tells every console why, exactly as a reopen does.
     elif (why := _endpoint.refusal(args.mavlink)) is not None:
         print(f"[gs] {why}", file=sys.stderr)
-        return 2
+        if not args.wait_for_port:
+            return 2
+        print("[gs] --wait-for-port: starting anyway and waiting for the port to be free",
+              file=sys.stderr)
     if not os.environ.get("JOURNAL_STREAM"):
         sys.stdout = _StampedLines(sys.stdout)
         sys.stderr = _StampedLines(sys.stderr)
@@ -327,18 +387,22 @@ def main() -> int:
         # only thing standing between a drill and a real aircraft.
         print("[gs] PRACTICE MODE — consoles may inject faults into this vehicle. "
               f"Sim disturbances go to {args.sim_api}. Never run this against an airframe.")
-        if args.mavlink.startswith("serial:") or args.mavlink.startswith("/dev/"):
+        if (args.mavlink or "").startswith("serial:") or args.mavlink.startswith("/dev/"):
             print("[gs] practice mode on a SERIAL link: that is a HITL board or an aircraft. "
                   "Be sure it is the former.")
     if args.replay:
         # No live link: a replay serves the console and talks to no vehicle.
+        print(f"[gs] replay: flight state and battery are read from "
+              f"{'the simulator feed' if owner == 'feed' else 'MAVLink'} (vehicle {owner})")
         Bridge(
             ws_host=args.ws_host, ws_port=args.ws_port, json_port=args.json_port,
-            json_host=args.json_host,
+            json_host=args.json_host, vehicle=owner, mppts=mppts,
         ).run_replay(args.replay, args.replay_speed, args.replay_loop)
         return 0
     Bridge(
-        mavlink_endpoint=args.mavlink,
+        vehicle=args.vehicle,
+        mppts=mppts,
+        mavlink_endpoint=args.mavlink or None,
         json_port=args.json_port,
         json_host=args.json_host,
         ws_host=args.ws_host,

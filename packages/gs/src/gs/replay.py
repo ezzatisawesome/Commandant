@@ -141,6 +141,51 @@ def records(tlog: Path) -> Iterator[tuple[int, str, Any]]:
             j = next(js, None)
 
 
+def recorded_session(tlog: str | Path) -> dict:
+    """The session line of the event log beside `tlog` (`<tlog>.events.jsonl`):
+    what gs was told when it recorded this. Empty when there is no such file or
+    line (an older recording, or a later segment of a rotated log)."""
+    try:
+        with open(Path(tlog).with_suffix(".events.jsonl"), "r", errors="replace") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("kind") == "session":
+                    return rec
+    except OSError:
+        pass
+    return {}
+
+
+def recorded_vehicle(tlog: str | Path) -> str | None:
+    """Who the vehicle was in the session that recorded `tlog`, or None."""
+    vehicle = recorded_session(tlog).get("vehicle")
+    return vehicle if isinstance(vehicle, str) else None
+
+
+def replay_owner(tlog: str | Path, declared: str | None, sources: tuple[str, ...]) -> str:
+    """Who owns the flight-state and battery keys of this replay: what the
+    recording says, checked against `--replay-owner` when both exist. Raises
+    ValueError, in words, when neither says or they disagree."""
+    recorded = recorded_vehicle(tlog)
+    name = Path(tlog).name
+    if recorded is not None and recorded not in sources:
+        raise ValueError(f"{name} was recorded with vehicle {recorded!r}, which this gs "
+                         f"does not know ({', '.join(sources)})")
+    if recorded and declared and recorded != declared:
+        raise ValueError(f"{name} was recorded with --vehicle {recorded}, and --replay-owner "
+                         f"{declared} says otherwise: a replay is read the way it was flown. "
+                         "Drop --replay-owner.")
+    if recorded or declared:
+        return recorded or declared
+    raise ValueError(f"{name} does not say what its vehicle was (no session line in "
+                     f"{Path(tlog).with_suffix('.events.jsonl').name}), so gs cannot tell "
+                     "whether flight state and battery came from MAVLink or from the "
+                     f"simulator's feed. Say which: --replay-owner {' | '.join(sources)}")
+
+
 def merged(tlog: Path) -> list[tuple[int, str, Any]]:
     """The whole flight in memory. Tests use it; replay() does not."""
     return list(records(tlog))

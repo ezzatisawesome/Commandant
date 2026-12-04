@@ -88,19 +88,51 @@ def test_a_pack_is_the_same_key_whichever_speaks_first():
     assert (b.latest["pack3Node"], b.latest["pack1Node"]) == (42, 40)
 
 
-def test_a_layout_below_version_1_is_ignored_without_error(capsys):
-    b, conn, said = _bridge()
-    _hear(b, conn, version=0)
-    b._on_mav(conn, _msg("DEBUG_FLOAT_ARRAY", name="BMS", array_id=41, data=[float("nan")] * 58))
-    b._on_mav(conn, _msg("DEBUG_FLOAT_ARRAY", name="BMS", array_id=41, data=[1.0] * 5))
+def test_an_array_that_cannot_be_read_is_not_shown_and_is_said_once(tmp_path):
+    """A layout below version 1, a non-finite or short array, a node id that is
+    no pack's: none is guessed at, and none is dropped quietly. Each is told to
+    the consoles and saved, once per session."""
+    b, conn, said = _bridge(tmp_path)
+    b.flight_log.start()
+    for _ in range(2):
+        _hear(b, conn, version=0)
+        b._on_mav(conn, _msg("DEBUG_FLOAT_ARRAY", name="BMS", array_id=41, data=[float("nan")] * 58))
+        b._on_mav(conn, _msg("DEBUG_FLOAT_ARRAY", name="BMS", array_id=41, data=[1.0] * 5))
+        _hear(b, conn, node=7)
     assert packs.decode(_data(version=0)) is None
     assert packs.decode(_data(version=2) + [7.0]) is not None        # the layout only grows
     assert not any(k.startswith("pack") for k in b.latest) and _events(said) == []
     assert b.handler_errors == 0
-    _hear(b, conn, node=7)                           # not a pack's node id: said once, not shown
-    _hear(b, conn, node=7)
-    assert capsys.readouterr().out.count("ignoring a BMS array from node 7") == 1
-    assert not any(k.startswith("pack") for k in b.latest)
+    tail = (" Its state and faults are NOT shown or announced. Check that the flight "
+            "controller's firmware and this gs are the same release. Said once.")
+    assert [(s["severity"], s["text"]) for s in said] == [
+        (3, "gs: pack 2's BMS status cannot be read: its layout version is 0 and this gs "
+            "reads 1 and later." + tail),
+        (3, "gs: pack 2's BMS status cannot be read: it holds a value that is not a number "
+            "(NaN or infinity)." + tail),
+        (3, "gs: pack 2's BMS status cannot be read: it has 5 values and the layout needs 23."
+            + tail),
+        (4, "gs: a BMS status array came from node 7. Packs are nodes 40 to 51, so it is not "
+            "shown as a pack and its faults are not announced. Said once.")]
+    saved = [json.loads(l)["text"] for l in b.flight_log.events_path.read_text().splitlines()]
+    b.flight_log.stop()
+    assert saved == [s["text"] for s in said]
+
+
+def test_an_autopilot_with_another_sysid_on_the_link_is_said_once():
+    b, conn, said = _bridge()
+    for _ in range(3):
+        b._on_mav(conn, _msg("HEARTBEAT", src=(2, 1), type=m.MAV_TYPE_FIXED_WING,
+                             autopilot=m.MAV_AUTOPILOT_PX4, base_mode=128, custom_mode=1 << 16,
+                             system_status=m.MAV_STATE_ACTIVE))
+        b._on_mav(conn, _msg("HEARTBEAT", src=(255, 190), type=m.MAV_TYPE_GCS,
+                             autopilot=m.MAV_AUTOPILOT_INVALID, base_mode=0, custom_mode=0,
+                             system_status=m.MAV_STATE_ACTIVE))        # another GCS is not news
+    assert b._vehicle == (1, 1) and not b.latest.get("armed")
+    assert [(s["severity"], s["text"]) for s in said] == [(3, (
+        "gs: an autopilot with system id 2 is also on this link. gs is locked to system id 1 "
+        "and shows only that one; nothing from 2 is displayed or commanded. If 2 is the "
+        "aircraft you mean to fly, restart gs on a link that carries it alone. Said once."))]
 
 
 def test_each_change_is_an_event_with_what_now_and_do():
@@ -123,15 +155,17 @@ def test_each_change_is_an_event_with_what_now_and_do():
     lockout, sc = said[-2], said[-1]
     assert lockout["severity"] == packs.CRITICAL and "locked out" in lockout["what"]
     assert lockout["now"] == "Locked out: both switches open."
-    assert "Wait out the lockout" in lockout["do"] and "allowed while armed" in lockout["do"]
+    stays_off = "This pack stays off. Land on the remaining packs. Do not re-enable it in flight."
+    assert lockout["do"] == "It was cut by SC. " + stays_off and sc["do"] == stays_off
     assert sc["what"].startswith("Pack 2 raised SC: short circuit on discharge")
     assert sc["codes"]["bit"] == 6 and sc["codes"]["faults"] == 64 and sc["severity"] == packs.CRITICAL
 
     # The fault clears and the lockout ends: the pack is off, and says so.
     _hear(b, conn, state=0, flags=0, uptime=640)
     assert _events(said)[3:] == [("state", None), ("fault_cleared", "SC")]
-    assert "is off" in said[-2]["what"] and "send on" in said[-2]["do"]
-    assert said[-1]["do"] == "Send on if it should be on."
+    # The fault that cut it is gone from the status; the advice is not.
+    assert "is off" in said[-2]["what"]
+    assert said[-2]["do"] == said[-1]["do"] == "It was cut by SC. " + stays_off
 
     # A fault this gs has no name for is still said, by its bit.
     _hear(b, conn, state=0, flags=0, faults=1 << 30, uptime=641)
@@ -225,17 +259,160 @@ def test_a_pack_going_silent_and_returning(monkeypatch):
     assert [e for e, _ in _events(said)[4:]] == ["silent", "silent"]
 
 
-def test_a_reopened_link_forgets_the_last_vehicles_packs():
+def test_a_reopened_link_keeps_the_packs_unless_another_vehicle_locks(monkeypatch):
+    """B4. A reopen cleared PackWatch: after a radio drop every pack was "heard
+    for the first time", and one that locked out during the outage came back as
+    a first sight instead of a change."""
+    import gs.bridge as B
+    t = [B._mono_ms()]
+    monkeypatch.setattr(B, "_mono_ms", lambda: t[0])
     b, conn, said = _bridge()
     _hear(b, conn)
+    _hear(b, conn, node=40)
+    n = len(said)
     b._on_reopen()
+    assert b.latest["pack2State"] == "active" and set(b._pack_watch.packs) == {40, 41}
+    t[0] += 20_000
+    b._on_mav(conn, _heartbeat())                    # the same sysid locks again
+    _hear(b, conn, state=2, flags=0, faults=_bit("OT"), uptime=640)
+    assert _events(said[n:]) == [("state", None), ("fault_raised", "OT")]
+    assert "changed state: it is locked out" in said[n]["what"]
+    # Pack 1 has 5 s of the new link to speak before it is called silent.
+    b._service_packs()
+    t[0] += 5_500
+    b._on_mav(conn, _heartbeat())
+    b._service_packs()
+    assert sorted((e["event"], e["pack"]) for e in said[n + 2:]) == [("silent", 1), ("silent", 2)]
+
+    b._on_reopen()
+    b._on_mav(conn, _msg("HEARTBEAT", src=(9, 1), type=m.MAV_TYPE_FIXED_WING,
+                         autopilot=m.MAV_AUTOPILOT_PX4, base_mode=0, custom_mode=1 << 16,
+                         system_status=m.MAV_STATE_ACTIVE))
     assert not any(k.startswith("pack") for k in b.latest) and not b._pack_watch.packs
 
 
+def test_a_flapping_fault_is_said_once_and_cannot_bury_a_lockout(monkeypatch):
+    """B2. One event per transition with no limit: a fault chattering at 1 Hz
+    was 60 alerts a minute, and the console shows three."""
+    import gs.bridge as B
+    t = [B._mono_ms()]
+    monkeypatch.setattr(B, "_mono_ms", lambda: t[0])
+    b, conn, said = _bridge()
+    _hear(b, conn)
+    up = False
+    for _ in range(40):                              # OV raising and clearing every second
+        t[0] += 1000
+        up = not up
+        _hear(b, conn, faults=_bit("OV") if up else 0)
+    assert _events(said)[1:] == [("fault_raised", "OV"), ("fault_cleared", "OV"),
+                                 ("fault_flapping", "OV")]
+    flap = said[-1]
+    assert flap["severity"] == packs.WARNING and flap["what"] == (
+        "Pack 2 keeps raising and clearing OV (a cell is too full (4.25 V)): 3 changes in 60 s. "
+        "It is raised now. Its changes are not announced again until it has held one state "
+        "for 60 s; a change of pack state always is.")
+    # Still flapping, and the pack locks out on something else: said at once.
+    t[0] += 1000
+    _hear(b, conn, state=2, flags=0, faults=_bit("OV") | _bit("OT"))
+    assert _events(said)[4:] == [("state", None), ("fault_raised", "OT")]
+    assert said[-2]["severity"] == packs.CRITICAL
+    # 60 s in one state ends it, and says which state that is.
+    t[0] += 59_000
+    b._service_packs()
+    assert len(_events(said)) == 6
+    t[0] += 2_000
+    b._on_mav(conn, _heartbeat())
+    b._service_packs()
+    settled = [e for e in said if e.get("event") == "fault_settled"]
+    assert len(settled) == 1 and settled[0]["what"] == (
+        "Pack 2 has stopped changing OV (a cell is too full (4.25 V)): it has been raised for 60 s.")
+    _hear(b, conn, state=2, flags=0, faults=_bit("OT"))
+    assert _events(said)[-1] == ("fault_cleared", "OV")      # announced normally again
+
+
+def test_the_advice_is_what_the_firmware_does():
+    """B5, against bms-fsw protection.py: _HARD_FAULTS lock the pack out and a
+    re-enable after one of these six is a decision for the ground; MISMATCH is
+    in both block sets and the chip cuts at 0.30 V; leaving lockout clears the
+    latches, so there is no "clear faults" step."""
+    words = {n: (does, sev, do) for n, _m, does, sev, do in packs.FAULTS}
+    stays_off = "This pack stays off. Land on the remaining packs. Do not re-enable it in flight."
+    assert packs.STAYS_OFF == {"SC", "DRIVER", "VDD_UV", "3V3_UV", "OTP_CRC", "AFE_CUT"}
+    for name in packs.STAYS_OFF:
+        assert words[name][1:] == (packs.CRITICAL, stays_off)
+    assert not any("clear faults" in do.lower() and n != "FET_FAIL" for n, (_d, _s, do) in words.items())
+    assert not any("send on" in do.lower() for n, (_d, _s, do) in words.items()
+                   if n in ("UV", "PACK_UV", "OC_DIS", "PCB_HOT", "MISMATCH") or n in packs.STAYS_OFF)
+    assert words["OT"][2] == ("Wait out the lockout (5 to 60 s), then send on; "
+                              "on is allowed while armed.")
+    assert words["MISMATCH"] == (
+        "stops charge and refuses on while it is up; the measurement chip may cut the pack "
+        "at 0.30 V, and that locks it out (AFE_CUT)", packs.CRITICAL,
+        "Expect to lose this pack: plan to land on the remaining packs. If it cuts: " + stays_off)
+
+    # A pack cut by the chip, then off with its faults cleared, is not offered "send on".
+    b, conn, said = _bridge()
+    _hear(b, conn)
+    _hear(b, conn, state=2, flags=0, faults=_bit("AFE_CUT") | _bit("UV"), uptime=601)
+    _hear(b, conn, state=0, flags=0, uptime=640)
+    for ev in said[1:]:
+        assert "send on" not in ev["do"].lower(), ev["do"]
+    assert said[-1]["do"] == "It was cut by AFE_CUT. " + stays_off
+    _hear(b, conn, uptime=700)                       # switched on again, on the ground
+    _hear(b, conn, state=0, flags=0, uptime=701)
+    assert "send on if it should be on" in said[-1]["do"]
+
+
+def test_a_chip_reset_is_an_event_because_its_fault_bit_lasts_one_reading():
+    b, conn, said = _bridge()
+    _hear(b, conn, resets=2)
+    _hear(b, conn, resets=2, uptime=601)
+    _hear(b, conn, resets=3, uptime=602)
+    assert _events(said) == [("state", None), ("chip_reset", None)]
+    ev = said[-1]
+    assert ev["severity"] == packs.WARNING and ev["codes"]["chipResetsBefore"] == 2
+    assert ev["what"] == (
+        "Pack 2 had its measurement chip lose its settings and be set up again (chip resets "
+        "went from 2 to 3). Both switches open while that happens; the pack switches back on "
+        "by itself if it was on.")
+    _hear(b, conn, resets=0, uptime=3)               # a restart zeroes the count: not a reset
+    assert [e for e, _ in _events(said)[2:]] == ["restart"]
+
+
+def test_a_pack_silent_while_armed_is_critical(monkeypatch):
+    import gs.bridge as B
+    t = [B._mono_ms()]
+    monkeypatch.setattr(B, "_mono_ms", lambda: t[0])
+    b, conn, said = _bridge()
+    b._on_mav(conn, _heartbeat(base_mode=m.MAV_MODE_FLAG_SAFETY_ARMED))
+    _hear(b, conn)
+    b._service_packs()
+    t[0] += 5_500
+    b._on_mav(conn, _heartbeat(base_mode=m.MAV_MODE_FLAG_SAFETY_ARMED))
+    b._service_packs()
+    assert said[-1]["event"] == "silent" and said[-1]["severity"] == packs.CRITICAL
+
+
+FIRMWARE_FAULT_NAMES = os.path.join(os.path.dirname(__file__), *[".."] * 4,
+                                    "mojave-fsw", "tools", "dut-driver", "px4_bms.py")
+
+
 def test_every_fault_has_words(tmp_path):
-    """26 faults in the firmware's bit order, each with a meaning and an action."""
-    assert [f[0] for f in packs.FAULTS][:8] == ["OV", "UV", "PACK_OV", "PACK_UV", "OC_CHG", "OC_DIS", "SC", "OT"]
-    assert len(packs.FAULTS) == 26 and packs.FAULTS[25][0] == "THERM_FAIL" and packs.FAULTS[16][0] == "3V3_UV"
+    """Every fault the firmware can raise, in ITS bit order, has a meaning and
+    an action here. Held to mojave-fsw's own table (px4_bms.py _FAULT_NAMES,
+    which its tests hold to bms-fsw protection._FAULT_BITS), not to a copy of
+    it in this file: a fault added to the firmware fails this test."""
+    import ast
+    import pytest
+    if not os.path.exists(FIRMWARE_FAULT_NAMES):
+        pytest.skip(f"no mojave-fsw checkout beside this repo ({os.path.normpath(FIRMWARE_FAULT_NAMES)}): "
+                    "the firmware's fault table cannot be compared")
+    with open(FIRMWARE_FAULT_NAMES) as fh:
+        tree = ast.parse(fh.read())
+    firmware = next(ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and getattr(node.targets[0], "id", None) == "_FAULT_NAMES")
+    assert tuple(f[0] for f in packs.FAULTS) == firmware
     assert all(meaning and does and do.endswith(".") for _n, meaning, does, _s, do in packs.FAULTS)
     assert packs.CHARGE_ONLY == {"OV", "PACK_OV", "OC_CHG", "SC_CHG", "NTC_CHG"}
     assert packs.fault_names(_bit("3V3_UV") | 1) == ["OV", "3V3_UV"]

@@ -333,3 +333,108 @@ def test_a_flightdyn_only_flight_still_rotates_and_prunes(tmp_path):
     assert log.pruned > 0, "a json-only flight never pruned"
     total = sum(p.stat().st_size for p in tmp_path.glob("commandant-*"))
     assert total <= 12_000 + 4096 + 600, f"{total} bytes over a 12000 cap"
+
+
+# --- the event log: on the device per line, and a failure is told -------------
+
+def test_each_event_line_is_fsynced(tmp_path, monkeypatch):
+    """flush() stops at the page cache. These are the lines wanted after a hub
+    loses power, and there are a few a minute."""
+    import os as _os
+    log = FlightLog(tmp_path).start()
+    synced = []
+    real = _os.fsync
+    monkeypatch.setattr(_os, "fsync", lambda fd: (synced.append(fd), real(fd))[1])
+    log.write_event("statustext", text="one")
+    log.write_event("statustext", text="two")
+    assert synced.count(log._efh.fileno()) == 2
+    log.stop()
+
+
+def test_an_event_log_that_stops_being_written_is_told_to_the_consoles_once(tmp_path):
+    import json as _json
+    from gs.bridge import Bridge
+    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:1", log_dir=str(tmp_path))
+    b.flight_log.start()
+    said = []
+    real = b._broadcast
+    b._broadcast = lambda obj: (said.append(obj), real(obj))[1]
+
+    class Full:
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+    b.flight_log._efh = Full()
+    b._say(4, "first")
+    b._say(4, "second")
+    assert [s["text"] for s in said] == [
+        "gs: first",
+        "gs: the event log can no longer be written (OSError: [Errno 28] No space left on "
+        "device). Messages from now on are shown here but NOT saved: note by hand anything "
+        "you will need after the flight.",
+        "gs: second"]
+    assert said[1]["severity"] == 2
+    assert b.flight_log.status()["eventsError"].startswith("OSError")
+    b.flight_log.stop()
+
+
+def test_consoles_commander_changes_and_the_battery_source_are_recorded(tmp_path):
+    import asyncio
+    import json as _json
+    from gs.bridge import Bridge
+    from test_flight_ready import RecordingConn, _heartbeat, _msg
+    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:1", log_dir=str(tmp_path))
+    b.flight_log.start()
+
+    class Ws:
+        def __init__(self, port, frames=()):
+            self.remote_address = ("10.0.0.7", port)
+            self._frames = list(frames)
+
+        async def send(self, payload):
+            pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._frames:
+                raise StopAsyncIteration
+            return self._frames.pop(0)
+
+    async def session():
+        handler = []
+
+        class Stop(Exception):
+            pass
+
+        def serve(h, *a, **k):
+            handler.append(h)
+            raise Stop
+        import gs.bridge as B
+        real = B.websockets.serve
+        B.websockets.serve = serve
+        try:
+            await b._serve()
+        except Stop:
+            pass
+        finally:
+            B.websockets.serve = real
+        first = Ws(5001, [_json.dumps({"type": "claim", "id": "c1"})])
+        await handler[0](first)
+        b._commander = other = Ws(5002)
+        await b._on_ws_message(Ws(5003), _json.dumps({"type": "claim", "id": "c2", "force": True}))
+        assert b._commander is not other
+    asyncio.run(session())
+    conn = RecordingConn()
+    b._on_mav(conn, _heartbeat())
+    b._on_mav(conn, _msg("BATTERY_STATUS", id=39, voltages=[24000] + [65535] * 9,
+                         current_battery=300, battery_remaining=80))
+    lines = [_json.loads(l) for l in b.flight_log.events_path.read_text().splitlines()]
+    b.flight_log.stop()
+    assert [(l["kind"], l["text"]) for l in lines if l["kind"] != "link"] == [
+        ("console", "console connected from 10.0.0.7:5001"),
+        ("commander", "command taken by 10.0.0.7:5001"),
+        ("console", "console disconnected (10.0.0.7:5001)"),
+        ("commander", "command released: the commander's console (10.0.0.7:5001) disconnected"),
+        ("commander", "command taken over by 10.0.0.7:5003 from 10.0.0.7:5002"),
+        ("source", "batterySource None -> packs")]

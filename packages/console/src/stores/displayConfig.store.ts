@@ -56,7 +56,8 @@ export const CHANNEL_GROUPS: Array<{ ns: string; title: string }> = [
 ];
 
 // The Packet Digital MPPTs, as PX4 heard them on DroneCAN (gs MPPT_FIELDS). A
-// slot is a position in ascending node id, and each slot is its own age group,
+// slot is the MPPT's place in gs's declared list (--mppts), the same on every
+// run whichever speaks first, and each slot is its own age group,
 // so one MPPT going quiet turns its own cells cold while the other's stay live.
 export const MPPT_SLOTS = 4;
 function mpptFields(): FieldDef[] {
@@ -87,7 +88,7 @@ export const FIELD_CATALOG: FieldDef[] = [
 	{ key: "airspeed", label: "Airspeed", channel: "air.airspeed", group: "airdata", unit: "m/s", digits: 1, kind: "num", sparkClassName: "text-emerald-400/80" },
 	{ key: "groundspeed", label: "Groundspeed", channel: "nav.groundspeed", group: "position", unit: "m/s", digits: 1, kind: "num", sparkClassName: "text-emerald-400/60" },
 	{ key: "alt", label: "Altitude", channel: "nav.alt", group: "position", unit: "m", digits: 0, kind: "num", sparkClassName: "text-sky-400/80" },
-	{ key: "heading", label: "Heading", channel: "nav.heading", group: "position", unit: "°", digits: 0, kind: "num" },
+	{ key: "heading", label: "Heading", channel: "nav.heading", group: "airdata", unit: "°", digits: 0, kind: "num" },
 	{ key: "loadFactor", label: "Load factor", channel: "air.load_factor", group: "airdata", unit: "g", digits: 2, kind: "num", sparkClassName: "text-orange-300/80" },
 	{ key: "throttle", label: "Throttle", channel: "ctl.throttle", group: "airdata", unit: "%", digits: 0, kind: "num", sparkClassName: "text-amber-400/80" },
 	{ key: "roll", label: "Roll", channel: "att.roll", group: "attitude", unit: "rad", digits: 2, kind: "num" },

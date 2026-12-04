@@ -24,7 +24,7 @@ Terminal 1 — the daemon:
 ```sh
 cd packages/gs
 uv venv && uv pip install -e ".[dev]"        # first time
-uv run python -m gs --mavlink udpin:0.0.0.0:14550   # PX4 SITL in, ws://0.0.0.0:8790 out
+uv run python -m gs --vehicle mavlink --mavlink udpin:0.0.0.0:14550   # PX4 SITL in, ws://0.0.0.0:8790 out
 ```
 
 Ask a running daemon what it is doing — the field question, answered over ssh
@@ -41,21 +41,34 @@ it survives silently: how often it has reopened the link and how many handler
 exceptions it has swallowed. Both mean it is working *and* telling you
 something.
 
-**`--mavlink` (or `GS_MAVLINK`) is required: the vehicle link is declared, never
-searched for.** gs opens that one endpoint, reopens the same one after a drop,
+**`--vehicle mavlink|feed` (or `GS_VEHICLE`) is required, with no default: what
+the vehicle is, is declared.** `mavlink` is an autopilot on `--mavlink`: it owns
+flight state and the battery, and the simulator's JSON feed only adds what
+MAVLink has no carrier for. `feed` is a rig with no autopilot: the feed owns
+flight state and the battery, no MAVLink link is opened (giving `--mavlink` as
+well is refused), and nothing can be commanded. Every frame carries
+`vehicleSource` and the event log's session line records it; a replay reads it
+from there, and a recording without one needs `--replay-owner mavlink|feed`.
+`--mppts 124,125` (`GS_MPPTS`) declares the solar MPPT in each slot by DroneCAN
+node id; an MPPT not listed is not shown, and gs says so once.
+
+**`--mavlink` (or `GS_MAVLINK`) is required with `--vehicle mavlink`: the vehicle
+link is declared, never searched for.** gs opens that one endpoint, reopens the same one after a drop,
 and cannot tell, and does not care, whether PX4 SITL, a HITL rig or the aircraft
 is on it. With no endpoint, or with the old `auto`, it prints the serial devices
 this machine can see (with their USB names and who holds each), the conventional
 UDP endpoint, and the exact flag for each, then exits. A serial port another
 process holds is refused by name and pid; where that cannot be checked it is
-refused too. `auto` used to probe and take the first device that heartbeat, and
+refused too. (Under a service manager, `--wait-for-port` makes that a wait the
+consoles are told about instead of an exit, which there is only a restart loop.) `auto` used to probe and take the first device that heartbeat, and
 on 2026-12-03 it took a Pixhawk's USB port from the simulator bridge that owned
 it.
 
 ```sh
-uv run python -m gs                                           # lists, exits 2
-uv run python -m gs --mavlink serial:/dev/ttyUSB0:57600       # a telemetry radio
-uv run python -m gs --mavlink serial:/dev/cu.usbmodem01:115200  # a Pixhawk on USB
+uv run python -m gs --vehicle mavlink                                           # lists, exits 2
+uv run python -m gs --vehicle mavlink --mavlink serial:/dev/ttyUSB0:57600       # a telemetry radio
+uv run python -m gs --vehicle mavlink --mavlink serial:/dev/cu.usbmodem01:115200  # a Pixhawk on USB
+uv run python -m gs --vehicle feed                                              # no autopilot: the sim's feed
 ```
 
 The stream rates gs asks PX4 for follow the declared transport: full rate over
@@ -120,7 +133,7 @@ and shares the plan, but refuses to inject anything, because it cannot tell a
 simulator from the aircraft:
 
 ```sh
-uv run python -m gs --mavlink udpin:0.0.0.0:14550 --practice   # against PX4 SITL / AircraftSim
+uv run python -m gs --vehicle mavlink --mavlink udpin:0.0.0.0:14550 --practice   # against PX4 SITL / AircraftSim
 ```
 
 Wind, solar and power faults go through AircraftSim's API, which is only up

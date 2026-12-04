@@ -341,7 +341,7 @@ describe("every cell knows which stream it depends on (gs fault H19, completed)"
 		expect(byKey["airspeed"].group).toBe("airdata");
 		expect(byKey["throttle"].group).toBe("airdata");
 		expect(byKey["alt"].group).toBe("position");
-		expect(byKey["heading"].group).toBe("position");
+		expect(byKey["heading"].group).toBe("airdata");     // VFR_HUD owns it (gs MAVLINK_OWNER)
 		expect(byKey["roll"].group).toBe("attitude");
 		expect(byKey["elevator"].group).toBe("actuators");
 		expect(byKey["aileron"].group).toBe("actuators");

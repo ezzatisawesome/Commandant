@@ -18,7 +18,7 @@
 #
 #   ./scripts/px4_sitl.sh build     # once, ~10 min
 #   ./scripts/px4_sitl.sh run       # leaves PX4 listening on udp 14580
-#   uv run python -m gs --mavlink udpout:127.0.0.1:14580
+#   uv run python -m gs --vehicle mavlink --mavlink udpout:127.0.0.1:14580
 #
 # NOTE: PX4 latches ONE ground station address per channel, so a second gs
 # talking to it silently steals the link from the first. If telemetry stops,
@@ -49,7 +49,7 @@ run)
 	WORK="$ROOT/run"
 	rm -rf "$WORK" && mkdir -p "$WORK"
 	cd "$WORK"
-	echo "PX4 on udp 14580; connect with --mavlink udpout:127.0.0.1:14580"
+	echo "PX4 on udp 14580; connect with --vehicle mavlink --mavlink udpout:127.0.0.1:14580"
 	PX4_SIM_MODEL=none "$BUILD/bin/px4" -d -s "$BUILD/etc/init.d-posix/rcS" "$BUILD/etc"
 	;;
 *)

@@ -118,6 +118,7 @@ class FlightLog:
         self._jfh = None
         self._efh = None
         self._elock = threading.Lock()
+        self.events_error: str | None = None    # why event lines stopped being saved
         self.path: Path | None = None
         self.json_path: Path | None = None
         self.events_path: Path | None = None
@@ -192,9 +193,12 @@ class FlightLog:
         anchored clock, to line a line up against the .tlog), `kind`, then the
         event's own fields.
 
-        Written on the caller's thread and flushed per line, unlike the frames:
-        these are a few lines a minute, and the last ones before gs dies are the
-        ones wanted, so they must not be sitting in a queue or a buffer. The
+        Written on the caller's thread and fsynced per line, unlike the frames:
+        these are a few lines a minute, and the last ones before gs or the hub's
+        power dies are the ones wanted, so they must not be sitting in a queue,
+        a buffer or the page cache (flush alone stops at the page cache: see
+        FSYNC_INTERVAL_S). A failure stops the event log and is kept in
+        `events_error`, which the bridge tells every console once. The
         wall clock is read fresh (CLOCKS): on a hub whose clock steps mid-flight
         `t` steps with it and `tUs` does not."""
         if self._efh is None:
@@ -207,10 +211,12 @@ class FlightLog:
             try:
                 self._efh.write(json.dumps(rec, separators=(",", ":"), default=str) + "\n")
                 self._efh.flush()
+                os.fsync(self._efh.fileno())
                 self.events_written += 1
             except Exception as exc:
                 # Said, and the frames keep being logged: the two files fail apart.
                 print(f"[gs] event log write failed ({exc!r}); no more events are saved this session")
+                self.events_error = f"{type(exc).__name__}: {exc}"
                 self._efh = None
 
     # --- lifecycle ---------------------------------------------------------
@@ -473,6 +479,7 @@ class FlightLog:
             "jsonPath": str(self.json_path) if self.json_path else None,
             "eventsPath": str(self.events_path) if self.events_path else None,
             "eventRecords": self.events_written,
+            "eventsError": self.events_error,
             "dropped": self.dropped,
             "bytes": self.bytes_written,
             "rotations": self.rotations,

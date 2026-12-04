@@ -351,10 +351,19 @@ def open_connection(endpoint: str, baud: int = DEFAULT_SERIAL_BAUD) -> Any:
 
 
 def _bounded_writes(conn: Any) -> Any:
-    """A serial link whose writes give up; see SERIAL_WRITE_TIMEOUT_S."""
+    """A serial link whose writes give up (SERIAL_WRITE_TIMEOUT_S), and that no
+    other process can open the same way: pyserial's `exclusive` takes a lock on
+    the port, and raises here when another process already has it. The holder
+    check (endpoint.py) cannot see every process; this is the second fence."""
     port = getattr(conn, "port", None)
     if port is not None and hasattr(port, "write_timeout"):
         port.write_timeout = SERIAL_WRITE_TIMEOUT_S
+    if port is not None and hasattr(port, "exclusive"):
+        try:
+            port.exclusive = True
+        except Exception:
+            conn.close()
+            raise
     return conn
 
 
@@ -1033,13 +1042,16 @@ OUTPUT_MAP_CHANNELS = 16
 OUTPUT_MAP_SERVOS = 8
 SERVO_FUNC_FIRST = 201
 SURFACE_TYPES = {1: "left_aileron", 2: "right_aileron", 3: "elevator", 4: "rudder"}
+# PX4's own statement of which outputs fly the aircraft: set, the simulated
+# bank does (HIL_ACTUATOR_CONTROLS); clear, the PWM bank does. See MAVLINK_OWNER.
+HITL_PARAM = "SYS_HITL"
 OUTPUT_MAP_PARAMS = tuple(
     [f"HIL_ACT_FUNC{n}" for n in range(1, OUTPUT_MAP_CHANNELS + 1)]
     + [f"PWM_MAIN_FUNC{n}" for n in range(1, OUTPUT_MAP_CHANNELS + 1)]
-    + [f"CA_SV_CS{k}_TYPE" for k in range(OUTPUT_MAP_SERVOS)])
+    + [f"CA_SV_CS{k}_TYPE" for k in range(OUTPUT_MAP_SERVOS)]
+    + [HITL_PARAM])
 OUTPUT_MAP_RETRY_MS = 2000   # re-ask for map params still missing this often
 OUTPUT_MAP_TRIES = 10        # ...this many times per vehicle boot
-HIL_CONTROLS_FRESH_MS = 1000  # HIL_ACTUATOR_CONTROLS this recent outrank PWM
 
 # The Packet Digital solar MPPTs. PX4 reads each one's mppt::Stream off DroneCAN
 # and sends it as the standard DEBUG_FLOAT_ARRAY, name "MPPT", array_id = the
@@ -1058,23 +1070,34 @@ MPPT_FIELDS = {
     "OutV": 6, "OutA": 7, "OutW": 8,    # bus side
 }
 MPPT_KEYS = ("Node", *MPPT_FIELDS)
+DRONECAN_NODE_MAX = 127
 
 
-def mppt_frame(nodes: dict[int, tuple[int, dict[str, float]]]) -> tuple[dict[str, Any], dict[str, int]]:
-    """The MPPTs heard so far as flat frame keys and their age groups.
+def parse_mppts(text: str) -> tuple[int, ...]:
+    """`--mppts 124,125`: the DroneCAN node id of the MPPT in each slot, in
+    slot order. Raises ValueError with the reason."""
+    try:
+        nodes = tuple(int(x) for x in text.replace(" ", "").split(",") if x)
+    except ValueError:
+        raise ValueError(f"--mppts {text!r}: a comma-separated list of DroneCAN node ids, "
+                         "e.g. --mppts 124,125") from None
+    if (len(nodes) > MPPT_SLOTS or len(set(nodes)) != len(nodes)
+            or not all(1 <= n <= DRONECAN_NODE_MAX for n in nodes)):
+        raise ValueError(f"--mppts {text!r}: up to {MPPT_SLOTS} different node ids, "
+                         f"each 1..{DRONECAN_NODE_MAX}")
+    return nodes
 
-    A slot is a position in ascending node id, so the same MPPT is the same slot
-    on every run whichever one speaks first, and `mppt<slot>Node` says which node
-    it is. Each slot is its own age group (`mppt<slot>`): one MPPT going quiet
-    must not be hidden by the other still talking."""
-    keys: dict[str, Any] = {}
-    ages: dict[str, int] = {}
-    for slot, node in enumerate(sorted(nodes)[:MPPT_SLOTS], start=1):
-        at, values = nodes[node]
-        keys[f"mppt{slot}Node"] = node
-        keys.update({f"mppt{slot}{k}": v for k, v in values.items()})
-        ages[f"mppt{slot}"] = at
-    return keys, ages
+
+def mppt_frame(slot: int, node: int, values: dict[str, float]) -> dict[str, Any]:
+    """One MPPT as flat frame keys, `mppt<slot><suffix>`.
+
+    A slot is the MPPT's position in the DECLARED list (`--mppts`), so the same
+    MPPT is the same slot on every run, whichever speaks first, is missing or
+    is added later. Slots used to be positions among the nodes heard so far, in
+    ascending id: a lower id speaking late moved every other MPPT's readings to
+    another slot mid-flight. Each slot is its own age group (`mppt<slot>`): one
+    MPPT going quiet must not be hidden by the other still talking."""
+    return {f"mppt{slot}Node": node, **{f"mppt{slot}{k}": v for k, v in values.items()}}
 
 
 def surface_channels(omap: dict, prefix: str) -> dict:
@@ -1141,19 +1164,60 @@ FEED_KEYS = frozenset({
 # believes it is driving a readout that it is not.
 #   battery: BATTERY_STATUS is what the vehicle itself believes and what flight
 #     uses. In simulation the simulator gives PX4 its modelled pack and PX4
-#     reports it like any battery (id 255, SIMULATED_BATTERY_ID).
+#     reports it like any battery (id 255, PX4_INSTANCE0_BATTERY_ID).
 #   target: POSITION_TARGET_GLOBAL_INT, the point PX4 is actually tracking.
 #   flight state: PX4's own estimate and mode. AircraftSim's feed never sent it.
-FEED_REFUSED_KEYS = frozenset({
+#
+# WHO the vehicle is, is declared too: `--vehicle mavlink` or `--vehicle feed`
+# (VEHICLE_SOURCES), no default. With `feed` there is no autopilot at all (a
+# flight-dynamics-only rig): no MAVLink link is opened, and the flight state and
+# the battery (FEED_VEHICLE_KEYS, the second table) are the feed's. The frame
+# says which in `vehicleSource`, and the session line of the event log records
+# it. The target stays MAVLink's in both: only an autopilot tracks one.
+VEHICLE_SOURCES = ("mavlink", "feed")
+FEED_VEHICLE_KEYS = frozenset({
     "voltage", "current", "batteryRemaining",
-    "targetLat", "targetLon", "targetAlt",
     "lat", "lon", "alt", "roll", "pitch", "yaw", "airspeed", "groundspeed",
     "heading", "throttle", "elevator", "aileron", "rudder", "armed", "mode",
 })
-# BATTERY_STATUS.id of the battery that is not a real pack: PX4 sends id - 1,
-# and the simulator's modelled pack is PX4's battery 0. Real packs are their
-# CAN node id - 1.
-SIMULATED_BATTERY_ID = 255
+FEED_REFUSED_KEYS = FEED_VEHICLE_KEYS | {"targetLat", "targetLon", "targetAlt"}
+# The MAVLink keys that two messages could carry, and the ONE that does. gs
+# used to switch between the two on freshness timers.
+#   heading, climb: VFR_HUD. PX4 fills them from attitude and the local
+#     vertical velocity, so they keep arriving with no global position (a
+#     bench, a GPS loss), where GLOBAL_POSITION_INT stops and its copies froze:
+#     a compass stuck at its first reading, the climb rate of the last fix.
+#     The cost is heading in whole degrees. Age group `airdata`.
+#   groundspeed: GLOBAL_POSITION_INT, with the velocity it is made from (vn,
+#     ve) and the track. Without a global position there is none, and it goes
+#     stale with the `position` age group. VFR_HUD's copy is not read.
+#   aileron, elevator, rudder: the outputs that fly the aircraft, by the
+#     vehicle's own SYS_HITL param (HITL_PARAM): set, HIL_ACTUATOR_CONTROLS (the
+#     commands the simulator flies; the board's PWM is then its real, idle
+#     outputs); clear, ACTUATOR_OUTPUT_STATUS. Until the param is read, neither.
+MAVLINK_OWNER = {
+    "heading": "VFR_HUD", "climb": "VFR_HUD", "groundspeed": "GLOBAL_POSITION_INT",
+    "aileron": HITL_PARAM, "elevator": HITL_PARAM, "rudder": HITL_PARAM,
+}
+
+
+def surface_owner(omap: dict) -> str | None:
+    """The message that owns the surfaces on this vehicle (MAVLINK_OWNER)."""
+    hitl = omap.get(HITL_PARAM)
+    if hitl is None:
+        return None
+    return "HIL_ACTUATOR_CONTROLS" if int(hitl) else "ACTUATOR_OUTPUT_STATUS"
+
+
+# BATTERY_STATUS.id of the battery that is not a pack on the CAN bus: PX4 sends
+# its instance - 1 (uint8), so 255 is PX4's battery instance 0, whatever feeds
+# it: a simulator's modelled pack, or a power module. gs cannot tell which, so
+# it is named for what it is (batterySource "px4_instance0"). Real packs are
+# their CAN node id - 1.
+PX4_INSTANCE0_BATTERY_ID = 255
+# A battery PX4 has not reported for this long, with the link up, leaves the bus.
+BATTERY_QUIET_MS = 5000
+BATTERY_KEYS = ("voltage", "current", "batteryRemaining")   # V, A, %: _packs' order
 
 # The JSON feed is an UNAUTHENTICATED UDP socket. The command websocket has a
 # token because, as _serve says, the hub runs an open WiFi on a flight line and
@@ -1177,6 +1241,8 @@ _JSON_RANGES: dict[str, tuple[float, float]] = {
     "sunEpochMs": (0.0, 4.1e12),
     "truthLat": (-90.0, 90.0),
     "truthLon": (-180.0, 180.0),
+    "lat": (-90.0, 90.0),
+    "lon": (-180.0, 180.0),
     "daylight": (0.0, 1.0),
     "cloudCover": (0.0, 1.0),
 }
@@ -1249,13 +1315,21 @@ def param_echo_matches(echoed: float, sent: float) -> bool:
     return abs(a - b) <= 4 * 1.2e-7 * max(abs(a), abs(b))
 
 
+MODE_TEXT_MAX = 32
+
+
 def json_value_ok(key: str, v: Any) -> bool:
-    """Is `v` a believable value for feed key `key`? Every FEED_KEYS value is
-    a number.
+    """Is `v` a believable value for feed key `key`? Every value is a number
+    but `armed` (a bool) and `mode` (a short string), which only a feed that is
+    the vehicle sends (FEED_VEHICLE_KEYS).
 
     Deliberately strict about type: `bool` is a subclass of `int` in Python, so
     a numeric key must reject `True` explicitly or `{"alt": true}` becomes an
     altitude of 1 m."""
+    if key == "armed":
+        return isinstance(v, bool)
+    if key == "mode":
+        return isinstance(v, str) and len(v) <= MODE_TEXT_MAX
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return False
     try:
@@ -1354,6 +1428,12 @@ def _mono_ms() -> int:
     return int((time.monotonic() - _MONO_EPOCH) * 1000) + _MONO_ORIGIN_MS
 
 
+def _peer(ws: Any) -> str:
+    """A console's address, for the event log."""
+    addr = getattr(ws, "remote_address", None)
+    return f"{addr[0]}:{addr[1]}" if isinstance(addr, tuple) and len(addr) >= 2 else "unknown"
+
+
 def _json_safe(obj: Any) -> Any:
     """Replace non-finite floats (NaN/inf) with None, recursively. Python's
     json.dumps happily emits `NaN`, which the browser's JSON.parse rejects --
@@ -1413,7 +1493,18 @@ class Bridge:
         log_full_rate: bool = False,
         practice: bool = False,
         sim_api: str = "http://127.0.0.1:8765",
+        vehicle: str = "mavlink",
+        mppts: tuple[int, ...] = (),
     ) -> None:
+        # What the vehicle is (VEHICLE_SOURCES). The command line has no
+        # default for it; this one is for code that builds a Bridge directly.
+        if vehicle not in VEHICLE_SOURCES:
+            raise ValueError(f"vehicle must be one of {', '.join(VEHICLE_SOURCES)}, not {vehicle!r}")
+        self.vehicle_source = vehicle
+        # The declared MPPT node per slot (parse_mppts), and the nodes heard
+        # that are not in it, each said once.
+        self.mppts = tuple(mppts)
+        self._mppt_strangers: set[int] = set()
         # The one link this daemon talks to the vehicle on, as its operator
         # declared it. Opened as given and reopened as given; never searched
         # for (endpoint.py). None serves a replay, which has no link.
@@ -1494,13 +1585,21 @@ class Bridge:
 
         # Stream-health bookkeeping.
         self._last_pos_boot_ms = -1
-        # Each battery PX4 reports, by BATTERY_STATUS.id: (V, A charge-positive, %).
+        # Each battery PX4 reports, by BATTERY_STATUS.id: (V, A charge-positive,
+        # %, when last heard). One unheard for BATTERY_QUIET_MS is dropped.
         self._packs: dict[int, tuple] = {}
+        self._real_packs = False        # a real pack has been reported by this vehicle
+        self._bus_blank_said = False    # "no real pack has a measurement", said once per time
+        # Things to tell the operator that were found under the lock: said
+        # after it, with the pack events (_say_pack_events).
+        self._notes: list[tuple[int, str]] = []
+        self._said_once: set[Any] = set()       # see _once
+        self._prev_sysid: int | None = None     # the vehicle before a reopen; see _on_reopen
+        self._events_error_told = False
         # Each pack's own BMS status, and the events its changes make (packs.py).
         # Events are made under the lock and said after it; see _on_mav_protocol.
         self._pack_watch = _bms.PackWatch()
         self._pack_events: list[dict[str, Any]] = []
-        self._pack_strangers: set[int] = set()     # array ids outside the pack range, said once
         # Request id -> what was asked, so a refusal in the event log names it.
         # Asyncio thread only; bounded (ASKED_MAX), since not every request is answered.
         self._asked: dict[Any, str] = {}
@@ -1514,9 +1613,6 @@ class Bridge:
         self._outmap: dict[str, float] = {}
         self._outmap_asked_at = -OUTPUT_MAP_RETRY_MS
         self._outmap_tries = 0
-        self._hil_controls_at = -HIL_CONTROLS_FRESH_MS
-        # MPPT DroneCAN node id -> (when last heard, its readings). See mppt_frame.
-        self._mppt: dict[int, tuple[int, dict[str, float]]] = {}
         # Backoff state for asking PX4 to STOP sending something. Separate from
         # _req_tries, whose reset-on-arrival rule is the opposite of this one's.
         self._trim_at: dict[int, int] = {}
@@ -1713,15 +1809,14 @@ class Bridge:
         # loop copies `_src_at`), and every other access to them takes this lock.
         with self._lock:
             self._vehicle = None
-            self._src_at.clear()    # the new link's streams have their own ages
-            self._mppt.clear()      # ...and the next vehicle its own MPPTs
-            self._packs.clear()     # ...and its own packs
-            self.latest.pop("batterySource", None)
-            for node in self._pack_watch.packs:
-                for k in _bms.frame_keys(node, self._pack_watch.packs[node]):
-                    self.latest.pop(k, None)
-            self._pack_watch.clear()
-            self._pack_events.clear()
+            # The packs are NOT forgotten here. A reopen is usually the same
+            # aircraft back after a radio drop, and forgetting them re-announced
+            # every pack as "heard for the first time" and lost a pack that had
+            # gone silent or locked out during the outage. They go only when a
+            # DIFFERENT sysid locks (_forget_packs, from _on_mav). Their ages
+            # are kept with them: a pack's silence clock runs on link time.
+            for group in [g for g in self._src_at if not g.startswith("pack")]:
+                del self._src_at[group]     # the new link's streams have their own ages
             for slot in range(1, MPPT_SLOTS + 1):
                 for k in MPPT_KEYS:
                     self.latest.pop(f"mppt{slot}{k}", None)
@@ -1736,6 +1831,26 @@ class Bridge:
         if self._events_source == "vehicle":
             self._events_source = "previous vehicle"
 
+    def _forget_packs(self) -> None:
+        """Another vehicle is on the link: its packs are not the last one's."""
+        with self._lock:
+            self._packs.clear()
+            self._real_packs = self._bus_blank_said = False
+            self.latest.pop("batterySource", None)
+            for node, p in self._pack_watch.packs.items():
+                for k in _bms.frame_keys(node, p):
+                    self.latest.pop(k, None)
+                self._src_at.pop(f"pack{_bms.unit_of(node)}", None)
+            self._pack_watch.clear()
+            self._pack_events.clear()
+
+    def _once(self, key: Any, severity: int, text: str) -> None:
+        """Say something once per session (and so record it once): a thing that
+        is wrong on every message must not be repeated at the message rate."""
+        if key not in self._said_once:
+            self._said_once.add(key)
+            self._say(severity, text + " Said once.")
+
     def _open_with_retry(self) -> Any:
         """Open the DECLARED endpoint, retrying with backoff: the same one every
         time, first open and reopen alike. A serial device that is not plugged
@@ -1748,7 +1863,7 @@ class Bridge:
         while True:
             self.watchdog.beat("mav")
             try:
-                why = _endpoint.refusal(endpoint)
+                why, unchecked = _endpoint.check(endpoint)
                 if why is not None:
                     if why != refused:
                         refused = why
@@ -1766,8 +1881,13 @@ class Bridge:
             self._on_reopen()
             print(f"[gs] listening for MAVLink on {endpoint} "
                   f"({self.link_budget_bps:.0f} B/s budget)")
-            self._record("link", text=f"opened {endpoint}", endpoint=endpoint,
-                         reopens=self.link_reopens)
+            caveat = _endpoint.caveat(endpoint, unchecked)
+            self._record("link", text=f"opened {endpoint}" + (f". {caveat}" if caveat else ""),
+                         endpoint=endpoint, reopens=self.link_reopens,
+                         holderCheck="partial" if unchecked else "complete",
+                         uncheckedPids=unchecked)
+            if caveat:
+                self._once(("unchecked", caveat), 4, caveat)
             return conn
 
     def _record_sends(self, conn: Any) -> None:
@@ -1974,8 +2094,17 @@ class Bridge:
 
     # --- the session's event log (flightlog.py write_event) -------------------
     def _record(self, kind: str, **fields: Any) -> None:
-        if self.flight_log is not None:
-            self.flight_log.write_event(kind, **fields)
+        log = self.flight_log
+        if log is None:
+            return
+        log.write_event(kind, **fields)
+        if log.events_error and not self._events_error_told:
+            # Told once, to every console: from here on what gs says is on
+            # screen only. (The flag first: _say comes back through here.)
+            self._events_error_told = True
+            self._say(2, f"the event log can no longer be written ({log.events_error}). "
+                         "Messages from now on are shown here but NOT saved: note by hand "
+                         "anything you will need after the flight.")
 
     def _say(self, severity: int, text: str) -> None:
         """Something gs itself has to tell the operator: the daemon's log, every
@@ -2037,6 +2166,9 @@ class Bridge:
                     self._commander = None
                     print("[gs] the COMMANDER's console was dropped for a "
                           f"{buffered} B backlog; authority released")
+                    self._record("commander", text="command released: the commander's console "
+                                                   f"was dropped for a {buffered} B backlog",
+                                 peer=None)
                 # Fire-and-forget: closing must not delay the telemetry tick.
                 try:
                     asyncio.get_running_loop().create_task(
@@ -2169,7 +2301,6 @@ class Bridge:
     def _forget_output_map(self) -> None:
         with self._lock:
             self._outmap.clear()
-            self._hil_controls_at = -HIL_CONTROLS_FRESH_MS
         self._outmap_tries = 0
         self._outmap_asked_at = -OUTPUT_MAP_RETRY_MS
 
@@ -2883,10 +3014,22 @@ class Bridge:
             if msg.type == m.MAV_TYPE_GCS or msg.autopilot == m.MAV_AUTOPILOT_INVALID:
                 return  # another ground station / a non-autopilot: not our vehicle
             if self._vehicle is None:
+                if self._prev_sysid not in (None, src[0]):
+                    self._forget_packs()
+                self._prev_sysid = src[0]
                 self._vehicle = src
                 print(f"[gs] vehicle locked: sysid {src[0]} compid {src[1]}")
                 self._record("link", text=f"vehicle locked: sysid {src[0]} compid {src[1]}",
                              endpoint=self.mavlink_endpoint, sysid=src[0], compid=src[1])
+            elif src[0] != self._vehicle[0]:
+                # A second aircraft on this link. It is not shown, and never
+                # silently: an operator watching one airframe must know another
+                # is transmitting into the same link.
+                self._once(("autopilot", src[0]), 3,
+                           f"an autopilot with system id {src[0]} is also on this link. gs is "
+                           f"locked to system id {self._vehicle[0]} and shows only that one; "
+                           f"nothing from {src[0]} is displayed or commanded. If {src[0]} is "
+                           "the aircraft you mean to fly, restart gs on a link that carries it alone.")
         if self._vehicle is not None and src != self._vehicle:
             return  # a companion / second autopilot: never let it overwrite our state
         # A stream that arrives has answered the question, so its backoff starts
@@ -3011,8 +3154,6 @@ class Bridge:
             # and lets it derive home's elevation (alt - relativeAlt) so the
             # plan can still be DRAWN at the right height on an MSL globe.
             L["relativeAlt"] = msg.relative_alt / 1000.0
-            if msg.hdg != 65535:
-                L["heading"] = msg.hdg / 100.0
 
             # EKF velocity in NED, cm/s on the wire. These were being thrown
             # away, and the console was reconstructing a worse version of the
@@ -3027,9 +3168,9 @@ class Bridge:
             # compass convention; the position-differencing version it replaces
             # needed a 30 m baseline and smoothing to be usable at all.
             L["trackDeg"] = (math.degrees(math.atan2(ve, vn)) + 360.0) % 360.0
+            # Groundspeed is this message's (MAVLINK_OWNER); heading and climb
+            # are VFR_HUD's, which outlives the global position.
             L["groundspeed"] = math.hypot(vn, ve)
-            # Climb rate, positive up (NED down is positive).
-            L["climb"] = -vd
 
         elif t == "ATTITUDE":
             L["roll"] = msg.roll
@@ -3078,20 +3219,12 @@ class Bridge:
             L["targetAltFrame"] = _ALT_FRAME.get(getattr(msg, "coordinate_frame", 0))
 
         elif t == "VFR_HUD":
+            # Its groundspeed is not read: GLOBAL_POSITION_INT owns that
+            # (MAVLINK_OWNER). Nothing here is switched on another stream's age.
             L["airspeed"] = msg.airspeed
             L["throttle"] = msg.throttle
-            # Groundspeed, climb and heading only while GLOBAL_POSITION_INT is
-            # not supplying them (the better source: same estimator, more
-            # precision, and it gives the direction too). "Not supplying" is
-            # by age, not "never has": PX4 stops sending it when it loses its
-            # global position, and these three then stayed at the last fix's
-            # values, shown as current, while this message kept arriving.
-            if now - self._src_at.get("position", 0) > STREAM_STALE_MS:
-                L["groundspeed"] = msg.groundspeed
-                L["climb"] = msg.climb
-                L["heading"] = msg.heading
-            elif L.get("heading") is None:
-                L["heading"] = msg.heading
+            L["heading"] = msg.heading
+            L["climb"] = msg.climb
 
         elif t == "BATTERY_STATUS":
             # One message per pack (BATTERY_STATUS.id), each replacing its pack
@@ -3107,33 +3240,28 @@ class Bridge:
                 # other way round (positive = discharging), so it is negated:
                 # un-negated, "Net amps" flipped sign whenever the source changed.
                 None if msg.current_battery == -1 else -msg.current_battery / 100.0,
-                None if msg.battery_remaining == -1 else msg.battery_remaining)
-            # Real packs are the bus. The simulator's battery (id 255) is shown
-            # only when no real pack has been reported on this link, and the
-            # frame says which it is: once a real pack is known the source does
-            # not go back, whatever goes quiet.
-            real = [p for i, p in self._packs.items() if i != SIMULATED_BATTERY_ID]
-            L["batterySource"] = "packs" if real else "simulated"
-            volts, amps, left = ([p[i] for p in real or self._packs.values() if p[i] is not None]
-                                 for i in range(3))
-            if volts:
-                L["voltage"] = round(sum(volts) / len(volts), 3)
-            if amps:
-                L["current"] = round(sum(amps), 2)
-            if left:
-                L["batteryRemaining"] = round(sum(left) / len(left))
+                None if msg.battery_remaining == -1 else msg.battery_remaining,
+                now)
+            self._battery_bus()
 
         elif t == "DEBUG_FLOAT_ARRAY":
             if msg.name == _bms.ARRAY_NAME:
                 # One battery pack's own BMS status. See packs.py.
                 node, status = msg.array_id, _bms.decode(msg.data)
-                if status is None:
-                    return          # a layout older than this reads: not guessed at
                 if not _bms.NODE_FIRST <= node <= _bms.NODE_LAST:
-                    if node not in self._pack_strangers:
-                        self._pack_strangers.add(node)
-                        print(f"[gs] ignoring a BMS array from node {node}: packs are nodes "
-                              f"{_bms.NODE_FIRST}..{_bms.NODE_LAST}. Said once.")
+                    self._note_once(("bms node", node), 4,
+                                    f"a BMS status array came from node {node}. Packs are nodes "
+                                    f"{_bms.NODE_FIRST} to {_bms.NODE_LAST}, so it is not shown "
+                                    "as a pack and its faults are not announced.")
+                    return
+                if status is None:
+                    # Not guessed at, and not dropped quietly: this pack's own
+                    # status and faults are missing from the display.
+                    self._note_once(("bms layout", node, _bms.unreadable(msg.data)), 3,
+                                    f"pack {_bms.unit_of(node)}'s BMS status cannot be read: "
+                                    f"{_bms.unreadable(msg.data)}. Its state and faults are NOT "
+                                    "shown or announced. Check that the flight controller's "
+                                    "firmware and this gs are the same release.")
                     return
                 self._pack_events += self._pack_watch.heard(node, status, now, bool(L.get("armed")))
                 L.update(_bms.frame_keys(node, status))
@@ -3142,34 +3270,45 @@ class Bridge:
             # One Packet Digital MPPT, as PX4 heard it on DroneCAN. See
             # MPPT_ARRAY_NAME.
             d = msg.data
-            if msg.name != MPPT_ARRAY_NAME or not d[0] >= MPPT_LAYOUT_VERSION:
+            if msg.name != MPPT_ARRAY_NAME:
                 return
+            node = msg.array_id
+            if not (math.isfinite(d[0]) and d[0] >= MPPT_LAYOUT_VERSION):
+                self._note_once(("mppt layout", node), 3,
+                                f"MPPT node {node}'s status cannot be read: its layout version is "
+                                f"{d[0]:g} and this gs reads {MPPT_LAYOUT_VERSION} and later. "
+                                "It is not shown.")
+                return
+            if node not in self.mppts:
+                self._note_once(("mppt node", node), 4,
+                                f"MPPT node {node} is reporting but is not declared, so it is not "
+                                f"shown. Declared: {', '.join(map(str, self.mppts)) or 'none'}. "
+                                f"To show it, start gs with --mppts listing it (GS_MPPTS).")
+                return
+            slot = self.mppts.index(node) + 1
             values = {k: d[i] for k, i in MPPT_FIELDS.items()}
             # A bitmask sent as a float; int() raises on a non-finite one.
             faults = values["Faults"]
             values["Faults"] = int(faults) if math.isfinite(faults) else None
-            self._mppt[msg.array_id] = (now, values)
-            keys, ages = mppt_frame(self._mppt)
-            L.update(keys)
-            self._src_at.update(ages)
+            L.update(mppt_frame(slot, node, values))
+            self._src_at[f"mppt{slot}"] = now
 
         elif t == "HIL_ACTUATOR_CONTROLS":
             # HITL: the commands the simulator flies (-1..1), on the board's
-            # HIL_ACT_FUNC map. They outrank the board's PWM report, which on a
-            # board is its REAL outputs (mapped only when they are driven).
+            # HIL_ACT_FUNC map. They own the surfaces only on a vehicle whose
+            # SYS_HITL says so (MAVLINK_OWNER).
             ch = surface_channels(self._outmap, "HIL_ACT_FUNC")
             c = msg.controls
-            if ch:
-                self._hil_controls_at = now
+            if ch and surface_owner(self._outmap) == t:
                 L.update(surfaces_pct(ch, lambda n: 100.0 * max(-1.0, min(1.0, c[n - 1]))
                                       if n - 1 < len(c) else None))
 
         elif t == "ACTUATOR_OUTPUT_STATUS":
-            # Post-mixer PWM (µs) of the PWM_MAIN bank, on the vehicle's own map
-            # (unless fresh HIL controls already gave the simulated surfaces).
+            # Post-mixer PWM (µs) of the PWM_MAIN bank, on the vehicle's own
+            # map: the surfaces' owner unless SYS_HITL is set (MAVLINK_OWNER).
             ch = surface_channels(self._outmap, "PWM_MAIN_FUNC")
             a = msg.actuator
-            if ch and a and now - self._hil_controls_at >= HIL_CONTROLS_FRESH_MS:
+            if ch and a and surface_owner(self._outmap) == t:
                 L.update(surfaces_pct(ch, lambda n: pwm_pct(a[n - 1])
                                       if n - 1 < len(a) and a[n - 1] > 0 else None))
 
@@ -3350,12 +3489,62 @@ class Bridge:
                     if now - r["at"] >= STATUSTEXT_RUN_TIMEOUT_MS]:
             self._flush_text_run(sid)
 
+    def _note_once(self, key: Any, severity: int, text: str) -> None:
+        """`_once`, for code that holds the lock: queued, said after it."""
+        if key not in self._said_once:
+            self._said_once.add(key)
+            self._notes.append((severity, text + " Said once."))
+
+    def _battery_bus(self) -> None:
+        """The bus's three numbers from the batteries PX4 is reporting now.
+        Called with the lock held, on every BATTERY_STATUS and every drop.
+
+        Real packs are the bus: mean voltage, summed current, mean remaining.
+        Once this vehicle has reported a real pack the source is "packs" and
+        does not go back, whatever goes quiet: with no real pack measuring, the
+        three are blank and gs says so. PX4's battery instance 0 is shown only
+        on a vehicle that has never reported a real pack."""
+        L = self.latest
+        real = [p for i, p in self._packs.items() if i != PX4_INSTANCE0_BATTERY_ID]
+        was = L.get("batterySource")
+        if real and not self._real_packs:
+            self._real_packs = True
+            if was == "px4_instance0":
+                self._notes.append((4, "the battery shown is now the real packs. Until now it "
+                                       "was PX4's battery instance 0, which is not a pack. "
+                                       "Voltage, current and remaining may step."))
+        if was is None and not self._packs:
+            return
+        source = "packs" if self._real_packs else "px4_instance0"
+        if source != was:
+            L["batterySource"] = source
+            self._notes.append((None, f"batterySource {was} -> {source}"))
+        shown = real if self._real_packs else list(self._packs.values())
+        for i, key in enumerate(BATTERY_KEYS):
+            vals = [p[i] for p in shown if p[i] is not None]
+            L[key] = (None if not vals else round(sum(vals), 2) if key == "current"
+                      else round(sum(vals) / len(vals), 3) if key == "voltage"
+                      else round(sum(vals) / len(vals)))
+        blank = all(L[k] is None for k in BATTERY_KEYS)
+        if blank and not self._bus_blank_said:
+            what = "real pack" if self._real_packs else "battery"
+            self._notes.append((2, f"no {what} is reporting a measurement. Voltage, current "
+                                   "and battery remaining are blank until one does; no other "
+                                   "battery is shown in their place."))
+        self._bus_blank_said = blank
+
     def _say_pack_events(self) -> None:
         """Send what the packs' changes made, outside the lock they were made under."""
         events, self._pack_events = self._pack_events, []
+        notes, self._notes = self._notes, []
         for ev in events:
             print(f"[gs] {ev['what']} Now: {ev['now']} Do: {ev['do']}")
             self._broadcast(_bms.statustext(ev, _now_ms()))
+        for severity, text in notes:
+            if severity is None:
+                self._record("source", text=text)      # a fact for the record, not an alert
+            else:
+                self._say(severity, text)
 
     def _service_packs(self) -> None:
         """A pack that stopped reporting says so by saying nothing, so this runs
@@ -3363,7 +3552,23 @@ class Bridge:
         now = _mono_ms()
         with self._lock:
             fresh = bool(self.last_mav_at) and now - self.last_mav_at < STREAM_STALE_MS
-            self._pack_events += self._pack_watch.silent(now, fresh)
+            watch = self._pack_watch
+            self._pack_events += watch.silent(now, fresh, bool(self.latest.get("armed")))
+            self._pack_events += watch.settled(now)
+            # The same clock for PX4's battery reports: only link time counts.
+            since = watch.link_since
+            quiet = [] if since is None else sorted(
+                i for i, p in self._packs.items() if now - max(p[3], since) > BATTERY_QUIET_MS)
+            for i in quiet:
+                del self._packs[i]
+                name = ("PX4's battery instance 0" if i == PX4_INSTANCE0_BATTERY_ID
+                        else f"pack {_bms.unit_of(i + 1)} (battery id {i})")
+                self._notes.append((3, f"PX4 has sent no battery report for {name} for "
+                                       f"{BATTERY_QUIET_MS / 1000:.0f} s. It is dropped from the "
+                                       "voltage, current and remaining shown, which now cover "
+                                       "only the batteries still reporting."))
+            if quiet:
+                self._battery_bus()
         self._say_pack_events()
 
     def _emit_statustext(self, severity: int, text: str) -> None:
@@ -3784,29 +3989,42 @@ class Bridge:
         # WiFi range made `_link_state` report `alive` -- with a fabricated
         # position and armed state -- when no aircraft existed at all. A frame
         # that carries nothing believable is not a telemetry frame.
+        feed_vehicle = self.vehicle_source == "feed"
+        owned = FEED_KEYS | FEED_VEHICLE_KEYS if feed_vehicle else FEED_KEYS
         good = {k: v for k, v in obj.items()
-                if k in FEED_KEYS and v is not None and json_value_ok(k, v)}
+                if k in owned and v is not None and json_value_ok(k, v)}
         rejected = sum(1 for k, v in obj.items()
-                       if k in FEED_KEYS and v is not None and k not in good)
+                       if k in owned and v is not None and k not in good)
         if rejected:
             self.json_rejected += rejected
             if not self._json_reject_reported:
                 self._json_reject_reported = True
-                bad = sorted(k for k in obj if k in FEED_KEYS and k not in good
+                bad = sorted(k for k in obj if k in owned and k not in good
                              and obj[k] is not None)
-                print(f"[gs] JSON feed sent unusable values for {', '.join(bad)} "
-                      f"(wrong type or out of range); ignoring them. Said once.")
-        refused = sorted(k for k in obj if k in FEED_REFUSED_KEYS and k not in self._feed_refused)
+                self._say(4, f"the simulator's JSON feed sent unusable values for "
+                             f"{', '.join(bad)} (wrong type or out of range). They are "
+                             "ignored, so those readings are missing or old. Said once.")
+        refused = sorted(k for k in obj if k in FEED_REFUSED_KEYS - owned
+                         and k not in self._feed_refused)
         if refused:
             self._feed_refused.update(refused)
-            self._say(4, f"the simulator's JSON feed sent {', '.join(refused)}. Those are read "
-                         "from the vehicle's MAVLink and nowhere else (one owner per value), "
+            whose = ("Only an autopilot has those, and this session has none (--vehicle feed)"
+                     if feed_vehicle else
+                     "Those are read from the vehicle's MAVLink and nowhere else "
+                     "(one owner per value)")
+            self._say(4, f"the simulator's JSON feed sent {', '.join(refused)}. {whose}, "
                          "so the feed's copy is ignored. Said once per key.")
         if not good:
             return
         with self._lock:
             self.last_json_at = now
             self.latest.update(good)
+            named = feed_vehicle and self.latest.get("batterySource") != "feed" and any(
+                k in good for k in BATTERY_KEYS)
+            if named:
+                self.latest["batterySource"] = "feed"
+        if named:
+            self._record("source", text="batterySource None -> feed")
 
     def status(self) -> dict[str, Any]:
         """A snapshot of what this daemon currently believes.
@@ -3823,6 +4041,8 @@ class Bridge:
             # --- what gs decided about the link ---------------------------
             # The declared endpoint: gs opens this one and no other.
             "endpoint": self.mavlink_endpoint,
+            "vehicleSource": self.vehicle_source,
+            "mppts": list(self.mppts),
             "linkBudgetBps": round(self.link_budget_bps),
             "linkBudgetPinned": self._budget_pin is not None,
             "paramFetch": ("paced" if self.link_budget_bps < PARAM_PACED_BELOW_BPS
@@ -3990,7 +4210,17 @@ class Bridge:
                         "type": "ack", "id": cid, "ok": False, "result": -1,
                         "text": "command authority needs the hub token"})
                 return
+            if self.vehicle_source == "feed":
+                # Nothing to command, and said rather than left to time out.
+                if cid is not None:
+                    await self._send(ws, {
+                        "type": "ack", "id": cid, "ok": False, "result": -1,
+                        "text": "this session has no MAVLink vehicle (--vehicle feed): "
+                                "there is nothing to command"})
+                return
             if self._commander is None or self._commander is ws:
+                if self._commander is not ws:
+                    self._record("commander", text=f"command taken by {_peer(ws)}", peer=_peer(ws))
                 self._commander = ws
                 if cid is not None:
                     await self._send(ws, {"type": "ack", "id": cid, "ok": True, "result": 0, "text": "commander"})
@@ -3999,6 +4229,8 @@ class Bridge:
                 displaced = self._commander
                 self._commander = ws
                 print("[gs] command authority taken over by another console")
+                self._record("commander", text=f"command taken over by {_peer(ws)} from "
+                                               f"{_peer(displaced)}", peer=_peer(ws))
                 await self._send(displaced, {
                     "type": "commander", "held": False,
                     "text": "another console took command"})
@@ -4416,6 +4648,9 @@ class Bridge:
             # A console that has just connected is crew until it claims.
             await self._send_drill_to(ws)
             self._clients.add(ws)
+            peer = _peer(ws)
+            self._record("console", text=f"console connected from {peer}", peer=peer,
+                         clients=len(self._clients))
             try:
                 async for raw in ws:
                     try:
@@ -4430,8 +4665,12 @@ class Bridge:
                 pass  # connection dropped; cleaned up below
             finally:
                 self._clients.discard(ws)
+                self._record("console", text=f"console disconnected ({peer})", peer=peer,
+                             clients=len(self._clients))
                 if self._commander is ws:
                     self._commander = None
+                    self._record("commander", text=f"command released: the commander's console "
+                                                   f"({peer}) disconnected", peer=None)
 
         # Short ping cycle: a commander tab that vanishes without a FIN (WiFi drop)
         # releases authority in ~10 s instead of websockets' default 40 s.
@@ -4503,6 +4742,8 @@ class Bridge:
         last = mav_at if mav_at else json_at
         state = self._link_state(mono, last)
         frame["type"] = "telemetry"
+        # Who the vehicle is this session (VEHICLE_SOURCES), on every frame.
+        frame["vehicleSource"] = self.vehicle_source
         # `t` stays the wall clock: it is the timestamp a human and a log
         # read, and the contract has always said so.
         frame["t"] = wall
@@ -4587,14 +4828,22 @@ class Bridge:
         asyncio.run(self._serve())
 
     def run(self) -> None:
-        if not self.mavlink_endpoint:
+        feed = self.vehicle_source == "feed"
+        if feed and self.mavlink_endpoint:
+            raise ValueError("--vehicle feed opens no MAVLink link, and --mavlink "
+                             f"{self.mavlink_endpoint} was given too: remove one")
+        if not feed and not self.mavlink_endpoint:
             raise ValueError(_endpoint.usage(self.mavlink_endpoint))
         if self.flight_log is not None:
             self.flight_log.start()
-        self._record("session", text=f"gs {__version__} started on {self.mavlink_endpoint}",
-                     endpoint=self.mavlink_endpoint, version=__version__,
+        on = (f"the simulator's JSON feed (udp:{self.json_port}), with no MAVLink vehicle"
+              if feed else self.mavlink_endpoint)
+        self._record("session", text=f"gs {__version__} started on {on}",
+                     vehicle=self.vehicle_source, endpoint=self.mavlink_endpoint,
+                     mppts=list(self.mppts), version=__version__,
                      practice=self.practice.enabled)
-        threading.Thread(target=self._mav_loop, daemon=True).start()
+        if not feed:
+            threading.Thread(target=self._mav_loop, daemon=True).start()
         threading.Thread(target=self._json_loop, daemon=True).start()
         self.watchdog.start()
         try:

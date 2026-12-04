@@ -45,7 +45,9 @@ thing between them and the aircraft. All default to
 sensible values; the WiFi passphrase defaults to a placeholder you should
 override. `/etc/commandant/gs.env` (root-only) is written once and is yours
 afterwards (relay token, events metadata); `update` leaves it alone, and
-`--radio` changes only its `GS_MAVLINK` line.
+`--radio` changes only its `GS_MAVLINK` line. One exception: a file from before
+gs needed `GS_VEHICLE` gains the line `GS_VEHICLE=mavlink`, and install says so
+(gs exits without it). `update` checks the declared radio before it pulls.
 
 The first install also generates a **command token** into `gs.env` and prints
 it once. Watching needs nothing; the console asks for the token before anyone
@@ -91,7 +93,7 @@ that's intended.
    sudo reboot
    ```
    `--radio` is the vehicle link and has no default: gs opens the one endpoint
-   it is told and does not search for it. `python -m gs` with no `--mavlink`
+   it is told and does not search for it. `python -m gs --vehicle mavlink` with no `--mavlink`
    lists the serial devices this machine can see and the flag for each.
 3. Join WiFi `commandant` → open `http://commandant.local/`.
 

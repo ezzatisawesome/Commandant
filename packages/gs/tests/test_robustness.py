@@ -668,8 +668,10 @@ def test_setpoint_ignored_unless_frame_and_mask_say_it_is_a_position(monkeypatch
 
 
 def test_ekf_velocity_decoding_is_physically_consistent(monkeypatch):
-    """Every number gs publishes for track/groundspeed/climb must be the
-    autopilot's own estimate, decoded with the right units and sign.
+    """Every number gs publishes for track, groundspeed and the NED velocity
+    must be the autopilot's own estimate, decoded with the right units and
+    sign. (`climb` is VFR_HUD's, bridge.MAVLINK_OWNER: it outlives the global
+    position. This message's vertical velocity is `vd`.)
 
     The console used to reconstruct these by differencing GPS positions, which
     amplified noise. These come from GLOBAL_POSITION_INT vx/vy/vz: the EKF's
@@ -687,7 +689,7 @@ def test_ekf_velocity_decoding_is_physically_consistent(monkeypatch):
     b._on_mav(conn, pos(1300, 0, 0))
     assert abs(b.latest["trackDeg"] - 0.0) < 1e-6
     assert abs(b.latest["groundspeed"] - 13.0) < 1e-9
-    assert abs(b.latest["climb"] - 0.0) < 1e-9
+    assert abs(b.latest["vd"] - 0.0) < 1e-9 and "climb" not in b.latest
     assert abs(b.latest["vn"] - 13.0) < 1e-9
 
     # Due east: track 90.
@@ -703,9 +705,9 @@ def test_ekf_velocity_decoding_is_physically_consistent(monkeypatch):
     # NED's down axis is POSITIVE down, so a climb is negative vz. Getting this
     # sign backwards would show a descent as a climb.
     b._on_mav(conn, pos(1300, 0, -250, boot=1300))
-    assert abs(b.latest["climb"] - 2.5) < 1e-9, "climb sign is inverted"
+    assert abs(b.latest["vd"] + 2.5) < 1e-9, "vd is positive DOWN"
     b._on_mav(conn, pos(1300, 0, 250, boot=1400))
-    assert abs(b.latest["climb"] + 2.5) < 1e-9
+    assert abs(b.latest["vd"] - 2.5) < 1e-9
 
     # Track must stay in [0, 360).
     for vx, vy in ((1300, -1300), (-1300, 1300), (0, -1300)):

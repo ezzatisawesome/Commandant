@@ -279,9 +279,9 @@ def test_a_reopen_takes_the_lock_for_the_state_the_other_threads_read():
     real_clear = b._src_at.clear
 
     class WatchedDict(dict):
-        def clear(self):
+        def __delitem__(self, key):
             seen.append(spy.held)
-            super().clear()
+            super().__delitem__(key)
 
     b._src_at = WatchedDict(b._src_at)
     b._on_reopen()

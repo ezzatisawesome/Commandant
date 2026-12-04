@@ -92,15 +92,21 @@ def _nodes(dev: str) -> list[str]:
     return sorted(n for n in names if os.path.exists(n))
 
 
-def _proc_holders(nodes: list[str], proc_root: str) -> list[tuple[int, str]]:
+def _proc_holders(nodes: list[str], proc_root: str) -> tuple[list[tuple[int, str]], list[int]]:
+    """(holders, pids that could not be checked). A process that has exited is
+    neither; one whose fd table this user may not read (another user's, with gs
+    not root) could hold the port, and is returned as unchecked, not as free."""
     targets = {os.path.realpath(n) for n in nodes}
-    me, out = os.getpid(), []
-    for pid in (int(d) for d in os.listdir(proc_root) if d.isdigit()):
+    me, out, unchecked = os.getpid(), [], []
+    for pid in sorted(int(d) for d in os.listdir(proc_root) if d.isdigit()):
         fd_dir = os.path.join(proc_root, str(pid), "fd")
         try:
             fds = os.listdir(fd_dir)
+        except FileNotFoundError:
+            continue            # it exited while we looked
         except OSError:
-            continue            # exited, or another user's: see device_holders
+            unchecked.append(pid)
+            continue
         if pid != me and any(_links_to(os.path.join(fd_dir, fd), targets) for fd in fds):
             try:
                 with open(os.path.join(proc_root, str(pid), "comm")) as fh:
@@ -108,7 +114,7 @@ def _proc_holders(nodes: list[str], proc_root: str) -> list[tuple[int, str]]:
             except OSError:
                 name = "?"
             out.append((pid, name))
-    return out
+    return out, unchecked
 
 
 def _links_to(fd_link: str, targets: set[str]) -> bool:
@@ -139,43 +145,72 @@ def _lsof_holders(nodes: list[str], lsof: str) -> list[tuple[int, str]]:
     return [h for h in out if h[0] != os.getpid()]
 
 
-def device_holders(dev: str, proc_root: str = "/proc",
-                   lsof: str | None = None) -> list[tuple[int, str]]:
-    """The other processes that hold `dev` open, as (pid, name). Raises
-    HolderCheckError when that cannot be found out: unknown is not free.
+def device_check(dev: str, proc_root: str = "/proc",
+                 lsof: str | None = None) -> tuple[list[tuple[int, str]], list[int]]:
+    """The other processes that hold `dev` open, as (pid, name), and the pids
+    that could not be checked. Raises HolderCheckError when nothing could be
+    found out at all: unknown is not free.
 
-    Linux reads /proc, elsewhere `lsof`. Both see only what this user may see:
-    a holder owned by another user is invisible unless gs runs as root."""
+    Linux reads /proc, elsewhere `lsof`. On Linux a process owned by another
+    user has an fd table gs cannot read unless it runs as root: those pids are
+    the second list, and the caller says so (`caveat`). lsof names no such
+    pids, so there the second list is always empty."""
     nodes = _nodes(dev)
     if not nodes:
-        return []               # no such device: nothing to hold, and the open says so
+        return [], []           # no such device: nothing to hold, and the open says so
     if os.path.isdir(proc_root):
         return _proc_holders(nodes, proc_root)
     lsof = lsof or shutil.which("lsof") or next((p for p in LSOF_PATHS if os.path.exists(p)), None)
     if lsof is None:
         raise HolderCheckError(f"there is no {proc_root} and no lsof on this machine")
-    return _lsof_holders(nodes, lsof)
+    return _lsof_holders(nodes, lsof), []
 
 
-def refusal(endpoint: str) -> str | None:
-    """Why gs will not open `endpoint`, or None when it may. Checked before
-    every open, the first and each reopen: two readers on one serial port split
-    the byte stream and both lose."""
+def device_holders(dev: str, proc_root: str = "/proc",
+                   lsof: str | None = None) -> list[tuple[int, str]]:
+    """`device_check`'s holders alone, for the list of what this machine sees."""
+    return device_check(dev, proc_root, lsof)[0]
+
+
+def check(endpoint: str) -> tuple[str | None, list[int]]:
+    """(why gs will not open `endpoint`, or None when it may; the pids that
+    could not be checked). Run before every open, the first and each reopen:
+    two readers on one serial port split the byte stream and both lose."""
     dev = serial_device(endpoint)
     if dev is None:
-        return None
+        return None, []
     try:
-        holders = device_holders(dev)
+        holders, unchecked = device_check(dev)
     except HolderCheckError as exc:
         return (f"refusing to open {endpoint}: cannot check whether another process holds "
                 f"{dev} ({exc}), and gs does not assume a port is free. Install lsof, or "
-                f"declare the network endpoint that process forwards to.")
+                f"declare the network endpoint that process forwards to."), []
     if not holders:
-        return None
+        return None, unchecked
     who = ", ".join(f"{name} (pid {pid})" for pid, name in holders)
     return (f"refusing to open {endpoint}: {dev} is held by {who}. Two readers on one "
             f"serial port split the bytes and both lose. Stop that process, or declare "
-            f"the network endpoint it forwards to (e.g. --mavlink {CONVENTIONAL_UDP}).")
+            f"the network endpoint it forwards to (e.g. --mavlink {CONVENTIONAL_UDP})."), unchecked
+
+
+def refusal(endpoint: str) -> str | None:
+    return check(endpoint)[0]
+
+
+CAVEAT_PIDS_SHOWN = 8
+
+
+def caveat(endpoint: str, unchecked: list[int]) -> str | None:
+    """What an open that went ahead could not rule out, in words, or None."""
+    if not unchecked:
+        return None
+    pids = ", ".join(map(str, unchecked[:CAVEAT_PIDS_SHOWN]))
+    more = len(unchecked) - CAVEAT_PIDS_SHOWN
+    return (f"{serial_device(endpoint)} was opened, but gs could not check "
+            f"{len(unchecked)} process(es) owned by other users (pid {pids}"
+            f"{f' and {more} more' if more > 0 else ''}): one of them could hold the same "
+            "port. gs took an exclusive lock on it; if telemetry is garbled, look there "
+            "first, or run the check as root.")
 
 
 def _usb_names() -> dict[str, str]:

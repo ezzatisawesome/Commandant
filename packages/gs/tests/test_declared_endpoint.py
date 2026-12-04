@@ -21,8 +21,9 @@ from gs.bridge import Bridge
 
 
 def _run_main(monkeypatch, *argv: str, env: str | None = None) -> int:
-    monkeypatch.setattr(sys, "argv", ["gs", *argv])
-    monkeypatch.delenv("GS_MAVLINK", raising=False)
+    monkeypatch.setattr(sys, "argv", ["gs", "--vehicle", "mavlink", *argv])
+    for name in ("GS_MAVLINK", "GS_WAIT_FOR_PORT", "GS_MPPTS"):
+        monkeypatch.delenv(name, raising=False)
     if env is not None:
         monkeypatch.setenv("GS_MAVLINK", env)
     monkeypatch.setattr(Bridge, "run", lambda self: pytest.fail("gs started a link"))
@@ -36,7 +37,7 @@ def one_serial_device(tmp_path, monkeypatch):
     dev.write_text("")
     monkeypatch.setattr(endpoint, "SERIAL_PATTERNS", ((str(tmp_path / "ttyACM*"), 115200),))
     monkeypatch.setattr(endpoint, "_usb_names", lambda: {os.path.realpath(dev): "Holybro Pixhawk6X 3185:0038"})
-    monkeypatch.setattr(endpoint, "device_holders", lambda d, *a, **k: [(4242, "jsbsim_bridge")])
+    monkeypatch.setattr(endpoint, "device_check", lambda d, *a, **k: ([(4242, "jsbsim_bridge")], []))
     return dev
 
 
@@ -70,8 +71,39 @@ def test_an_endpoint_from_the_environment_is_a_declaration(monkeypatch):
     started = []
     monkeypatch.setattr(sys, "argv", ["gs", "--no-log"])
     monkeypatch.setenv("GS_MAVLINK", "udpin:127.0.0.1:1")
+    monkeypatch.setenv("GS_VEHICLE", "mavlink")
     monkeypatch.setattr(Bridge, "run", lambda self: started.append(self.mavlink_endpoint))
     assert main() == 0 and started == ["udpin:127.0.0.1:1"]
+
+
+def test_a_held_port_at_start_under_a_service_manager_waits_instead_of_exiting(
+        monkeypatch, capsys, one_serial_device):
+    """gs.service restarts gs 2 s after any exit. Exiting on a held port was a
+    restart loop with the reason only in the journal: with --wait-for-port gs
+    starts, and the open waits and tells the consoles why, as a reopen does."""
+    started = []
+    monkeypatch.setattr(sys, "argv", ["gs", "--vehicle", "mavlink", "--no-log", "--wait-for-port",
+                                      "--mavlink", f"serial:{one_serial_device}:115200"])
+    monkeypatch.setattr(Bridge, "run", lambda self: started.append(self.mavlink_endpoint))
+    assert main() == 0 and started == [f"serial:{one_serial_device}:115200"]
+    err = capsys.readouterr().err
+    assert "is held by jsbsim_bridge (pid 4242)" in err and "waiting for the port" in err
+    # ...and what it then does is the reopen's wait, said to the consoles:
+    monkeypatch.setattr(bridgemod, "LINK_REOPEN_MIN_S", 0.001)
+    answers = [([(4242, "jsbsim_bridge")], []), ([], [])]
+    monkeypatch.setattr(endpoint, "device_check", lambda d, *a, **k: answers.pop(0))
+    monkeypatch.setattr(bridgemod, "open_connection",
+                        lambda e, baud: type("C", (), {"write": lambda self, b: 0})())
+    b, said = Bridge(mavlink_endpoint=started[0]), []
+    b._broadcast = said.append
+    b._open_with_retry()
+    assert len(said) == 1 and "is held by jsbsim_bridge (pid 4242)" in said[0]["text"]
+
+
+def test_gs_unit_template_declares_the_vehicle_and_waits_for_the_port():
+    from pathlib import Path
+    env = (Path(__file__).parents[2] / "cli/commandant_cli/templates/gs.env").read_text()
+    assert "\nGS_VEHICLE=mavlink\n" in env and "\nGS_WAIT_FOR_PORT=1\n" in env
 
 
 def test_a_held_serial_port_is_refused_by_name_and_pid_before_anything_starts(
@@ -96,7 +128,7 @@ def test_a_port_that_cannot_be_checked_is_refused_not_assumed_free(tmp_path, mon
 def test_the_refusal_says_the_check_could_not_run(monkeypatch):
     def cannot(dev):
         raise endpoint.HolderCheckError("there is no /proc and no lsof on this machine")
-    monkeypatch.setattr(endpoint, "device_holders", cannot)
+    monkeypatch.setattr(endpoint, "device_check", cannot)
     why = endpoint.refusal("/dev/cu.usbmodem01")
     assert "cannot check whether another process holds /dev/cu.usbmodem01" in why
     assert "does not assume a port is free" in why
@@ -120,6 +152,60 @@ def test_linux_finds_the_holder_in_proc(tmp_path):
     free = tmp_path / "ttyUSB0"
     free.write_text("")
     assert endpoint.device_holders(str(free), str(proc)) == []
+
+
+def test_a_process_whose_fds_cannot_be_read_is_unchecked_not_free(tmp_path, monkeypatch):
+    """Another user's /proc/<pid>/fd is unreadable unless gs is root. That pid
+    was skipped as if it held nothing; it is now named as not checked, in the
+    message of the open and in the link record."""
+    import json
+    dev = tmp_path / "ttyACM0"
+    dev.write_text("")
+    proc = tmp_path / "proc"
+    (proc / "77" / "fd").mkdir(parents=True)
+    (proc / "88").mkdir()                               # exited between listing and reading
+    real_listdir = os.listdir
+
+    def listdir(path):
+        if str(path) == str(proc / "77" / "fd"):
+            raise PermissionError(13, "Permission denied")
+        return real_listdir(path)
+    monkeypatch.setattr(endpoint.os, "listdir", listdir)
+    assert endpoint.device_check(str(dev), str(proc)) == ([], [77])
+
+    monkeypatch.setattr(endpoint, "device_check", lambda d: ([], [77]))
+    why, unchecked = endpoint.check(f"serial:{dev}:115200")
+    assert why is None and unchecked == [77]
+    monkeypatch.setattr(bridgemod, "open_connection",
+                        lambda e, baud: type("C", (), {"write": lambda self, b: 0})())
+    b, said = Bridge(mavlink_endpoint=f"serial:{dev}:115200", log_dir=str(tmp_path / "logs")), []
+    b.flight_log.start()
+    real = b._broadcast
+    b._broadcast = lambda obj: (said.append(obj), real(obj))[1]
+    b._open_with_retry()
+    b._open_with_retry()                                # a reopen: not said twice
+    link = [json.loads(l) for l in b.flight_log.events_path.read_text().splitlines()
+            if '"kind":"link"' in l]
+    b.flight_log.stop()
+    assert len(said) == 1 and said[0]["severity"] == 4
+    assert said[0]["text"] == (
+        f"gs: {dev} was opened, but gs could not check 1 process(es) owned by other users "
+        "(pid 77): one of them could hold the same port. gs took an exclusive lock on it; "
+        "if telemetry is garbled, look there first, or run the check as root. Said once.")
+    assert link[0]["holderCheck"] == "partial" and link[0]["uncheckedPids"] == [77]
+    assert "could not check 1 process(es)" in link[0]["text"]
+
+
+def test_a_serial_port_is_opened_exclusively(monkeypatch):
+    class Port:
+        write_timeout = None
+        exclusive = None
+
+    class Conn:
+        port = Port()
+    monkeypatch.setattr(bridgemod.mavutil, "mavlink_connection", lambda *a, **k: Conn())
+    assert bridgemod.open_connection("serial:/dev/ttyUSB0:57600").port.exclusive is True
+    assert bridgemod.open_connection("/dev/ttyUSB0").port.exclusive is True
 
 
 def test_macos_asks_lsof_about_both_nodes_of_the_port(tmp_path):
@@ -162,7 +248,7 @@ def test_a_reopen_does_not_take_a_port_someone_grabbed_meanwhile(monkeypatch, tm
     dev = tmp_path / "ttyACM0"
     dev.write_text("")
     holders = [[(4242, "jsbsim_bridge")], [(4242, "jsbsim_bridge")], []]
-    monkeypatch.setattr(endpoint, "device_holders", lambda d: holders.pop(0))
+    monkeypatch.setattr(endpoint, "device_check", lambda d: (holders.pop(0), []))
     opened, said = [], []
     monkeypatch.setattr(bridgemod, "open_connection",
                         lambda e, baud: opened.append(len(holders)) or type("C", (), {"write": lambda self, b: 0})())

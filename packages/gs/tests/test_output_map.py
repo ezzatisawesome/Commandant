@@ -6,7 +6,9 @@ other outputs, and the console showed the aileron pinned near -50 % (half of an
 unmapped output at -100 %) while the aircraft banked 40 deg each way. The map
 now comes from the vehicle's params: which channel carries which servo function
 (HIL_ACT_FUNC / PWM_MAIN_FUNC), and which surface each servo is
-(CA_SV_CS<k>_TYPE). HITL decodes HIL_ACTUATOR_CONTROLS, the simulated commands.
+(CA_SV_CS<k>_TYPE). Which bank flies the aircraft is the vehicle's own SYS_HITL
+param, not which message arrived last: set, HIL_ACTUATOR_CONTROLS; clear,
+ACTUATOR_OUTPUT_STATUS.
 """
 from __future__ import annotations
 
@@ -55,7 +57,7 @@ def test_a_missing_surface_is_none_not_zero():
 
 def test_hitl_decodes_the_simulated_commands_not_the_real_outputs():
     b = _bridge()
-    b._outmap.update(REV7)
+    b._outmap.update(REV7, SYS_HITL=1)
     # right bank: left aileron -0.6, right +0.6; elevator 0.3; rudder -0.2
     controls = [0.0] * 16
     controls[5], controls[6], controls[7], controls[8] = -0.6, 0.6, 0.3, -0.2
@@ -71,9 +73,36 @@ def test_hitl_decodes_the_simulated_commands_not_the_real_outputs():
     assert abs(L["aileron"] - 60.0) < 1e-9
 
 
-def test_without_hil_controls_the_pwm_bank_is_decoded_on_its_own_map():
+def test_the_pwm_report_never_takes_the_surfaces_back_on_a_hitl_board():
+    """The two used to trade places on a 1 s freshness timer: HIL controls
+    quiet for a second, and the board's idle real outputs became the surfaces."""
     b = _bridge()
-    b._outmap.update(REV7)
+    b._outmap.update(REV7, SYS_HITL=1)
+    controls = [0.0] * 16
+    controls[7] = 0.3
+    b._on_mav_state(10_000, "HIL_ACTUATOR_CONTROLS", _Msg("HIL_ACTUATOR_CONTROLS", controls=controls))
+    b._on_mav_state(70_000, "ACTUATOR_OUTPUT_STATUS",
+                    _Msg("ACTUATOR_OUTPUT_STATUS", actuator=[0, 0, 1500, 1500, 1000, 1500] + [0] * 10))
+    assert abs(b.latest["elevator"] - 30.0) < 1e-9
+
+
+def test_until_the_vehicle_says_which_bank_flies_neither_is_decoded():
+    b = _bridge()
+    b._outmap.update(REV7)                          # SYS_HITL not read yet
+    controls = [0.0] * 16
+    controls[7] = 0.3
+    b._on_mav_state(10_000, "HIL_ACTUATOR_CONTROLS", _Msg("HIL_ACTUATOR_CONTROLS", controls=controls))
+    b._on_mav_state(10_100, "ACTUATOR_OUTPUT_STATUS",
+                    _Msg("ACTUATOR_OUTPUT_STATUS", actuator=[0, 0, 1500, 1500, 1600, 1500] + [0] * 10))
+    assert b.latest.get("elevator") is None
+
+
+def test_without_hitl_the_pwm_bank_is_decoded_on_its_own_map():
+    b = _bridge()
+    b._outmap.update(REV7, SYS_HITL=0)
+    # HIL controls on a vehicle that is not in HITL are not its surfaces.
+    b._on_mav_state(9_000, "HIL_ACTUATOR_CONTROLS", _Msg("HIL_ACTUATOR_CONTROLS", controls=[1.0] * 16))
+    assert b.latest.get("aileron") is None
     pwm = [0] * 16
     pwm[2], pwm[3], pwm[4], pwm[5] = 1250, 1750, 1600, 1500     # MAIN3..6
     b._on_mav_state(10_000, "ACTUATOR_OUTPUT_STATUS",
