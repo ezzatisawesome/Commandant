@@ -10,7 +10,7 @@ const DOCK = readSrc("components", "flight", "Dock.tsx");
 
 const PANELS = [
 	"MissionPanel", "GeoPanel", "ParamEditor", "AirframeConfig",
-	"ViewControls", "CommandsPanel", "OpsPanel",
+	"ViewControls", "CommandsPanel", "OpsPanel", "MissionView",
 ];
 
 const FEED = readSrc("components", "flight", "LogFeed.tsx");
@@ -41,7 +41,7 @@ describe("flight page screen budget", () => {
 	});
 
 	it("routes every heavyweight panel through the dock", () => {
-		const itemsAt = PAGE.indexOf("const items: DockItem[]");
+		const itemsAt = PAGE.indexOf("const all: (DockItem");
 		const returnAt = PAGE.indexOf("\treturn (");
 		expect(itemsAt).toBeGreaterThan(-1);
 		for (const name of PANELS) {
@@ -90,6 +90,15 @@ describe("flight page screen budget", () => {
 		expect(keys.length).toBeLessThanOrEqual(5);
 		expect(new Set(keys).size, "dock keys must be unique").toBe(keys.length);
 		expect(PAGE).toContain("<PanelTabs");
+	});
+
+	it("leaves parameters and the crew panel out of the hosted view, and only those", () => {
+		// The view build drops exactly the entries marked cockpitOnly (one filter, no per-entry ternaries).
+		const cockpitOnly = [...PAGE.matchAll(/key: "([a-z]+)", label: "[^"]*", icon: [^,]*, cockpitOnly: true/g)]
+			.map((m) => m[1]);
+		expect(cockpitOnly.sort()).toEqual(["config", "ops"]);
+		expect(PAGE).toContain("all.filter((i) => !(IS_VIEW && i.cockpitOnly))");
+		expect(PAGE).not.toMatch(/\.\.\.\(IS_VIEW \?/);
 	});
 
 	it("keeps the dock a gutter rather than a sidebar", () => {

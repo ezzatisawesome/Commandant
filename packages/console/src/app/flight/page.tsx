@@ -52,9 +52,11 @@ const ICON = "h-4 w-4";
 export default function FlightPage() {
 	// A draft that differs from the vehicle's plan is flagged on the dock, visible with the panel closed.
 	const planDiffers = draftDiffersFromVehicle(useStore($missionItems), useStore($vehicleMission));
-	const items: DockItem[] = [
+	// One dock for both builds (lib/envs.ts). The cockpit flies the aircraft; the hosted view
+	// (IS_VIEW) only watches: its Mission panel is the vehicle's plan and current step, read-only,
+	// and the cockpitOnly panels (parameters, the crew and practice plan) are not in it at all.
+	const all: (DockItem & { cockpitOnly?: true })[] = [
 		{ key: "cmd", label: "Commands", icon: <Terminal className={ICON} />, panel: <ErrorBoundary name="Commands"><CommandsPanel /></ErrorBoundary> },
-		// Authoring is cockpit-only: the view build's panel is the vehicle's mission and its current step, read-only.
 		{
 			key: "mission", label: "Mission and geofence", icon: <Route className={ICON} />,
 			notice: !IS_VIEW && planDiffers ? "the vehicle holds a different plan than your draft" : null,
@@ -65,22 +67,19 @@ export default function FlightPage() {
 				]} />
 			),
 		},
-		// Parameter writing is cockpit-only.
-		...(IS_VIEW ? [] : [
-			{
-				key: "config", label: "Vehicle configuration", icon: <Sliders className={ICON} />,
-				panel: (
-					<PanelTabs tabs={[
-						{ key: "params", label: "Parameters", content: <ErrorBoundary name="Parameters"><ParamEditor /></ErrorBoundary> },
-						{ key: "airframe", label: "Airframe", content: <ErrorBoundary name="Airframe"><AirframeConfig /></ErrorBoundary> },
-					]} />
-				),
-			},
-		]),
-		// The day's plan and its rehearsal, on both builds; the view build gets it read-only.
-		{ key: "ops", label: "Operations and practice", icon: <Users className={ICON} />, panel: <ErrorBoundary name="Operations"><OpsPanel /></ErrorBoundary> },
+		{
+			key: "config", label: "Vehicle configuration", icon: <Sliders className={ICON} />, cockpitOnly: true,
+			panel: (
+				<PanelTabs tabs={[
+					{ key: "params", label: "Parameters", content: <ErrorBoundary name="Parameters"><ParamEditor /></ErrorBoundary> },
+					{ key: "airframe", label: "Airframe", content: <ErrorBoundary name="Airframe"><AirframeConfig /></ErrorBoundary> },
+				]} />
+			),
+		},
+		{ key: "ops", label: "Operations and practice", icon: <Users className={ICON} />, cockpitOnly: true, panel: <ErrorBoundary name="Operations"><OpsPanel /></ErrorBoundary> },
 		{ key: "view", label: "View and overlays", icon: <Eye className={ICON} />, panel: <ErrorBoundary name="View controls"><ViewControls /></ErrorBoundary> },
 	];
+	const items: DockItem[] = all.filter((i) => !(IS_VIEW && i.cockpitOnly));
 
 	return (
 		<>

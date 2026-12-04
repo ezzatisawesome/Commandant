@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@nanostores/react";
 
 import {
-	$opsDraft, $opsShared, $opsShown, $opsInSync, $opsEdit, $opsPlacing, $eyeStation, $showSightLines,
+	$opsDraft, $opsInSync, $opsEdit, $opsPlacing, $eyeStation, $showSightLines,
 	$practice, $practiceMode, $terrain,
 	setPlanFields, updateStation, removeStation, setFaults, faultName,
 } from "@/stores/ops.store";
@@ -23,13 +23,12 @@ import {
 } from "@/lib/ops";
 import { SCRIPT_KINDS, SLASH_COMMANDS, formatScript, parseScript } from "@/lib/faultScript";
 import { runCommand } from "@/services/faultInject";
-import { IS_VIEW } from "@/lib/envs";
 import { Button } from "@/components/ui/button";
 import { PanelTabs } from "@/components/flight/PanelTabs";
 import FaultTimeline from "@/components/flight/FaultTimeline";
 
 // Plan the day and rehearse it: Crew (stations checked against the mission) and Run (timeline, fault script, debrief).
-// The read-only view sees only the plan gs holds.
+// Cockpit-only: the hosted view has no crew panel.
 
 const input = "h-6 rounded border border-white/15 bg-transparent px-1 text-white";
 const small = "h-5 px-2 text-[9px]";
@@ -49,7 +48,7 @@ export default function OpsPanel() {
 // --- the plan as a whole ----------------------------------------------------------
 
 function PlanHeader() {
-	const plan = useStore($opsShown);
+	const plan = useStore($opsDraft);
 	const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 	const problem = planProblem(plan);
@@ -79,18 +78,14 @@ function PlanHeader() {
 	return (
 		<div className="mb-2 flex flex-col gap-1 border-b border-white/10 pb-2 text-[11px]">
 			<div className="flex items-center gap-1">
-				<input value={plan.name} placeholder="Untitled operation" disabled={IS_VIEW}
+				<input value={plan.name} placeholder="Untitled operation"
 					onChange={(e) => setPlanFields({ name: e.target.value })}
 					className="h-6 flex-1 rounded bg-transparent px-1 text-xs font-semibold text-white placeholder:text-white/35 hover:bg-white/5 focus:bg-white/5 focus:outline-none" />
-				{!IS_VIEW ? (
-					<>
-						<button onClick={() => fileRef.current?.click()} className="px-1 text-[10px] text-white/50 hover:text-white">Open</button>
-						<button onClick={save} className="px-1 text-[10px] text-white/50 hover:text-white">Save</button>
-						<input ref={fileRef} type="file" accept=".json,application/json" className="hidden" onChange={open} />
-					</>
-				) : null}
+				<button onClick={() => fileRef.current?.click()} className="px-1 text-[10px] text-white/50 hover:text-white">Open</button>
+				<button onClick={save} className="px-1 text-[10px] text-white/50 hover:text-white">Save</button>
+				<input ref={fileRef} type="file" accept=".json,application/json" className="hidden" onChange={open} />
 			</div>
-			{problem && !IS_VIEW ? <div className="text-amber-300">▲ {problem}</div> : null}
+			{problem ? <div className="text-amber-300">▲ {problem}</div> : null}
 			{status ? <div className="text-red-400">✗ {status.text}</div> : null}
 		</div>
 	);
@@ -99,7 +94,7 @@ function PlanHeader() {
 // --- crew ---------------------------------------------------------------------------
 
 function CrewTab() {
-	const plan = useStore($opsShown);
+	const plan = useStore($opsDraft);
 	const edit = useStore($opsEdit);
 	const placing = useStore($opsPlacing);
 	const sight = useStore($showSightLines);
@@ -128,27 +123,25 @@ function CrewTab() {
 
 	return (
 		<div className="flex flex-col gap-2 text-[11px]">
-			{!IS_VIEW ? (
-				// Pick the role, then click where they stand; the role is fixed from then on.
-				<div className="flex flex-wrap items-center gap-1">
-					<span className="text-white/40">Add</span>
-					{(Object.keys(ROLES) as Role[]).map((r) => {
-						const on = edit && placing.mode === "new" && placing.role === r;
-						return (
-							<Button key={r} size="sm" variant={on ? "default" : "outline"}
-								onClick={() => {
-									if (on) { setPlacingTarget(null); return; }
-									$opsPlacing.set({ mode: "new", role: r });
-									setPlacingTarget("ops");
-								}}
-								className="h-6 px-2 text-[10px]" style={{ color: on ? undefined : ROLES[r].color }}
-								title={`${ROLES[r].label}: then click the ground where they will stand`}>
-								+ {ROLES[r].short}
-							</Button>
-						);
-					})}
-				</div>
-			) : null}
+			{/* Pick the role, then click where they stand; the role is fixed from then on. */}
+			<div className="flex flex-wrap items-center gap-1">
+				<span className="text-white/40">Add</span>
+				{(Object.keys(ROLES) as Role[]).map((r) => {
+					const on = edit && placing.mode === "new" && placing.role === r;
+					return (
+						<Button key={r} size="sm" variant={on ? "default" : "outline"}
+							onClick={() => {
+								if (on) { setPlacingTarget(null); return; }
+								$opsPlacing.set({ mode: "new", role: r });
+								setPlacingTarget("ops");
+							}}
+							className="h-6 px-2 text-[10px]" style={{ color: on ? undefined : ROLES[r].color }}
+							title={`${ROLES[r].label}: then click the ground where they will stand`}>
+							+ {ROLES[r].short}
+						</Button>
+					);
+				})}
+			</div>
 			{edit ? (
 				<div className="text-fuchsia-300">
 					{placing.mode === "move"
@@ -160,7 +153,7 @@ function CrewTab() {
 
 			{plan.stations.length === 0 ? (
 				<div className="py-3 text-center text-white/30">
-					{IS_VIEW ? "no stations in the shared plan" : "no one placed yet. Place on map, then click the ground where each person will stand"}
+					no one placed yet. Place on map, then click the ground where each person will stand
 				</div>
 			) : plan.stations.map((s) => (
 				<StationRow key={s.id} s={s} vlosM={plan.vlosM} report={reports?.get(s.id) ?? null} />
@@ -169,7 +162,7 @@ function CrewTab() {
 			<div className="flex items-center gap-3 border-t border-white/10 pt-2 text-white/50">
 				<label className="flex items-center gap-1" title="How far a pilot or observer may let the aircraft go">
 					VLOS limit
-					<input type="number" value={plan.vlosM} min={50} max={10000} step={50} disabled={IS_VIEW}
+					<input type="number" value={plan.vlosM} min={50} max={10000} step={50}
 						onChange={(e) => setPlanFields({ vlosM: Number(e.target.value) })}
 						className={`${input} w-16 text-right`} />
 					m
@@ -207,32 +200,28 @@ function StationRow({ s, vlosM, report }: {
 				<span className="w-9 shrink-0 font-mono text-[10px] font-semibold" style={{ color: role.color }} title={role.label}>
 					{role.short}
 				</span>
-				<input value={s.name} disabled={IS_VIEW} onChange={(e) => updateStation(s.id, { name: e.target.value })}
+				<input value={s.name} onChange={(e) => updateStation(s.id, { name: e.target.value })}
 					className={`${input} w-24`} />
 				<label className="flex items-center gap-0.5 text-white/40" title="Eye height above the ground">
-					<input type="number" value={s.eyeM} min={0} max={30} step={0.1} disabled={IS_VIEW}
+					<input type="number" value={s.eyeM} min={0} max={30} step={0.1}
 						onChange={(e) => updateStation(s.id, { eyeM: Number(e.target.value) })}
 						className={`${input} w-11 text-right`} />m
 				</label>
 				<span className="flex-1" />
-				{!IS_VIEW ? (
-					<Button size="sm" variant={moving ? "default" : "outline"} className={small}
-						title="Then click the ground where they will stand instead. Or just drag them on the map"
-						onClick={() => {
-							if (moving) { setPlacingTarget(null); return; }
-							$opsPlacing.set({ mode: "move", id: s.id });
-							setPlacingTarget("ops");
-						}}>
-						Move
-					</Button>
-				) : null}
+				<Button size="sm" variant={moving ? "default" : "outline"} className={small}
+					title="Then click the ground where they will stand instead. Or just drag them on the map"
+					onClick={() => {
+						if (moving) { setPlacingTarget(null); return; }
+						$opsPlacing.set({ mode: "move", id: s.id });
+						setPlacingTarget("ops");
+					}}>
+					Move
+				</Button>
 				<Button size="sm" variant={looking ? "default" : "outline"} onClick={() => $eyeStation.set(looking ? null : s.id)}
 					className={small} title="See it from here: the camera stands where this person will, at eye height">
 					{looking ? "Looking" : "Look"}
 				</Button>
-				{!IS_VIEW ? (
-					<button onClick={() => removeStation(s.id)} className="px-1 text-red-400/70 hover:text-red-400" title="remove">✕</button>
-				) : null}
+				<button onClick={() => removeStation(s.id)} className="px-1 text-red-400/70 hover:text-red-400" title="remove">✕</button>
 			</div>
 			{report ? (
 				<div className="pl-4 pt-0.5 font-mono text-[10px] text-white/50">
@@ -256,7 +245,7 @@ const SCRIPT_HELP = `# One fault per line: WHEN  WHAT  [expect MODE within 30s] 
 
 /** The faults as a text file; a script that does not read is refused whole, with its wrong lines. */
 function ScriptBar() {
-	const plan = useStore($opsShown);
+	const plan = useStore($opsDraft);
 	const [editing, setEditing] = useState(false);
 	const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -289,16 +278,12 @@ function ScriptBar() {
 				<span className="text-white/60">Script</span>
 				<span className="text-white/35">{n ? `${n} fault${n === 1 ? "" : "s"}` : "empty"}</span>
 				<span className="flex-1" />
-				{!IS_VIEW ? (
-					<>
-						<Button size="sm" variant="outline" className={small} onClick={() => fileRef.current?.click()}
-							title="A text file, one fault per line">Load</Button>
-						<input ref={fileRef} type="file" accept=".txt,.faults,text/plain" className="hidden" onChange={load} />
-					</>
-				) : null}
+				<Button size="sm" variant="outline" className={small} onClick={() => fileRef.current?.click()}
+					title="A text file, one fault per line">Load</Button>
+				<input ref={fileRef} type="file" accept=".txt,.faults,text/plain" className="hidden" onChange={load} />
 				<Button size="sm" variant="outline" className={small} disabled={n === 0} onClick={save}>Save</Button>
 				<Button size="sm" variant={editing ? "default" : "outline"} className={small} onClick={() => setEditing(!editing)}>
-					{editing ? "Done" : IS_VIEW ? "Show" : "Edit"}
+					{editing ? "Done" : "Edit"}
 				</Button>
 			</div>
 			{status ? <div className={status.ok ? "text-emerald-400" : "text-red-400"}>{status.ok ? "✓" : "✗"} {status.text}</div> : null}
@@ -308,7 +293,7 @@ function ScriptBar() {
 }
 
 function ScriptEditor() {
-	const plan = useStore($opsShown);
+	const plan = useStore($opsDraft);
 	const [text, setText] = useState(() => formatScript(plan.faults));
 	const [help, setHelp] = useState(plan.faults.length === 0);
 	// The faults this text last wrote: a plan changed elsewhere rewrites the script, typing does not.
@@ -336,9 +321,9 @@ function ScriptEditor() {
 
 	return (
 		<div className="flex flex-col gap-1">
-			<textarea value={text} readOnly={IS_VIEW} spellCheck={false} rows={Math.min(lines, 14)} autoFocus={!IS_VIEW}
+			<textarea value={text} spellCheck={false} rows={Math.min(lines, 14)} autoFocus
 				onChange={(e) => onChange(e.target.value)}
-				placeholder={IS_VIEW ? "no faults in the shared plan" : `${SCRIPT_HELP}\n\nat 2:00   gust 8 m/s from 270   expect RTL`}
+				placeholder={`${SCRIPT_HELP}\n\nat 2:00   gust 8 m/s from 270   expect RTL`}
 				className={`w-full resize-y rounded border bg-black/60 px-2 py-1 font-mono text-[11px] leading-[1.5] text-white
 					placeholder:text-white/25 ${parsed.errors.length ? "border-red-400/60" : "border-white/15"}`} />
 			{parsed.errors.length ? (
@@ -347,25 +332,23 @@ function ScriptEditor() {
 					<div className="text-white/40">not saved until every line reads; the plan still has the last good version</div>
 				</div>
 			) : null}
-			{!IS_VIEW ? (
-				<div>
-					<button onClick={() => setHelp(!help)} className="text-[10px] text-white/50 hover:text-white">
-						{help ? "▾" : "▸"} what you can write
-					</button>
-					{help ? (
-						<div className="mt-1 flex flex-col gap-0.5 font-mono text-[10px]">
-							<div className="whitespace-pre text-white/40">{SCRIPT_HELP}</div>
-							{(Object.keys(SCRIPT_KINDS) as FaultKind[]).map((k) => (
-								<button key={k} onClick={() => append(SCRIPT_KINDS[k].example)}
-									className="flex gap-2 rounded px-1 text-left hover:bg-white/5" title="Add this line to the script">
-									<span className="whitespace-pre text-white/80">{SCRIPT_KINDS[k].example}</span>
-								</button>
-							))}
-							<div className="text-white/40">modes: RTL, LOITER, LAND, MISSION, POSCTL, ALTCTL, MANUAL · durations: 30s, 2min, 1:30</div>
-						</div>
-					) : null}
-				</div>
-			) : null}
+			<div>
+				<button onClick={() => setHelp(!help)} className="text-[10px] text-white/50 hover:text-white">
+					{help ? "▾" : "▸"} what you can write
+				</button>
+				{help ? (
+					<div className="mt-1 flex flex-col gap-0.5 font-mono text-[10px]">
+						<div className="whitespace-pre text-white/40">{SCRIPT_HELP}</div>
+						{(Object.keys(SCRIPT_KINDS) as FaultKind[]).map((k) => (
+							<button key={k} onClick={() => append(SCRIPT_KINDS[k].example)}
+								className="flex gap-2 rounded px-1 text-left hover:bg-white/5" title="Add this line to the script">
+								<span className="whitespace-pre text-white/80">{SCRIPT_KINDS[k].example}</span>
+							</button>
+						))}
+						<div className="text-white/40">modes: RTL, LOITER, LAND, MISSION, POSCTL, ALTCTL, MANUAL · durations: 30s, 2min, 1:30</div>
+					</div>
+				) : null}
+			</div>
 		</div>
 	);
 }
@@ -378,8 +361,7 @@ const STATE_CLASS: Record<FaultEvent["state"], string> = {
 };
 
 function RunTab() {
-	const draft = useStore($opsShown);
-	const shared = useStore($opsShared);
+	const plan = useStore($opsDraft);
 	const inSync = useStore($opsInSync);
 	const mode = useStore($practiceMode);
 	const s = useStore($practice);
@@ -400,12 +382,11 @@ function RunTab() {
 	}
 
 	// What will run is the plan gs holds; Start pushes the draft first.
-	const plan = IS_VIEW ? (shared ?? draft) : draft;
 	async function start() {
 		setStatus(null);
 		try {
 			if (!inSync) {
-				const ack = await telemetryClient.pushOps(draft);
+				const ack = await telemetryClient.pushOps(plan);
 				if (!ack.ok) { setStatus(ack); return; }
 			}
 			setStatus(await telemetryClient.practice("practice_start"));
@@ -426,7 +407,7 @@ function RunTab() {
 	const running = !!s?.active;
 	const t = running && s!.clockUpMs !== null && frame?.upMs !== undefined ? (frame.upMs - s!.clockUpMs) / 1000 : null;
 	const events = new Map((s?.events ?? []).map((e) => [e.faultId, e]));
-	const controls = !IS_VIEW && commander !== false;
+	const controls = commander !== false;
 
 	return (
 		<div className="flex flex-col gap-2 text-[11px]">
