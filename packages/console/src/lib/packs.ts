@@ -1,13 +1,5 @@
-// Each battery pack's standing state, as one strip tile per pack.
-//
-// gs says every CHANGE to a pack as a status message, and those are not resent
-// to a console that connects later: an operator who opened the page after a
-// pack locked out saw nothing about it anywhere. The frame carries each pack's
-// current state (`pack<unit>State`, `…Faults`, the switches), so the tile is
-// drawn from that and is right on the first frame.
-//
-// Kept pure and out of the component, like lib/alerts.ts: what turns a tile
-// red is policy, and policy inside JSX drifts.
+// One strip tile per battery pack, drawn from the frame's standing state: gs's change messages are
+// not resent to a console that connects later.
 
 import type { TelemetryFrame } from "@/types/app";
 import { isNum } from "@/lib/flightGeometry";

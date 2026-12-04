@@ -37,11 +37,7 @@ const PLACE_KINDS: Array<{ value: FenceKind | "rally"; label: string }> = [
 	{ value: "rally", label: "rally" },
 ];
 
-// Phase-4 extension: author geofences (inclusion/exclusion polygons + circles) and
-// rally points, upload/download them (fence/rally share the mission handshake in gs,
-// keyed by mission_type), and surface the ack. Mirrors MissionPanel — including
-// living directly in the dock rather than carrying its own show/hide button,
-// which was a leftover from the right-hand rail this replaced.
+// Author geofences and rally points and upload/download them (they share the mission handshake in gs, keyed by mission_type). Mirrors MissionPanel.
 export default function GeoPanel() {
 	const fence = useStore($fenceItems);
 	const rally = useStore($rallyItems);
@@ -67,9 +63,7 @@ export default function GeoPanel() {
 		}
 	}
 
-	// Ask gs to hand authority to this console. Shares MissionPanel's reasoning:
-	// gs grants it to the first claimer and holds it until that socket drops, so
-	// without this a second tab can never upload.
+	// Ask gs to hand authority to this console (it holds command for the first claimer until that socket drops).
 	async function takeCommand() {
 		setStatus(null);
 		try {
@@ -81,13 +75,9 @@ export default function GeoPanel() {
 	}
 
 	const count = fence.length + rally.length;
-	// Fence and rally upload separately but are gated identically.
-	// Authority/link first (what the operator can act on most often), then the
-	// geometry gs would refuse anyway — said here so they see it while authoring.
+	// Fence and rally upload separately but are gated identically: authority and link first, then the geometry gs would refuse.
 	const planRead = useStore($planRead);
-	// The globe draws the DRAFT, which is what you want while editing — but the
-	// proximity readout and PX4 both use what the vehicle is enforcing, so when
-	// the two differ the outline on screen is not the boundary in effect.
+	// The globe draws the DRAFT, but PX4 and the proximity readout use what the vehicle enforces, so flag when they differ.
 	const vehicleFence = useStore($vehicleFence);
 	const fenceDiverged = vehicleFence !== null && !fenceMatchesVehicle(fence, vehicleFence);
 	const fenceBlocked = uploadBlockedReason({ live, commander, count: fence.length })
@@ -127,8 +117,7 @@ export default function GeoPanel() {
 				</div>
 			) : null}
 
-			{/* One shared explanation for a greyed-out Upload. Authority is the
-			    usual cause and the one the operator can actually act on. */}
+			{/* One shared explanation for a greyed-out Upload: authority is the usual cause. */}
 			{commander === false ? (
 				<div className="flex items-center justify-between gap-2 pt-2 text-[10px] text-amber-300/80">
 					<span>another console holds command</span>

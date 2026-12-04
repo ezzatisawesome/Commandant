@@ -14,10 +14,7 @@ import {
 	snap,
 } from "@/lib/grabbers";
 
-// The grabber maths decides what a pixel of mouse travel costs in metres of
-// altitude. Getting the SIGN wrong here is the kind of bug that flies an
-// aircraft into terrain while the operator is sure they dragged upwards, so the
-// axis conventions are pinned explicitly rather than inferred from the code.
+// Axis conventions are pinned explicitly: a wrong SIGN flies into terrain while the operator dragged upwards.
 describe("altDeltaFromDrag", () => {
 	// Screen Y grows downward, so a camera with the world's vertical pointing up
 	// the screen projects +100 m as a NEGATIVE y vector.

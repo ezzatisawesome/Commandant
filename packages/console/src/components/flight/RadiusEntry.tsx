@@ -7,9 +7,7 @@ import { $viewerStore } from "@/stores/cesium.store";
 import { $radiusEntry, closeRadiusEntry } from "@/stores/radiusEntry.store";
 import { clampRadius, snap } from "@/lib/grabbers";
 
-// The typed-in diameter for a ring (see stores/radiusEntry.store): a box at the
-// clicked handle, focused and pre-filled. Enter applies, Esc or clicking away
-// cancels. Snapped and clamped exactly as a drag of the same handle would be.
+// Typed-in diameter for a ring: Enter applies, Esc or blur cancels; snapped and clamped like a drag of the same handle.
 export default function RadiusEntry() {
 	const entry = useStore($radiusEntry);
 	const viewer = useStore($viewerStore);

@@ -10,6 +10,7 @@ never own arm/disarm or a mission upload.
 
 Wire contract: [`../../docs/ws-contract.md`](../../docs/ws-contract.md).
 Roadmap: [`../../docs/roadmap.md`](../../docs/roadmap.md).
+Why each constant and rule is what it is: [`../../docs/gs-notes.md`](../../docs/gs-notes.md).
 
 ## Run
 
@@ -62,8 +63,11 @@ gs opens the endpoint it is told and no other (`endpoint.py`):
 ## The event log: what went wrong, saved
 
 Beside each session's first `.tlog`, `<same name>.events.jsonl`: one JSON object
-per line, written and fsynced as it happens, so it survives gs being killed or
-the hub losing power. If it can no longer be written, every console is told
+per line. Each is queued by whoever says it (never blocking the MAVLink thread)
+and written and fsynced by its own thread milliseconds later, so it survives gs
+being killed or the hub losing power. The queue is bounded: if the disk stalls,
+routine lines are shed first, and a line that matters is lost only when nothing
+else is queued; then every console is told and the log carries a `dropped` line. If it can no longer be written, every console is told
 once (`gs: the event log can no longer be written …`) and `--status` shows it.
 
 ```json

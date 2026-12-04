@@ -1,21 +1,10 @@
-// Mission files in PX4's own format: the QGroundControl `.plan`.
-//
-// A `.plan` is what QGC saves and what PX4 missions are authored and shared in,
-// so a plan opened here can be flown by QGC, uploaded to a real aircraft, or
-// flown by AircraftSim (which reads the same file from its missions/ dir) — one
-// file, every tool. Commandant keeps its own item shape internally (see
-// types/app.d.ts and docs/ws-contract.md); this module is the ONE place that
-// shape is translated to and from the file.
-//
-// Like the param snapshot (lib/paramSnapshot.ts), a deliberate on-disk exception
-// to Commandant's statelessness: a plan is authored before the flight and kept
-// after it, and the file is the artefact that crosses tools.
-//
-// Strict on the way in. What this console cannot represent is REFUSED with a
-// reason, never dropped: a plan that loads with a survey or a terrain-relative
-// leg silently missing is a different mission that looks like the right one.
+// Mission files in PX4's own format, the QGroundControl `.plan`: one file QGC,
+// a real aircraft and AircraftSim all read. This is the ONE place the console's
+// item shape is translated to and from it. Strict on the way in: what the
+// console cannot represent is REFUSED with a reason, never dropped.
 
 import type { FenceItem, MissionItem, MissionKind, RallyItem } from "@/types/app";
+import { isNum } from "@/lib/flightGeometry";
 
 // MAV_CMD ids (common.xml) for the kinds the console authors.
 const CMD: Record<MissionKind, number> = {
@@ -83,7 +72,6 @@ export interface Plan {
 	rally: RallyItem[];
 }
 
-const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
 // ── console -> file ──────────────────────────────────────────────────────────
 
@@ -106,13 +94,8 @@ function itemParams(it: MissionItem): (number | null)[] {
 	}
 }
 
-/**
- * Build a `.plan` from the console's draft.
- *
- * `home` is the vehicle's home [lat, lon, alt MSL] — QGC's plannedHomePosition,
- * which the file needs and other tools use to place the above-home altitudes.
- * The caller passes what the vehicle reported; see `plannedHome` for the fallback.
- */
+/** Build a `.plan` from the console's draft. `home` is [lat, lon, alt MSL],
+ *  QGC's plannedHomePosition (see `plannedHome`). */
 export function toPlan(plan: Plan, home: [number, number, number],
 	opts: { cruiseSpeed?: number } = {}): QgcPlan {
 	const items: QgcSimpleItem[] = plan.mission.map((it, i) => {
@@ -176,24 +159,20 @@ export function toPlan(plan: Plan, home: [number, number, number],
 	};
 }
 
-/**
- * The plannedHomePosition to write. The console is not sent PX4's home position,
- * only the aircraft's, and those agree only while it is PARKED at home (within
- * `PARKED_M` of home's height) — mid-flight the aircraft is wherever it is. So:
- * the parked aircraft; else the first positioned item (a takeoff sits at the
- * runway); else 0,0. Elevation is home's (alt - relativeAlt) when known, else 0 —
- * QGC requires a number, and the items' above-home altitudes do not depend on it.
- */
+/** The plannedHomePosition to write. The console is sent the aircraft's
+ *  position, not PX4's home, and they agree only while PARKED: so the parked
+ *  aircraft (within `PARKED_M` of home's height), else the first positioned
+ *  item, else 0,0. */
 export const PARKED_M = 2;
 export function plannedHome(
 	vehicle: { lat?: number; lon?: number; homeAltM?: number | null; relativeAlt?: number } | null,
 	mission: MissionItem[]): [number, number, number] {
-	const alt = finite(vehicle?.homeAltM) ? vehicle!.homeAltM! : 0;
-	const parked = finite(vehicle?.relativeAlt) && Math.abs(vehicle!.relativeAlt!) < PARKED_M;
-	if (parked && finite(vehicle?.lat) && finite(vehicle?.lon)
+	const alt = isNum(vehicle?.homeAltM) ? vehicle!.homeAltM! : 0;
+	const parked = isNum(vehicle?.relativeAlt) && Math.abs(vehicle!.relativeAlt!) < PARKED_M;
+	if (parked && isNum(vehicle?.lat) && isNum(vehicle?.lon)
 		&& (Math.abs(vehicle!.lat!) > 1e-4 || Math.abs(vehicle!.lon!) > 1e-4))
 		return [vehicle!.lat!, vehicle!.lon!, alt];
-	const first = mission.find((m) => finite(m.lat) && finite(m.lon) && (m.lat !== 0 || m.lon !== 0));
+	const first = mission.find((m) => isNum(m.lat) && isNum(m.lon) && (m.lat !== 0 || m.lon !== 0));
 	return first ? [first.lat!, first.lon!, alt] : [0, 0, alt];
 }
 
@@ -215,7 +194,7 @@ export function fromPlan(text: string): { plan: Plan; home: [number, number, num
 	if (m.firmwareType !== undefined && m.firmwareType !== PX4_FIRMWARE)
 		return { error: `firmwareType ${m.firmwareType} is not PX4 (${PX4_FIRMWARE}) — this plan was made for another autopilot` };
 	const home = m.plannedHomePosition;
-	if (!Array.isArray(home) || home.length !== 3 || !home.every(finite))
+	if (!Array.isArray(home) || home.length !== 3 || !home.every(isNum))
 		return { error: "plannedHomePosition must be [lat, lon, alt]" };
 
 	const mission: MissionItem[] = [];
@@ -241,18 +220,18 @@ export function fromPlan(text: string): { plan: Plan; home: [number, number, num
 			if (kind !== "land") out.alt = alt;
 		}
 		const params: Record<string, number> = {};
-		const put = (k: string, v: number) => { if (finite(v) && v !== 0) params[k] = v; };
+		const put = (k: string, v: number) => { if (isNum(v) && v !== 0) params[k] = v; };
 		if (kind === "change_speed") {
 			// A speed change that does not say its speed, or names a type PX4
 			// does not act on, is refused: opened as "no change" it would be a
 			// different sweep that looks like the right one.
 			if (p[0] !== 0 && p[0] !== 1)
 				return { error: `${where}: change-speed type ${it.params[0]} is not airspeed (0) or groundspeed (1)` };
-			if (!finite(p[1]) || p[1] <= 0)
+			if (!isNum(p[1]) || p[1] <= 0)
 				return { error: `${where}: change-speed has no speed (param2 is ${it.params[1]})` };
 			params.speedType = p[0];
 			params.speed = p[1];
-			if (finite(p[2]) && p[2] !== -1) params.throttle = p[2];
+			if (isNum(p[2]) && p[2] !== -1) params.throttle = p[2];
 		}
 		if (kind === "loiter_to_alt") {
 			put("radius", p[1]);
@@ -276,7 +255,7 @@ export function fromPlan(text: string): { plan: Plan; home: [number, number, num
 	for (const c of raw.geoFence?.circles ?? []) {
 		const kind = c.inclusion ? "fence_circle_inclusion" : "fence_circle_exclusion";
 		const [lat, lon] = c.circle?.center ?? [];
-		if (!finite(lat) || !finite(lon) || !finite(c.circle?.radius))
+		if (!isNum(lat) || !isNum(lon) || !isNum(c.circle?.radius))
 			return { error: "a geofence circle needs a centre and a radius" };
 		fence.push({ seq: fence.length, kind, lat, lon, params: { radius: c.circle.radius } });
 	}

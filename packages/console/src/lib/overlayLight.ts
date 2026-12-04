@@ -2,11 +2,7 @@ import { Color } from "cesium";
 
 import { $aircraftStore } from "@/stores/aircraft.store";
 
-// Overlays drawn into the world -- the horizontal plane, the fence's walls --
-// are unlit, so at night they glowed at full daylight brightness over a dark
-// field. They follow the sim's `daylight` instead: full by day, down to
-// NIGHT_FLOOR at night, where a safety readout still reads but no longer glares.
-// With no sim sending daylight they stay as they were.
+// World overlays (the horizontal plane, the fence's walls) are unlit, so they follow the sim's `daylight` down to NIGHT_FLOOR instead of glaring at night.
 export const NIGHT_FLOOR = 0.35;
 
 export function overlayLight(daylight: number | undefined = $aircraftStore.get()?.daylight): number {

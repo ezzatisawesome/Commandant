@@ -13,8 +13,7 @@ import { $missionItems, $vehicleMission, draftDiffersFromVehicle } from "@/store
 
 const saira = Saira_Condensed({ subsets: ["latin"], weight: ["600"] });
 
-// Cesium touches the DOM, so every island is client-only (no SSR) — the Next
-// equivalent of Astro's client:only="react".
+// Cesium touches the DOM, so every island is client-only (no SSR).
 const Globe = dynamic(() => import("@/components/Globe"), { ssr: false });
 const Aircraft = dynamic(() => import("@/components/flight/Aircraft"), { ssr: false });
 const CommandsPanel = dynamic(() => import("@/components/flight/CommandsPanel"), { ssr: false });
@@ -47,40 +46,14 @@ const LogFeed = dynamic(() => import("@/components/flight/LogFeed").then((m) => 
 
 const ICON = "h-4 w-4";
 
-// Screen budget, deliberately: the globe keeps everything except four edges.
-//
-//   everywhere   the HUD: horizon, pitch ladder, bank scale, flight path
-//                marker, heading tape on top, airspeed and altitude tapes down
-//                the sides. Strokes over the globe, fixed to the screen, and
-//                transparent to the mouse, so it costs no area at all.
-//   top-left     wordmark and the read-only badge, one line, with the autopilot
-//                status lines tailing beneath it in green — the log lives here
-//                now, read-only and at readable size, rather than behind an
-//                icon on the right
-//   top-centre   transient alerts, warning severity and worse only
-//   right edge   a 36 px dock; four icons, one panel at a time, opening inboard
-//   bottom edge  the telemetry strip, full width, with vehicle health pinned
-//                to its header line
-//
-// Nothing is pinned to the left edge, and no instrument sits in a box any more.
-// Panels that used to stack down the right side are dock entries, which is the
-// difference between a map with chrome around it and a dashboard with a map in
-// the corner.
+// Screen budget: the globe keeps everything but the edges. HUD strokes over it, wordmark and log top-left,
+// alerts top-centre, the dock on the right edge, the telemetry strip along the bottom.
 export default function FlightPage() {
-	// Four icons, down from seven. The gutter is permanent screen real estate, so
-	// an icon has to earn its slot: health moved out of the dock onto the
-	// telemetry strip (always visible, no click), the status log moved to the
-	// top-left tail (same — the scroll icon was a click to read something the
-	// screen can simply show), and the pairs that do the same job —
-	// mission/geofence, parameters/airframe — share one icon with tabs, since the
-	// dock only ever shows one panel anyway.
-	// A draft that is not what the vehicle holds: said on the dock, where it is
-	// seen with the panel closed, and in no way that interrupts.
+	// A draft that differs from the vehicle's plan is flagged on the dock, visible with the panel closed.
 	const planDiffers = draftDiffersFromVehicle(useStore($missionItems), useStore($vehicleMission));
 	const items: DockItem[] = [
 		{ key: "cmd", label: "Commands", icon: <Terminal className={ICON} />, panel: <ErrorBoundary name="Commands"><CommandsPanel /></ErrorBoundary> },
-		// Authoring and parameter writing are cockpit-only. The globe still draws
-		// the mission and fence the vehicle is actually flying.
+		// Authoring and parameter writing are cockpit-only.
 		...(IS_VIEW ? [] : [
 			{
 				key: "mission", label: "Mission and geofence", icon: <Route className={ICON} />,
@@ -102,9 +75,7 @@ export default function FlightPage() {
 				),
 			},
 		]),
-		// The day's plan and its rehearsal: on both builds, because a spectator
-		// standing at the edge of the field wants to see it from there too. The
-		// view build gets the shared plan read-only.
+		// The day's plan and its rehearsal, on both builds; the view build gets it read-only.
 		{ key: "ops", label: "Operations and practice", icon: <Users className={ICON} />, panel: <ErrorBoundary name="Operations"><OpsPanel /></ErrorBoundary> },
 		{ key: "view", label: "View and overlays", icon: <Eye className={ICON} />, panel: <ErrorBoundary name="View controls"><ViewControls /></ErrorBoundary> },
 	];
@@ -121,8 +92,7 @@ export default function FlightPage() {
 			<SkyLayer />
 			<PhotorealLayer />
 			<NavLights />
-			{/* The cursor's plumb line to the ground. Globe entities only; it adds
-			    no chrome and takes no clicks. */}
+			{/* The cursor's plumb line to the ground. */}
 			<CursorGround />
 			{/* The typed-in diameter box a click on a ring's grabber opens. */}
 			<RadiusEntry />
@@ -133,9 +103,7 @@ export default function FlightPage() {
 			{/* Telemetry readout: a band over the bottom edge of the globe. */}
 			<ErrorBoundary name="Telemetry strip"><TelemetryStrip /></ErrorBoundary>
 
-			{/* The autopilot's own words, tailing down the top-left under the
-			    wordmark. Read-only and transparent to the mouse, and now the whole
-			    log surface: the dock's Status panel is gone. */}
+			{/* The autopilot's status lines, top-left under the wordmark. */}
 			<ErrorBoundary name="Log feed"><LogFeed /></ErrorBoundary>
 
 			{/* Wordmark. One line, top-left, the log feed beneath it. */}
@@ -158,8 +126,7 @@ export default function FlightPage() {
 			{/* Only renders with nothing to fly: no ground station, or no vehicle. */}
 			<ErrorBoundary name="LinkEmptyState"><LinkEmptyState /></ErrorBoundary>
 
-			{/* Autopilot warnings and failsafes, in front of everything. The
-			    status log keeps the full record; this is what interrupts. */}
+			{/* Autopilot warnings and failsafes, in front of everything. */}
 			<ErrorBoundary name="Alerts"><Alerts /></ErrorBoundary>
 			{/* Only renders when gs has refused a claim for want of its token. */}
 			<ErrorBoundary name="TokenPrompt"><TokenPrompt /></ErrorBoundary>

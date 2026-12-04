@@ -1,91 +1,56 @@
-"""MAVLink -> WS decode path: synthesize real MAVLink 2 packets with pymavlink,
-feed them to the daemon's UDP input, and assert the decoded WebSocket frame.
-
-Exercises the exact ingest path (recv_match on real bytes, per-message decode,
-source arbitration) without needing Docker/PX4. Mirrors how PX4 SITL unicasts its
-GCS stream to the daemon's port.
-"""
+"""MAVLink -> WS decode: real MAVLink 2 packets from pymavlink into the daemon's UDP input
+(the path PX4 SITL uses), asserted on the decoded WebSocket frame."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import math
-import threading
 import struct
 import time
 
+import pytest
 import websockets
 
-# Importing the bridge first sets MAVLINK20=1, so pymavlink loads the v2 dialect.
-from gs.bridge import Bridge
+from _helpers import m, px4_link, run_served, ws_bridge, ws_url
+from gs.bridge import Bridge, parse_mppts
 from pymavlink import mavutil
 
-GS_MAV_PORT = 14998
-GS_WS_PORT = 8798
+# rev6's SITL wiring, stated by the vehicle as PX4 does when asked (gs reads the output map
+# rather than assuming it): channels 6/7/8 = servos 1/2/3 = left/right aileron, elevator.
+OUTPUT_MAP = (("SYS_HITL", 0), ("PWM_MAIN_FUNC6", 201), ("PWM_MAIN_FUNC7", 202),
+              ("PWM_MAIN_FUNC8", 203), ("CA_SV_CS0_TYPE", 1), ("CA_SV_CS1_TYPE", 2),
+              ("CA_SV_CS2_TYPE", 3))
 
 
-def _sender():
-    return mavutil.mavlink_connection(
-        f"udpout:127.0.0.1:{GS_MAV_PORT}", source_system=1, source_component=1
-    )
+def _blast(mav, boot_ms: int) -> None:
+    mav.heartbeat_send(m.MAV_TYPE_FIXED_WING, m.MAV_AUTOPILOT_PX4, m.MAV_MODE_FLAG_SAFETY_ARMED,
+                       (4 << 16) | (3 << 24), m.MAV_STATE_ACTIVE)       # AUTO.LOITER, armed
+    mav.global_position_int_send(boot_ms, int(37.4 * 1e7), int(-122.1 * 1e7),
+                                 1000 * 1000, 50 * 1000, 0, 0, 0, int(90.0 * 100))
+    mav.attitude_send(boot_ms, 0.1, -0.2, 1.57, 0, 0, 0)
+    mav.vfr_hud_send(14.2, 15.0, 90, 42, 100.0, 0.0)
+    # 24300 mV; 250 cA out of the pack, which the contract writes as -2.5 A; 87 %.
+    mav.battery_status_send(0, m.MAV_BATTERY_FUNCTION_ALL, m.MAV_BATTERY_TYPE_LIPO, 32767,
+                            [24300] + [65535] * 9, 250, -1, -1, 87)
+    for name, value in OUTPUT_MAP:
+        mav.param_value_send(name.encode(), struct.unpack("<f", struct.pack("<i", value))[0],
+                             m.MAV_PARAM_TYPE_INT32, 1000, 65535)
+    # idx5=1500us(0%), idx6=2000us(+100%) -> aileron 50; idx7=1000us -> elevator -100.
+    actuator = [0.0] * 32
+    actuator[5], actuator[6], actuator[7] = 1500.0, 2000.0, 1000.0
+    mav.actuator_output_status_send(int(time.time() * 1e6), 0xFF, actuator)
 
 
-def test_mavlink_to_ws_decode():
-    bridge = Bridge(
-        mavlink_endpoint=f"udpin:127.0.0.1:{GS_MAV_PORT}",
-        json_port=14997,  # unused here
-        ws_port=GS_WS_PORT,
-    )
-    threading.Thread(target=bridge._mav_loop, daemon=True).start()
+def test_mavlink_to_ws_decode(ports):
+    bridge = ws_bridge(ports)
 
     async def scenario():
-        serve_task = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.3)
-        tx = _sender()
-
-        def blast(boot_ms: int) -> None:
-            mav = tx.mav
-            # AUTO.LOITER (main=4, sub=3), armed.
-            custom_mode = (4 << 16) | (3 << 24)
-            mav.heartbeat_send(
-                mavutil.mavlink.MAV_TYPE_FIXED_WING,
-                mavutil.mavlink.MAV_AUTOPILOT_PX4,
-                mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED, custom_mode,
-                mavutil.mavlink.MAV_STATE_ACTIVE,
-            )
-            mav.global_position_int_send(
-                boot_ms, int(37.4 * 1e7), int(-122.1 * 1e7),
-                1000 * 1000, 50 * 1000, 0, 0, 0, int(90.0 * 100),
-            )
-            mav.attitude_send(boot_ms, 0.1, -0.2, 1.57, 0, 0, 0)
-            mav.vfr_hud_send(14.2, 15.0, 90, 42, 100.0, 0.0)
-            # voltages[0]=24300 mV -> 24.3 V; current 250 cA = 2.5 A out of the
-            # pack, which the contract writes as -2.5 A (charge-positive); 87 %.
-            mav.battery_status_send(
-                0, mavutil.mavlink.MAV_BATTERY_FUNCTION_ALL,
-                mavutil.mavlink.MAV_BATTERY_TYPE_LIPO, 32767,
-                [24300] + [65535] * 9, 250, -1, -1, 87,
-            )
-            # The vehicle states its output map, as PX4 does when asked (gs reads
-            # it rather than assuming channel positions): rev6's SITL wiring,
-            # channels 6/7/8 = servos 1/2/3 = left aileron, right aileron, elevator.
-            for name, value in (("SYS_HITL", 0),
-                                ("PWM_MAIN_FUNC6", 201), ("PWM_MAIN_FUNC7", 202),
-                                ("PWM_MAIN_FUNC8", 203), ("CA_SV_CS0_TYPE", 1),
-                                ("CA_SV_CS1_TYPE", 2), ("CA_SV_CS2_TYPE", 3)):
-                mav.param_value_send(name.encode(), struct.unpack("<f", struct.pack("<i", value))[0],
-                                     mavutil.mavlink.MAV_PARAM_TYPE_INT32, 1000, 65535)
-            # idx5=1500µs(0%), idx6=2000µs(+100%) -> aileron 50; idx7=1000µs -> elevator -100.
-            actuator = [0.0] * 32
-            actuator[5], actuator[6], actuator[7] = 1500.0, 2000.0, 1000.0
-            mav.actuator_output_status_send(int(time.time() * 1e6), 0xFF, actuator)
-
-        async with websockets.connect(f"ws://127.0.0.1:{GS_WS_PORT}") as ws:
-            got = {}
+        tx = px4_link(ports["mav"])
+        got = {}
+        async with websockets.connect(ws_url(ports)) as ws:
             boot = 1000
             for _ in range(40):
-                blast(boot)
+                _blast(tx.mav, boot)
                 boot += 100
                 try:
                     got = json.loads(await asyncio.wait_for(ws.recv(), timeout=0.5))
@@ -94,31 +59,24 @@ def test_mavlink_to_ws_decode():
                 if got.get("type") != "telemetry":  # skip interleaved link/ack messages
                     continue
                 if got.get("mode") == "AUTO.LOITER" and got.get("lat") is not None:
-                    # give the burst a moment so later messages (battery/actuator) land
-                    await asyncio.sleep(0.1)
-                    blast(boot); boot += 100
-                    # read until the next telemetry frame (not a link/ack message)
+                    await asyncio.sleep(0.1)    # let the burst's later messages land
+                    _blast(tx.mav, boot)
                     for _ in range(10):
                         got = json.loads(await asyncio.wait_for(ws.recv(), timeout=0.5))
                         if got.get("type") == "telemetry":
                             break
                     break
-
-        serve_task.cancel()
         return got
 
-    got = asyncio.run(scenario())
+    got = run_served(bridge, scenario)
 
     assert got.get("mode") == "AUTO.LOITER"
     assert got.get("armed") is True
     assert abs(got["lat"] - 37.4) < 1e-4
     assert abs(got["lon"] - (-122.1)) < 1e-4
     assert abs(got["alt"] - 1000.0) < 1e-3
-    # Height above HOME, which is NOT the same number: the frame above carries
-    # alt 1000 m MSL and relative_alt 50 m. Mission items upload as
-    # GLOBAL_RELATIVE_ALT_INT, so this is the one the plan is authored in —
-    # seeding a waypoint from `alt` put it 950 m higher than intended here, and
-    # that is exactly the bug that flew authored altitudes wrong.
+    # Height above HOME is not `alt`: plans are authored in it, and seeding a waypoint from
+    # `alt` put it 950 m too high here -- the bug that flew authored altitudes wrong.
     assert abs(got["relativeAlt"] - 50.0) < 1e-3
     assert got["alt"] != got["relativeAlt"]
     assert abs(got["roll"] - 0.1) < 1e-3
@@ -139,9 +97,8 @@ def _mppt_msg(node: int, name: str = "MPPT", version: float = 1.0, out_w: float 
 
 
 def test_mppts_are_the_declared_slots_each_with_its_own_age():
-    """A slot is the MPPT's place in --mppts, not its place among the nodes
-    heard so far: in ascending-id order, node 41 speaking late moved 42 and 43
-    to other slots mid-flight."""
+    """A slot is the MPPT's place in --mppts, not among the nodes heard so far: in
+    ascending-id order, node 41 speaking late moved 42 and 43 to other slots mid-flight."""
     bridge = Bridge(mavlink_endpoint="udpin:127.0.0.1:0", json_port=0, ws_port=0, mppts=(42, 43))
     said = []
     bridge._broadcast = said.append
@@ -184,9 +141,10 @@ def test_mppts_are_the_declared_slots_each_with_its_own_age():
 
 
 def test_mppts_are_declared_as_a_list_of_node_ids():
-    import pytest
-    from gs.bridge import parse_mppts
     assert parse_mppts("") == () and parse_mppts("124, 125") == (124, 125)
-    for bad in ("124,124", "0", "200", "a,b", "1,2,3,4,5"):
-        with pytest.raises(ValueError, match="--mppts"):
-            parse_mppts(bad)
+
+
+@pytest.mark.parametrize("bad", ["124,124", "0", "200", "a,b", "1,2,3,4,5"])
+def test_a_bad_mppt_list_is_refused(bad):
+    with pytest.raises(ValueError, match="--mppts"):
+        parse_mppts(bad)

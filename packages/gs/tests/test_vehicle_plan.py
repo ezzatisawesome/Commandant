@@ -1,11 +1,6 @@
-"""The mission the vehicle holds: every item kind through an upload and its
-readback, an upload refused when the readback differs, and the plan read without
-anyone asking (on arm, when PX4 says it changed, after another station's upload)
-and handed to consoles that connect late.
-
-The stand-in vehicle stores exactly what it is sent, as MISSION_ITEM_INT carries
-it, and serves it back. No Docker needed.
-"""
+"""The mission the vehicle holds: every kind through an upload and its readback, a readback
+that differs refused, and the plan read unasked (on arm, when PX4 says it changed, after
+another station's upload) and handed to late consoles. No Docker needed."""
 
 from __future__ import annotations
 
@@ -19,29 +14,24 @@ from types import SimpleNamespace
 import pytest
 import websockets
 
-# Importing the bridge first sets MAVLINK20=1 so pymavlink loads the v2 dialect.
 from gs import bridge as B
 from gs.bridge import Bridge
-from pymavlink import mavutil
 
-m = mavutil.mavlink
+from _helpers import ack_for, claim, m, px4_link, recv_until, run_served, send, ws_bridge, ws_url
+
 HOST_SYSID = 100        # the AircraftSim host on a shared HITL link
 
 
 class StandInVehicle(threading.Thread):
-    """A PX4 stand-in for the mission plane: accepts an upload, stores the items
-    as they arrived, serves them back, and reports MISSION_CURRENT.
-
-    `corrupt(seq, item)` may change what it stores (a vehicle that kept a
-    different plan); `serve_readback=False` makes it deaf to MISSION_REQUEST_LIST;
-    `mission_id` is sent in MISSION_CURRENT's extension field when not None."""
+    """A PX4 stand-in for the mission plane: stores an upload as it arrived, serves it back and
+    reports MISSION_CURRENT (with `mission_id` in its extension field when not None).
+    `corrupt(seq, item)` may change what it stores; `serve_readback=False` makes it deaf."""
 
     def __init__(self, port: int, stored: list[dict] | None = None, armed: bool = False,
                  corrupt=None, serve_readback: bool = True, mission_id: int | None = None,
                  send_current: bool = True) -> None:
         super().__init__(daemon=True)
-        self.px4 = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}",
-                                              source_system=1, source_component=1)
+        self.px4 = px4_link(port)
         self.stored: list[dict] = list(stored or [])
         self.armed = armed
         self.corrupt = corrupt
@@ -57,11 +47,9 @@ class StandInVehicle(threading.Thread):
         self._incoming: dict[int, dict] = {}
         self._count = 0
 
-    # -- what the tests read ------------------------------------------------
     def heard(self, kind: str) -> list[tuple[float, str, int]]:
         return [e for e in self.log if e[1] == kind]
 
-    # -- wire ---------------------------------------------------------------
     def _send_current(self) -> None:
         total = len(self.stored)
         if self.mission_id is None:
@@ -69,7 +57,8 @@ class StandInVehicle(threading.Thread):
             return
         # pymavlink cannot pack the extension fields, so the frame is built here.
         payload = struct.pack("<HHBBI", self.current_seq, total, 0, 0, self.mission_id)
-        hdr = bytes([0xFD, len(payload), 0, 0, 0, 1, 1]) + struct.pack("<I", m.MAVLINK_MSG_ID_MISSION_CURRENT)[:3]
+        msg_id = struct.pack("<I", m.MAVLINK_MSG_ID_MISSION_CURRENT)[:3]
+        hdr = bytes([0xFD, len(payload), 0, 0, 0, 1, 1]) + msg_id
         crc = m.x25crc(hdr[1:] + payload)
         crc.accumulate(bytes([m.MAVLink_mission_current_message.crc_extra]))
         self.px4.write(hdr + payload + struct.pack("<H", crc.crc))
@@ -107,8 +96,13 @@ class StandInVehicle(threading.Thread):
             if msg is None:
                 continue
             t = msg.get_type()
-            if getattr(msg, "mission_type", 0) != 0:
-                continue        # this stand-in holds a mission, not a fence
+            plane = getattr(msg, "mission_type", 0)
+            if plane != 0:
+                # It holds a mission and no fence, and says so: gs's arm-time fence read would
+                # otherwise hold the one transfer slot for its whole 6 s timeout.
+                if t == "MISSION_REQUEST_LIST":
+                    px4.mav.mission_count_send(255, 0, 0, plane)
+                continue
             if t.startswith("MISSION"):
                 self.log.append((time.time(), t, getattr(msg, "seq", -1)))
             if t == "MISSION_COUNT":
@@ -156,39 +150,36 @@ EVERY_KIND = [
     {"kind": "loiter_to_alt", "lat": 37.400549, "lon": -122.154863, "alt": 60,
      "params": {"radius": 75, "headingRequired": 1}},
     {"kind": "change_speed", "params": {"speedType": 1, "speed": 12.5, "throttle": 60}},
-    {"kind": "loiter_time", "lat": 37.4004, "lon": -122.1549, "alt": 60, "params": {"seconds": 45, "radius": 80}},
-    {"kind": "loiter_turns", "lat": 37.4004, "lon": -122.1549, "alt": 60, "params": {"turns": 3, "radius": -80}},
+    {"kind": "loiter_time", "lat": 37.4004, "lon": -122.1549, "alt": 60,
+     "params": {"seconds": 45, "radius": 80}},
+    {"kind": "loiter_turns", "lat": 37.4004, "lon": -122.1549, "alt": 60,
+     "params": {"turns": 3, "radius": -80}},
     {"kind": "loiter_unlim", "lat": 37.4003, "lon": -122.1548, "alt": 55.5, "params": {"radius": 100}},
     {"kind": "land", "lat": 37.3999, "lon": -122.1533, "alt": 0},
     {"kind": "rtl"},
 ]
 
 
-async def _recv_until(ws, predicate, tries=300, timeout=0.5):
-    for _ in range(tries):
-        try:
-            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
-        except asyncio.TimeoutError:
-            continue
-        if predicate(msg):
-            return msg
-    return None
+def _console(ports):
+    """Unbounded receive queue: with websockets' 16-frame default a console that pauses reading
+    never hears the close echo and waits out its 10 s close_timeout."""
+    return websockets.connect(ws_url(ports), max_queue=None)
 
 
-def _start(ports, **vehicle_kw):
-    bridge = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{ports['mav']}",
-                    json_port=ports["json"], ws_port=ports["ws"])
-    threading.Thread(target=bridge._mav_loop, daemon=True).start()
+def _fly(ports, scenario, **vehicle_kw):
+    """Run `scenario(vehicle)` against a served bridge and a stand-in vehicle; both come back."""
     vehicle = StandInVehicle(ports["mav"], **vehicle_kw)
     vehicle.start()
-    return bridge, vehicle
+    return vehicle, run_served(ws_bridge(ports), lambda: scenario(vehicle), settle=0.4, stop=vehicle.stop)
 
 
-async def _commander(ports):
-    ws = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-    await ws.send(json.dumps({"type": "claim", "id": "c1"}))
-    assert await _recv_until(ws, lambda x: x.get("type") == "ack" and x.get("id") == "c1")
-    return ws
+async def _push(ws, items, **kw):
+    await send(ws, type="mission_push", id="m1", items=items)
+    return await ack_for(ws, "m1", "mission_ack", **kw)
+
+
+def _held(x):
+    return x.get("type") == "vehicle_mission"
 
 
 def _same_item(sent: dict, got: dict) -> None:
@@ -206,31 +197,19 @@ def _same_item(sent: dict, got: dict) -> None:
 # --- item 1: every kind, gs -> vehicle -> readback -> console ----------------
 
 def test_every_kind_round_trips_through_the_vehicle_unchanged(ports):
-    """Upload one of every kind, then Download: the console gets back exactly
-    what it sent, DO_CHANGE_SPEED and LOITER_TO_ALT included, and the vehicle
-    was sent the MAVLink the kind stands for."""
-    bridge, vehicle = _start(ports, send_current=False)
-    got: dict = {}
+    """The console gets back exactly what it sent, and the vehicle was sent the MAVLink each
+    kind stands for."""
+    async def scenario(vehicle):
+        async with _console(ports) as ws:
+            assert await claim(ws)
+            ack = await _push(ws, EVERY_KIND)
+            await send(ws, type="mission_pull")
+            return ack, await recv_until(ws, lambda x: x.get("type") == "mission")
 
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await _commander(ports)
-        await ws.send(json.dumps({"type": "mission_push", "id": "m1", "items": EVERY_KIND}))
-        got["ack"] = await _recv_until(ws, lambda x: x.get("type") == "mission_ack" and x.get("id") == "m1")
-        await ws.send(json.dumps({"type": "mission_pull"}))
-        got["mission"] = await _recv_until(ws, lambda x: x.get("type") == "mission")
-        await ws.close()
-        serve.cancel()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-
-    assert got["ack"] is not None and got["ack"]["ok"] is True, got["ack"]
-    assert "read back" in got["ack"]["text"]
-    items = got["mission"]["items"]
+    vehicle, (ack, mission) = _fly(ports, scenario, send_current=False)
+    assert ack is not None and ack["ok"] is True, ack
+    assert "read back" in ack["text"]
+    items = mission["items"]
     assert [it["seq"] for it in items] == list(range(len(EVERY_KIND)))
     for sent, back in zip(EVERY_KIND, items):
         _same_item(sent, back)
@@ -255,38 +234,28 @@ def test_every_kind_round_trips_through_the_vehicle_unchanged(ports):
 
 
 def test_an_upload_is_refused_when_the_readback_differs(ports):
-    """PX4 acks the transfer, then turns out to hold a different radius. The
-    operator is told no, and told which item; every console is shown what the
-    vehicle really holds."""
+    """PX4 acks, then holds a different radius: the operator is told no and which item, and
+    every console is shown what the vehicle really holds."""
     def corrupt(seq, item):
         if seq == 3:
             item["param2"] = -60.0          # the loiter_to_alt's radius
 
-    bridge, vehicle = _start(ports, corrupt=corrupt, send_current=False)
-    got: dict = {}
+    async def scenario(vehicle):
+        async with _console(ports) as ws, _console(ports) as watcher:
+            assert await claim(ws)
+            return await _push(ws, EVERY_KIND), await recv_until(watcher, _held, tries=200)
 
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await _commander(ports)
-        watcher = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-        await ws.send(json.dumps({"type": "mission_push", "id": "m1", "items": EVERY_KIND}))
-        got["ack"] = await _recv_until(ws, lambda x: x.get("type") == "mission_ack" and x.get("id") == "m1")
-        got["held"] = await _recv_until(watcher, lambda x: x.get("type") == "vehicle_mission", tries=200)
-        await ws.close()
-        await watcher.close()
-        serve.cancel()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-
-    ack = got["ack"]
+    _, (ack, held) = _fly(ports, scenario, corrupt=corrupt, send_current=False)
     assert ack is not None and ack["ok"] is False, ack
     assert "item 3" in ack["text"] and "radius" in ack["text"], ack["text"]
     assert "-75" in ack["text"] and "-60" in ack["text"], ack["text"]
-    assert got["held"] is not None and got["held"]["items"][3]["params"]["radius"] == -60
+    assert held is not None and held["items"][3]["params"]["radius"] == -60
+
+
+async def _push_three(ports, **kw):
+    async with _console(ports) as ws:
+        assert await claim(ws)
+        return await _push(ws, EVERY_KIND[:3], **kw)
 
 
 def test_an_upload_is_refused_when_a_change_speed_comes_back_different(ports):
@@ -294,46 +263,17 @@ def test_an_upload_is_refused_when_a_change_speed_comes_back_different(ports):
         if item["command"] == m.MAV_CMD_DO_CHANGE_SPEED:
             item["param2"] = 11.0
 
-    bridge, vehicle = _start(ports, corrupt=corrupt, send_current=False)
-    got: dict = {}
-
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await _commander(ports)
-        await ws.send(json.dumps({"type": "mission_push", "id": "m1", "items": EVERY_KIND[:3]}))
-        got["ack"] = await _recv_until(ws, lambda x: x.get("type") == "mission_ack" and x.get("id") == "m1")
-        await ws.close()
-        serve.cancel()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-    assert got["ack"]["ok"] is False
-    assert "item 1 (change_speed): speed sent 9.7, read back 11" in got["ack"]["text"], got["ack"]["text"]
+    _, ack = _fly(ports, lambda vehicle: _push_three(ports), corrupt=corrupt, send_current=False)
+    assert ack["ok"] is False
+    assert "item 1 (change_speed): speed sent 9.7, read back 11" in ack["text"], ack["text"]
 
 
-def test_an_upload_is_not_called_accepted_when_it_cannot_be_read_back(ports):
-    bridge, vehicle = _start(ports, serve_readback=False, send_current=False)
-    got: dict = {}
-
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await _commander(ports)
-        await ws.send(json.dumps({"type": "mission_push", "id": "m1", "items": EVERY_KIND[:3]}))
-        got["ack"] = await _recv_until(ws, lambda x: x.get("type") == "mission_ack" and x.get("id") == "m1",
-                                       tries=600, timeout=0.1)
-        await ws.close()
-        serve.cancel()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-    assert got["ack"] is not None and got["ack"]["ok"] is False
-    assert "reading it back failed" in got["ack"]["text"]
+def test_an_upload_is_not_called_accepted_when_it_cannot_be_read_back(ports, monkeypatch):
+    monkeypatch.setattr(B, "MISSION_OP_TIMEOUT_MS", 300)    # the readback's four tries: 1.2 s, not 6
+    _, ack = _fly(ports, lambda vehicle: _push_three(ports, tries=600, timeout=0.1),
+                  serve_readback=False, send_current=False)
+    assert ack is not None and ack["ok"] is False
+    assert "reading it back failed" in ack["text"]
 
 
 # --- item 1: the kinds themselves --------------------------------------------
@@ -410,144 +350,103 @@ STORED = [
 ]
 
 
+async def _next_plan(ws):
+    return await recv_until(ws, _held, tries=400, timeout=0.2)
+
+
 def test_the_mission_is_read_when_the_vehicle_arms_and_given_to_a_late_console(ports):
-    """Nobody asks. The vehicle arms; gs reads its mission and tells every
-    console, and a console that connects afterwards is handed the plan and the
-    item the vehicle is on."""
-    bridge, vehicle = _start(ports, stored=STORED, send_current=False)
-    got: dict = {}
+    """Nobody asks: the vehicle arms, gs reads its mission and tells every console, and a late
+    console is handed the plan and the item the vehicle is on."""
+    async def scenario(vehicle):
+        async with _console(ports) as ws:
+            await asyncio.sleep(0.7)
+            before = len(vehicle.heard("MISSION_REQUEST_LIST"))
+            vehicle.armed = True
+            held = await _next_plan(ws)
+            vehicle.current_seq, vehicle.send_current = 2, True
+            await recv_until(ws, lambda x: x.get("type") == "mission_current" and x.get("seq") == 2,
+                             tries=400)
+            seen = []
+            async with _console(ports) as late:
+                for _ in range(12):
+                    try:
+                        seen.append(json.loads(await asyncio.wait_for(late.recv(), timeout=0.3)))
+                    except asyncio.TimeoutError:
+                        break
+                    if seen[-1].get("type") == "mission_current":
+                        break
+            return before, held, seen
 
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.6)
-        ws = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-        await asyncio.sleep(0.5)
-        got["before"] = len(vehicle.heard("MISSION_REQUEST_LIST"))
-        vehicle.armed = True
-        got["held"] = await _recv_until(ws, lambda x: x.get("type") == "vehicle_mission", tries=400, timeout=0.2)
-        got["draft"] = None
-        vehicle.current_seq, vehicle.send_current = 2, True
-        await _recv_until(ws, lambda x: x.get("type") == "mission_current" and x.get("seq") == 2, tries=400)
-        late = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-        seen = []
-        for _ in range(12):
-            try:
-                seen.append(json.loads(await asyncio.wait_for(late.recv(), timeout=0.3)))
-            except asyncio.TimeoutError:
-                break
-            if seen[-1].get("type") == "mission_current":
-                break
-        got["late"] = seen
-        await ws.close()
-        await late.close()
-        serve.cancel()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-
-    assert got["before"] == 0, "gs read the mission of a disarmed vehicle that reported none"
-    held = got["held"]
+    _, (before, held, late) = _fly(ports, scenario, stored=STORED, send_current=False)
+    assert before == 0, "gs read the mission of a disarmed vehicle that reported none"
     assert held is not None, "the mission was never read when the vehicle armed"
     assert held["count"] == 4
-    assert [it["kind"] for it in held["items"]] == ["takeoff", "change_speed", "loiter_to_alt", "loiter_to_alt"]
-    types = [x.get("type") for x in got["late"]]
+    assert [it["kind"] for it in held["items"]] == [
+        "takeoff", "change_speed", "loiter_to_alt", "loiter_to_alt"]
+    types = [x.get("type") for x in late]
     assert "vehicle_mission" in types, f"a late console got no plan: {types}"
     assert "mission" not in types, "a late console must not have its draft replaced"
-    plan = next(x for x in got["late"] if x.get("type") == "vehicle_mission")
+    plan = next(x for x in late if x.get("type") == "vehicle_mission")
     assert plan["items"] == held["items"]
-    cur = next((x for x in got["late"] if x.get("type") == "mission_current"), None)
+    cur = next((x for x in late if x.get("type") == "mission_current"), None)
     assert cur is not None and cur["seq"] == 2, "a late console was not told the current item"
     assert types.index("vehicle_mission") < types.index("mission_current")
 
 
 def test_the_mission_is_reread_when_px4_says_it_changed(ports):
-    """MISSION_CURRENT carries the mission's id (PX4 1.15+). A new id means
-    another station changed the plan: gs reads it again. The same id does not
-    cost the link a second read."""
-    bridge, vehicle = _start(ports, stored=STORED, mission_id=0xC0FFEE)
-    got: dict = {}
+    """MISSION_CURRENT carries the mission's id (PX4 1.15+): a new id means another station
+    changed the plan and gs reads it again; the same id does not cost the link a second read."""
+    async def scenario(vehicle):
+        async with _console(ports) as ws:
+            first = await _next_plan(ws)
+            await asyncio.sleep(1.5)
+            unchanged = len(vehicle.heard("MISSION_REQUEST_LIST"))
+            vehicle.armed = True        # arming with the id unchanged is no reason to read again
+            await asyncio.sleep(1.0)
+            after_arm = len(vehicle.heard("MISSION_REQUEST_LIST"))
+            # Same number of items, different mission.
+            vehicle.stored = [*STORED[:3],
+                              _wire(m.MAV_CMD_NAV_LOITER_TO_ALT, 37.4005, -122.1548, 30.0, p2=-75)]
+            vehicle.mission_id = 0xBEEF
+            return first, unchanged, after_arm, await _next_plan(ws)
 
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-        got["first"] = await _recv_until(ws, lambda x: x.get("type") == "vehicle_mission", tries=400, timeout=0.2)
-        await asyncio.sleep(1.5)
-        got["reads_while_unchanged"] = len(vehicle.heard("MISSION_REQUEST_LIST"))
-        # Arming with the id unchanged is not a reason to read it again either.
-        vehicle.armed = True
-        await asyncio.sleep(1.0)
-        got["reads_after_arm"] = len(vehicle.heard("MISSION_REQUEST_LIST"))
-        # Same number of items, different mission.
-        vehicle.stored = [*STORED[:3], _wire(m.MAV_CMD_NAV_LOITER_TO_ALT, 37.4005, -122.1548, 30.0, p2=-75)]
-        vehicle.mission_id = 0xBEEF
-        got["second"] = await _recv_until(ws, lambda x: x.get("type") == "vehicle_mission", tries=400, timeout=0.2)
-        await ws.close()
-        serve.cancel()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-
-    assert got["first"] is not None and got["first"]["count"] == 4, "not read on first sight"
-    assert got["reads_while_unchanged"] == 1, "an unchanged mission was read again"
-    assert got["reads_after_arm"] == 1, "armed with the same mission id, and read it again"
-    assert got["second"] is not None, "PX4 reported a new mission id and gs did not read it"
-    assert got["second"]["items"][3]["alt"] == 30
+    _, got = _fly(ports, scenario, stored=STORED, mission_id=0xC0FFEE)
+    first, unchanged, after_arm, second = got
+    assert first is not None and first["count"] == 4, "not read on first sight"
+    assert unchanged == 1, "an unchanged mission was read again"
+    assert after_arm == 1, "armed with the same mission id, and read it again"
+    assert second is not None, "PX4 reported a new mission id and gs did not read it"
+    assert second["items"][3]["alt"] == 30
 
 
 def test_the_mission_is_reread_when_its_item_count_changes(ports):
     """An older PX4 sends no mission id; the item count is what there is."""
-    bridge, vehicle = _start(ports, stored=STORED)
-    got: dict = {}
+    async def scenario(vehicle):
+        async with _console(ports) as ws:
+            first = await _next_plan(ws)
+            vehicle.stored = STORED[:3]
+            return first, await _next_plan(ws)
 
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-        got["first"] = await _recv_until(ws, lambda x: x.get("type") == "vehicle_mission", tries=400, timeout=0.2)
-        vehicle.stored = STORED[:3]
-        got["second"] = await _recv_until(ws, lambda x: x.get("type") == "vehicle_mission", tries=400, timeout=0.2)
-        await ws.close()
-        serve.cancel()
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-    assert got["first"] is not None and got["first"]["count"] == 4
-    assert got["second"] is not None and got["second"]["count"] == 3
+    _, (first, second) = _fly(ports, scenario, stored=STORED)
+    assert first is not None and first["count"] == 4
+    assert second is not None and second["count"] == 3
 
 
-def test_gs_waits_out_another_stations_transfer_before_reading(ports):
-    """HITL: the link is shared with the AircraftSim host, which uploads its
-    mission at start, and PX4 serves one transfer at a time. gs hears PX4's half
-    of that transfer. It must not answer it, and must not start its own read
-    until it has gone quiet; the accepted upload is then a reason to read."""
-    bridge, vehicle = _start(ports, stored=STORED, send_current=False)
-    got: dict = {}
+def test_gs_waits_out_another_stations_transfer_before_reading(ports, monkeypatch):
+    """HITL: the AircraftSim host uploads on the shared link and PX4 serves one transfer at a
+    time. gs must not answer the host's transfer nor start its own read until it goes quiet."""
+    monkeypatch.setattr(B, "PLAN_AUTO_QUIET_MS", 1_500)
 
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-        vehicle.foreign_ack = True
-        vehicle.foreign_until = time.time() + 2.0
-        await asyncio.sleep(0.3)
-        vehicle.armed = True            # the arm-time read falls inside the transfer
-        got["held"] = await _recv_until(ws, lambda x: x.get("type") == "vehicle_mission", tries=400, timeout=0.2)
-        await ws.close()
-        serve.cancel()
+    async def scenario(vehicle):
+        async with _console(ports) as ws:
+            vehicle.foreign_ack = True
+            vehicle.foreign_until = time.time() + 1.0
+            await asyncio.sleep(0.3)
+            vehicle.armed = True            # the arm-time read falls inside the transfer
+            return await _next_plan(ws)
 
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-
-    assert got["held"] is not None and got["held"]["count"] == 4
+    vehicle, held = _fly(ports, scenario, stored=STORED, send_current=False)
+    assert held is not None and held["count"] == 4
     asked = vehicle.heard("MISSION_REQUEST_LIST")
     assert asked, "gs never read the mission"
     quiet = asked[0][0] - vehicle.last_foreign
@@ -557,27 +456,19 @@ def test_gs_waits_out_another_stations_transfer_before_reading(ports):
     assert not vehicle.heard("MISSION_COUNT")
 
 
-def test_an_automatic_read_that_fails_says_nothing_and_leaves_the_slot_free(ports):
-    """Nobody asked for it, so nobody is told `timeout`; and an operator's own
-    Download is not refused as busy for long."""
-    bridge, vehicle = _start(ports, stored=STORED, serve_readback=False)
-    got: dict = {}
+def test_an_automatic_read_that_fails_says_nothing_and_leaves_the_slot_free(ports, monkeypatch):
+    """Nobody asked for it, so nobody is told `timeout`."""
+    monkeypatch.setattr(B, "MISSION_OP_TIMEOUT_MS", 150)    # one whole read fails in 0.6 s, not 6
 
-    async def scenario():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.4)
-        ws = await websockets.connect(f"ws://127.0.0.1:{ports['ws']}")
-        got["noise"] = await _recv_until(
-            ws, lambda x: x.get("type") in ("mission_ack", "vehicle_mission", "mission"), tries=200, timeout=0.04)
-        await ws.close()
-        serve.cancel()
+    async def scenario(vehicle):
+        async with _console(ports) as ws:
+            return await recv_until(
+                ws, lambda x: x.get("type") in ("mission_ack", "vehicle_mission", "mission"),
+                tries=80, timeout=0.04)
 
-    try:
-        asyncio.run(scenario())
-    finally:
-        vehicle.stop.set()
-    assert vehicle.heard("MISSION_REQUEST_LIST"), "gs did not try"
-    assert got["noise"] is None, f"a failed automatic read reached the consoles: {got['noise']}"
+    vehicle, noise = _fly(ports, scenario, stored=STORED, serve_readback=False)
+    assert len(vehicle.heard("MISSION_REQUEST_LIST")) > B.MISSION_MAX_TRIES, "no read ran to its failure"
+    assert noise is None, f"a failed automatic read reached the consoles: {noise}"
 
 
 def test_mission_current_id_reads_the_extension_field():

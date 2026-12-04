@@ -1,14 +1,5 @@
-// The ops plan: who stands where on the day, the visual-line-of-sight limit they
-// are held to, and the faults a practice session throws. The console authors it,
-// gs holds the shared copy and hands it to every console (gs/practice.py is the
-// authority on what a valid plan is; this mirrors its rules so the panel can say
-// what is wrong while it is being written, not after Share).
-//
-// Also the geometry of "can they see it": from a person standing at a station,
-// how far away the aircraft is, how high it is above their horizon, how big it
-// looks, and whether a hill is in the way. Pure functions with the terrain
-// passed in, so they test without Cesium and the layer and the panel cannot
-// disagree.
+// The ops plan (stations, VLOS limit, practice faults), mirroring gs/practice.py's rules, which are the enforced ones.
+// Plus the "can they see it" geometry, as pure functions with the terrain passed in so they test without Cesium.
 
 import { R_EARTH_M, bearingDeg, distanceM } from "@/lib/flightGeometry";
 import type { MissionItem } from "@/types/app";
@@ -79,7 +70,6 @@ export interface FaultParamSpec {
 	step: number;
 }
 
-/** Where a fault goes, and what has to be true for it to happen at all. */
 export interface FaultKindSpec {
 	label: string;
 	route: "sim" | "mav" | "gs";
@@ -141,7 +131,6 @@ export const FAULT_KINDS: Record<FaultKind, FaultKindSpec> = {
 	},
 };
 
-/** A fault of `kind` with every parameter at its default. */
 export function newFault(kind: FaultKind, id: string): PlannedFault {
 	const params: Record<string, number | string> = {};
 	for (const p of FAULT_KINDS[kind].params) params[p.key] = p.default;
@@ -149,8 +138,7 @@ export function newFault(kind: FaultKind, id: string): PlannedFault {
 	return { id, kind, label: "", trigger: { at: "manual" }, params, expect: null, note: "" };
 }
 
-/** What is wrong with a plan gs would refuse, or null. Says the first problem,
- *  by name, the way gs does. */
+/** The first problem gs would refuse the plan for, or null. */
 export function planProblem(plan: OpsPlan): string | null {
 	if (!(plan.vlosM >= 50 && plan.vlosM <= 10000)) return "the VLOS limit must be 50..10000 m";
 	const ids = new Set<string>();
@@ -184,8 +172,7 @@ export function planProblem(plan: OpsPlan): string | null {
 	return null;
 }
 
-/** Equal on everything gs holds, so "shared" means the same plan, not the same
- *  object. Order matters: it is the order the panel lists them in. */
+/** Equal on everything gs holds; order matters, it is the panel's list order. */
 export function samePlan(a: OpsPlan | null, b: OpsPlan | null): boolean {
 	if (a === null || b === null) return a === b;
 	return JSON.stringify(normalised(a)) === JSON.stringify(normalised(b));
@@ -208,9 +195,7 @@ export function toOpsFile(plan: OpsPlan): string {
 	return JSON.stringify({ fileType: FILE_TYPE, ...plan }, null, 2);
 }
 
-/** A plan read from a file, or why it is not one. Fills what an older file lacks,
- *  and refuses what gs would, so opening a file cannot produce a plan that then
- *  will not share. */
+/** A plan read from a file, or why not: fills what an older file lacks and refuses what gs would. */
 export function fromOpsFile(text: string): { plan: OpsPlan } | { error: string } {
 	let raw: unknown;
 	try {
@@ -247,8 +232,7 @@ export function opsFilename(now: Date = new Date(), name = ""): string {
 
 export interface Point3 { lat: number; lon: number; alt: number }
 
-/** Terrain height MSL at a point, or undefined where it is not known (Cesium's
- *  globe.getHeight: tiles not loaded yet, or no terrain on an offline hub). */
+/** Terrain height MSL at a point, or undefined where it is not known (tiles not loaded, or no terrain). */
 export type HeightAt = (lat: number, lon: number) => number | undefined;
 
 export interface LookAngles {
@@ -259,9 +243,7 @@ export interface LookAngles {
 	elevDeg: number;
 }
 
-/** From an eye to a target. Includes the earth's curvature in the elevation
- *  (the target drops by d²/2R below the eye's horizontal), which is 0.3 m at
- *  2 km -- small, but it is free and the sign is easy to get wrong later. */
+/** From an eye to a target, with the earth's curvature in the elevation (d²/2R drop, 0.3 m at 2 km). */
 export function lookAngles(eye: Point3, target: Point3): LookAngles {
 	const g = distanceM(eye.lat, eye.lon, target.lat, target.lon);
 	const rise = target.alt - eye.alt - (g * g) / (2 * R_EARTH_M);
@@ -279,24 +261,14 @@ export function apparentArcmin(sizeM: number, rangeM: number): number {
 	return ((2 * Math.atan(sizeM / 2 / rangeM)) * 180 / Math.PI) * 60;
 }
 
-/** The full Moon is about 31 arcminutes across: the one angular size everyone
- *  has a feel for. */
+/** The full Moon's width, the one angular size everyone has a feel for. */
 export const MOON_ARCMIN = 31;
 
 /** A 7 m wingspan, the airframe's, when the model carries no loads to read it from. */
 export const DEFAULT_SPAN_M = 7;
 
-/**
- * Is the line from eye to target clear of terrain?
- *
- * `true` clear, `false` blocked, `null` when some terrain along it is not known
- * -- which must not be reported as clear: "nothing in the way that I know of" on
- * a hub with no terrain tiles is every hill.
- *
- * Samples the ray rather than marching tiles; at the default 64 steps over 2 km
- * that is one sample per 31 m, enough for a ridge, not for a single tree (and
- * the terrain model has no trees either).
- */
+/** Is the sight line clear of terrain: true, false, or null when some terrain is unknown (never report that as clear).
+ *  Sampled: 64 steps over 2 km is one per 31 m, enough for a ridge, not a tree. */
 export function lineOfSight(eye: Point3, target: Point3, heightAt: HeightAt, steps = 64): boolean | null {
 	const g = distanceM(eye.lat, eye.lon, target.lat, target.lon);
 	let unknown = false;
@@ -307,8 +279,6 @@ export function lineOfSight(eye: Point3, target: Point3, heightAt: HeightAt, ste
 		const lat = eye.lat + (target.lat - eye.lat) * t;
 		const lon = eye.lon + (target.lon - eye.lon) * t;
 		const d = t * g;
-		// The ray's height above sea level here, with the earth curving away
-		// beneath it (equivalently: terrain rising toward a straight ray).
 		const ray = eye.alt + (target.alt - eye.alt) * t + (d * (g - d)) / (2 * R_EARTH_M);
 		const h = heightAt(lat, lon);
 		if (h === undefined) {
@@ -322,15 +292,7 @@ export function lineOfSight(eye: Point3, target: Point3, heightAt: HeightAt, ste
 
 export interface PathSample extends Point3 { seq: number }
 
-/**
- * Where the mission will take the aircraft, as points every `stepM`: the legs
- * between positioned items and the circle of every loiter. Heights are MSL
- * (`home` + the item's above-home alt), which is what an observer's eye is in.
- *
- * RTL has no position of its own, so its leg back is not sampled; the circle
- * around home that a return ends in is the launch area, which every station is
- * near by construction.
- */
+/** The mission's legs and loiter circles as MSL points every `stepM`. RTL has no position, so its leg is not sampled. */
 export function missionPath(items: MissionItem[], homeAltM: number, stepM = 40): PathSample[] {
 	type Placed = MissionItem & { lat: number; lon: number };
 	const pts = items.filter((it): it is Placed => it.kind !== "rtl" && Number.isFinite(it.lat)
@@ -380,7 +342,6 @@ export interface StationReport {
 	samples: number;
 }
 
-/** How a station sees the whole planned flight. */
 export function stationReport(
 	station: Station, groundM: number, path: PathSample[], vlosM: number, spanM: number, heightAt: HeightAt,
 ): StationReport {
@@ -408,22 +369,10 @@ export function stationReport(
 	};
 }
 
-/**
- * How far up to point the ground eye camera, radians, to show an aircraft
- * `elevRad` above the horizon with a vertical field of view `fovyRad`.
- *
- * Aiming straight at it is wrong for a person on the ground: with the aircraft
- * 35 degrees up, the horizon falls below the frame and the view is an empty sky
- * with a speck in it -- which is what the first version showed, and read as
- * broken. Someone looking up still has the field in the bottom of their
- * vision. So the horizon is held HORIZON_FROM_BOTTOM up from the bottom edge
- * while the aircraft still fits under the top margin; only an aircraft higher
- * than that tips the view up after it. Binoculars are aimed at the target, so
- * `centre` aims straight at it.
- */
-// Measured off the flight page, not chosen: the telemetry strip covers the
-// bottom ~15 % of the screen and the heading tape the top ~10 %, so a horizon
-// held 15 % up sat exactly under the strip and the aircraft under the tape.
+/** Ground eye camera pitch, radians: the horizon stays in frame until the aircraft would leave the top margin,
+ *  since aiming straight at an aircraft 35 degrees up showed empty sky. `centre` (binoculars) aims straight at it. */
+// Measured off the flight page: the telemetry strip covers the bottom ~15 % and the heading tape the top ~10 %,
+// so a horizon held 15 % up sat exactly under the strip and the aircraft under the tape.
 export const HORIZON_FROM_BOTTOM = 0.25;
 const TOP_MARGIN = 0.18;
 export function eyePitchRad(elevRad: number, fovyRad: number, centre = false): number {
@@ -433,8 +382,7 @@ export function eyePitchRad(elevRad: number, fovyRad: number, centre = false): n
 	return Math.max(Math.min(elevRad, horizonHeld), keepsTarget);
 }
 
-/** The ground view's vertical field of view at a magnification: 1 is the
- *  60-degree-tall naked-eye frame, 7 a 7x field glass (about 9.4 degrees). */
+/** Vertical field of view at a magnification: 1 is the 60-degree naked-eye frame, 7 about 9.4 degrees. */
 export const EYE_FOVY_DEG = 60;
 export const EYE_MAX_ZOOM = 20;
 export function zoomFovyRad(zoom: number): number {
@@ -442,17 +390,10 @@ export function zoomFovyRad(zoom: number): number {
 	return 2 * Math.atan(Math.tan((EYE_FOVY_DEG * Math.PI) / 360) / z);
 }
 
-/** Where a person standing still is looking: compass heading and pitch above
- *  the horizon, radians. */
+/** Where a person is looking: compass heading and pitch above the horizon, radians. */
 export interface Head { heading: number; pitch: number }
 
-/**
- * Turn the head by a drag of (dx, dy) pixels on a frame `heightPx` tall
- * showing `fovyRad`. The scene moves with the pointer, as in a street-level
- * map: drag right to look left, drag down to look up. One pixel turns the
- * head by one pixel's worth of angle, so at 7x a drag is 7x finer. Pitch stops
- * just short of straight up and down, where the heading stops meaning anything.
- */
+/** Turn the head by a pixel drag: the scene moves with the pointer, one pixel per pixel's worth of angle; pitch stops short of vertical. */
 export function dragHead(head: Head, dx: number, dy: number, fovyRad: number, heightPx: number): Head {
 	const perPx = fovyRad / Math.max(heightPx, 1);
 	const limit = Math.PI / 2 - 0.01;
@@ -463,9 +404,7 @@ export function dragHead(head: Head, dx: number, dy: number, fovyRad: number, he
 	};
 }
 
-/** Solar noon at a longitude on the given day, as epoch ms: when no sim clock
- *  is driving the sky, the ground view is shown at midday so there is a sky to
- *  see the aircraft against. */
+/** Solar noon at a longitude, epoch ms: the ground view's sky when no sim clock drives it. */
 export function solarNoonMs(lonDeg: number, day: Date = new Date()): number {
 	return Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 12) - (lonDeg / 15) * 3_600_000;
 }
@@ -514,7 +453,6 @@ export interface PracticeState {
 	modes: { atS: number | null; mode: string }[];
 }
 
-/** The debrief as Markdown, for pasting into the team's channel. */
 export function debriefMarkdown(plan: OpsPlan, s: PracticeState): string {
 	const lines = [`# Practice debrief${plan.name ? `: ${plan.name}` : ""}`, ""];
 	const byId = new Map(plan.faults.map((f) => [f.id, f]));

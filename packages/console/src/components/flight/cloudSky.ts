@@ -1,24 +1,5 @@
-// The cloud layer, drawn as a post-process over the finished scene.
-//
-// Why not Cesium's CloudCollection: its clouds are camera-facing sprites. From
-// the ground they are round puffs with no base, they stop where the sprites
-// stop rather than running to the horizon, and filling a sky with them at 7x
-// is overdraw on overdraw. What a crew outside sees is a field of cloud with
-// flat bases at one height, lit tops, grey undersides and shadows moving over
-// the ground; that is a slab of cloud, so each pixel's ray is marched through
-// a slab instead.
-//
-// The cloud is a height field over the ground (lib/cloudField.ts): where the
-// field is over the threshold there is cloud, from the common base up to a top
-// that rises with the field, so the masses have flat bases and domed tops,
-// and the deck closes over as the threshold drops. Two passes:
-//   1. at half resolution, search each ray for where it enters cloud, then
-//      take a few short steps in, building up opacity and light, each lit by
-//      how much cloud lies toward the sun (premultiplied RGBA);
-//   2. at full resolution, cast the cloud's shadow onto the ground, and lay
-//      the cloud over the scene, never over anything nearer than the cloud.
-// The noise is looked up from a baked texture, never computed per step: at 7x
-// the whole frame is sky.
+// The cloud layer as a post-process: each pixel's ray is marched through a slab of cloud (a height field, lib/cloudField.ts), because
+// Cesium's CloudCollection sprites have no flat base and stop short of the horizon. Half-res march, then full-res shadow and compose.
 
 import * as Cesium from "cesium";
 import {
@@ -324,8 +305,7 @@ export function addCloudSky(
 	scene: Scene, origin: Cartesian3, noise: Uint8ClampedArray, state: () => CloudState,
 ): CloudSky {
 	const { Texture, Sampler } = Cesium as unknown as RendererClasses;
-	// Repeating and mipmapped: the field tiles, and far cloud is read from the
-	// small mips rather than sparkling.
+	// Repeating and mipmapped: the field tiles, and far cloud reads the small mips instead of sparkling.
 	const tex = new Texture({
 		context: (scene as unknown as { context: object }).context,
 		source: { width: NOISE_PX, height: NOISE_PX, arrayBufferView: new Uint8Array(noise.buffer) },

@@ -3,24 +3,17 @@
 import { computed } from "nanostores";
 import { useStore } from "@nanostores/react";
 
-import { $aircraftStore, isNum } from "@/stores/aircraft.store";
+import { $aircraftStore } from "@/stores/aircraft.store";
+import { isNum } from "@/lib/flightGeometry";
 import { $gsReachable, $linkState } from "@/stores/link.store";
 import envs, { IS_VIEW } from "@/lib/envs";
 
-/** What to say when there is nothing to fly, or null when there is.
- *
- *  Two different empty screens looked identical: a globe from orbit, a strip of
- *  dashes and the word "connecting". One means the daemon is not running (or
- *  the page is pointed at the wrong host) and the fix is on this machine; the
- *  other means gs is fine and the vehicle is not talking, and the fix is the
- *  cable, the radio or the simulator. Pure, so the wording is testable. */
+/** What to say when there is nothing to fly, or null: tells "gs is not running" apart from "gs hears no vehicle". */
 export function emptyStateText(
 	reachable: boolean, linkState: string, hasVehicleFrame: boolean, endpoint: string, view: boolean,
 ): { title: string; detail: string } | null {
 	if (!reachable) {
-		// Once a vehicle has been on screen, the strip's red link dot and the
-		// frozen-data badge carry a dropped socket; a card over the last known
-		// scene would hide what the operator is trying to read.
+		// Once a vehicle has been on screen the strip carries a dropped socket; a card would hide the last scene.
 		if (hasVehicleFrame) return null;
 		return view
 			? { title: "No connection to the relay", detail: `Retrying ${endpoint}` }
@@ -34,8 +27,7 @@ export function emptyStateText(
 	return null;
 }
 
-// Whether a vehicle has ever been placed on the globe this session. A computed
-// boolean, so its subscribers hear about the change and not about every frame.
+// Whether a vehicle has a position; a computed boolean, so subscribers do not hear every frame.
 const $hasPosition = computed($aircraftStore, (f) => f !== null && isNum(f.lat) && isNum(f.lon));
 
 export default function LinkEmptyState() {

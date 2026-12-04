@@ -5,12 +5,7 @@ import { describeFault, parseSlash } from "@/lib/faultScript";
 
 export interface CommandResult { ok: boolean; text: string }
 
-/**
- * Run a slash command (`/gust 12 from 90`, `/clear`, `/stop`): the one path
- * for the command bar and the Run tab's buttons. A live fault also goes into
- * this console's draft, as a by-hand line, so the plan here says what gs is
- * running -- and the script shows what was thrown, ready to throw again.
- */
+/** Run a slash command: the one path for the command bar and the Run tab. A live fault also joins the draft as a by-hand line. */
 export async function runCommand(typed: string): Promise<CommandResult> {
 	const a = parseSlash(typed);
 	try {

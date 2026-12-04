@@ -1,32 +1,13 @@
-// Will PX4 actually RUN this plan?
-//
-// Uploading a mission and running one are different things, and PX4 validates
-// the plan at the MODE CHANGE, not the upload. It accepts an upload, acks it
-// "accepted", and then refuses AUTO.MISSION if the plan fails its feasibility
-// checks — announcing the reason only through STATUSTEXT, at that instant. On
-// this vehicle no STATUSTEXT arrived at all over two minutes of observation, so
-// there was nothing to catch even if the operator had been watching for it.
-//
-// Both failures below were measured against a live PX4, not reasoned about:
-//
-//   1. MIS_TKO_LAND_REQ = 2 makes a landing item mandatory. A plan of bare
-//      waypoints uploaded fine and would not run.
-//   2. Adding a landing item was not enough. FW_LND_ANG = 5 degrees, but the
-//      plan put the landing 349 m after a waypoint 160 m above it — a 24.6
-//      degree approach, which PX4 rejects as infeasible.
-//
-// (2) is why this module computes geometry rather than only counting item
-// kinds: "add a landing" was correct advice that still did not work, and a
-// presence check would have pronounced the plan fine.
-//
-// Each finding is returned as DATA, not a sentence to paste on screen: a code,
-// the item it points at, two words for a chip and a full explanation for a
-// tooltip. That lets the UI point AT the offending row and draw the constraint
-// on the globe, instead of stacking paragraphs the operator has to read and
-// then translate back into which thing to drag.
+// Will PX4 actually RUN this plan? PX4 validates at the MODE CHANGE, not the
+// upload: it acks the upload "accepted" and then refuses AUTO.MISSION.
+// MEASURED against a live PX4: (1) MIS_TKO_LAND_REQ = 2 with bare waypoints
+// uploaded fine and would not run; (2) with a landing added 349 m after a
+// waypoint 160 m above it (24.6 deg against FW_LND_ANG = 5) it still would not,
+// which is why this computes geometry instead of counting item kinds.
+// Findings are DATA (code, item, chip text, tooltip) so the UI can point at the row.
 
 import type { FenceItem, MissionItem } from "@/types/app";
-import { fenceViolation, isNum } from "@/lib/flightGeometry";
+import { distanceM, fenceViolation, isNum } from "@/lib/flightGeometry";
 
 /** PX4 parameter deciding whether a plan must carry takeoff/landing items. */
 export const TKO_LAND_REQ_PARAM = "MIS_TKO_LAND_REQ";
@@ -58,18 +39,8 @@ export interface Blocker {
 	detail: string;
 }
 
-/**
- * PX4's MIS_TKO_LAND_REQ values.
- *
- * 0 none · 1 takeoff required · 2 landing required · 3 both required ·
- * 4 at least one of the two required.
- *
- * Deliberately advisory: every detail names the parameter and its value so the
- * operator can verify against PX4's own documentation rather than trust this
- * table, and a value this code does not recognise produces no finding instead
- * of a wrong one. A warning that is confidently wrong sends the operator to fix
- * the wrong thing, which is worse than no warning.
- */
+/** PX4's MIS_TKO_LAND_REQ: 0 none, 1 takeoff, 2 landing, 3 both, 4 either. A
+ *  value not recognised yields no finding instead of a wrong one. */
 export function needsTakeoff(req: number): boolean {
 	return req === 1 || req === 3;
 }
@@ -87,17 +58,6 @@ const positioned = (it: MissionItem) =>
 
 const toRad = (d: number) => (d * Math.PI) / 180;
 
-/** Great-circle distance in metres. Haversine: exact enough at mission scale
- *  and, unlike a flat approximation, it does not drift with latitude. */
-export function metresBetween(aLat: number, aLon: number, bLat: number, bLon: number): number {
-	const R = 6_371_000;
-	const dLat = toRad(bLat - aLat);
-	const dLon = toRad(bLon - aLon);
-	const h = Math.sin(dLat / 2) ** 2
-		+ Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLon / 2) ** 2;
-	return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 export interface LandingGeometry {
 	/** seq of the landing item, and of the waypoint the approach starts from. */
 	landSeq: number;
@@ -112,10 +72,8 @@ export interface LandingGeometry {
 	landAltM: number;
 }
 
-/**
- * The approach geometry of the plan's landing, or null if there is none to
- * measure (no positioned landing item, or nothing positioned before it).
- */
+/** The approach geometry of the plan's landing; null with no positioned landing
+ *  item or nothing positioned before it. */
 export function landingGeometry(items: MissionItem[]): LandingGeometry | null {
 	const landIdx = items.findIndex((it) => it.kind === "land" && positioned(it));
 	if (landIdx < 0) return null;
@@ -129,7 +87,7 @@ export function landingGeometry(items: MissionItem[]): LandingGeometry | null {
 	const land = items[landIdx];
 	const landAltM = Number.isFinite(land.alt) ? (land.alt as number) : 0;
 	const prevAltM = Number.isFinite(prev.alt) ? (prev.alt as number) : 0;
-	const runM = metresBetween(prev.lat!, prev.lon!, land.lat!, land.lon!);
+	const runM = distanceM(prev.lat!, prev.lon!, land.lat!, land.lon!);
 	const dropM = prevAltM - landAltM;
 	// A level or climbing "approach" has no slope problem to report.
 	const slopeDeg = dropM <= 0 || runM <= 0 ? 0 : (Math.atan2(dropM, runM) * 180) / Math.PI;
@@ -148,11 +106,8 @@ export function landingSlopeLimit(param: ParamLookup): number | undefined {
 	return v !== undefined && Number.isFinite(v) && v > 0 ? v : undefined;
 }
 
-/**
- * How far out the landing must be from its approach waypoint to be flyable, in
- * metres — the radius the globe draws so the constraint can be seen and the
- * landing dragged outside it. Undefined when it cannot be computed.
- */
+/** How far the landing must be from its approach waypoint to be flyable,
+ *  metres: the radius the globe draws. Undefined when it cannot be computed. */
 export function minLegalRunM(items: MissionItem[], param: ParamLookup): number | undefined {
 	const geom = landingGeometry(items);
 	const limit = landingSlopeLimit(param);
@@ -160,19 +115,14 @@ export function minLegalRunM(items: MissionItem[], param: ParamLookup): number |
 	return runNeededM(geom.dropM, limit);
 }
 
-/**
- * Everything predictable that will stop PX4 flying this plan.
- *
- * Silent about anything it cannot check: an undownloaded parameter list yields
- * no findings at all, rather than findings based on assumed defaults.
- */
-/** Mission kinds carrying a position worth checking against the fence. `rtl`
- *  goes up as MAV_FRAME_MISSION with lat/lon zero, so checking it would report
- *  every plan as breaching a fence at null island. */
+/** Mission kinds carrying a position to check against the fence. Not `rtl`: it
+ *  goes up with lat/lon zero and would breach every fence at null island. */
 const POSITIONAL_KINDS = new Set([
 	"takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_turns", "loiter_to_alt", "land",
 ]);
 
+/** Everything predictable that will stop PX4 flying this plan. Silent about
+ *  what it cannot check: no parameters read means no findings, not guesses. */
 export function missionBlockers(
 	items: MissionItem[], param: ParamLookup, fence: FenceItem[] = [],
 ): Blocker[] {
@@ -207,9 +157,7 @@ export function missionBlockers(
 	}
 
 	// --- landing approach -------------------------------------------------
-	// Adding a landing item is not sufficient: it also has to be reachable on
-	// the configured glide slope, which is the trap that made "add a landing"
-	// look like it had not helped.
+	// A landing item must also be reachable on the configured glide slope.
 	const geom = landingGeometry(items);
 	if (geom) {
 		if (geom.landAltM > LAND_ALT_TOLERANCE_M) {
@@ -231,23 +179,10 @@ export function missionBlockers(
 	}
 
 	// --- geofence ---------------------------------------------------------
-	// PX4 enforces the fence in FLIGHT, not at upload. A plan whose waypoints
-	// sit outside the inclusion fence, or inside an exclusion one, transfers
-	// cleanly and acks "accepted", then breaches mid-mission — and GF_ACTION
-	// defaults to 2, Hold mode (checked in the bundled PX4 metadata), so the
-	// aircraft stops and loiters out there for a reason that appears only as a
-	// STATUSTEXT. Both halves of that plan were "accepted".
-	//
-	// Reported per item, like the landing findings, so the offending waypoint
-	// gets a row flag and can be dragged into compliance rather than described.
-	//
-	// The fence here is the DRAFT, which is correct even though the live breach
-	// readout deliberately uses the fence the VEHICLE is enforcing. They answer
-	// different questions: that one is "where is the aircraft now, against what
-	// PX4 will act on", this one is "will the plan I am about to upload sit
-	// inside the fence I am about to upload". Both drafts, consistently —
-	// checking a new plan against the old fence would warn about a boundary that
-	// is itself on its way out.
+	// PX4 enforces the fence in FLIGHT, not at upload: a plan outside it acks
+	// "accepted" and then breaches mid-mission (GF_ACTION defaults to Hold).
+	// Checked against the DRAFT fence, the one about to be uploaded with this
+	// plan; the live breach readout uses the vehicle's.
 	for (const it of items) {
 		if (!POSITIONAL_KINDS.has(it.kind)) continue;
 		if (!isNum(it.lat) || !isNum(it.lon)) continue;
@@ -285,18 +220,10 @@ export function lookupFrom(params: Record<string, { value: number }>): ParamLook
 	return (name) => params[name]?.value;
 }
 
-/** What the readiness chip should say, given the blockers and whether the
- *  rule they were checked against was actually available.
- *
- *  missionBlockers() deliberately says nothing when MIS_TKO_LAND_REQ has not
- *  been read -- a warning that is confidently wrong sends the operator to fix
- *  the wrong thing. But an EMPTY list rendered as "● ready to fly" is itself a
- *  confident claim, and before the parameters are loaded it is one nobody can
- *  vouch for. MEASURED on the live JSBSim rig: a plan of bare waypoints read as
- *  ready, uploaded, and PX4 refused AUTO.MISSION ("Landing waypoint/pattern
- *  required", MIS_TKO_LAND_REQ = 2 from rc.fw_defaults) -- the one rule the
- *  console knew how to check, on the one occasion it had not yet read the
- *  parameter that enables the check. "Unchecked" is the honest third state. */
+/** What the readiness chip says. An EMPTY blocker list before the parameters
+ *  are read is not "ready". MEASURED on the JSBSim rig: bare waypoints read as
+ *  ready, uploaded, and PX4 refused AUTO.MISSION (MIS_TKO_LAND_REQ = 2), the
+ *  one time the console had not yet read the parameter. Hence "unchecked". */
 export type Readiness = "ready" | "blocked" | "unchecked";
 
 export function readinessState(blockers: Blocker[], ruleKnown: boolean): Readiness {

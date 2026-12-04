@@ -7,14 +7,8 @@ import { Button } from "@/components/ui/button";
 import { telemetryClient } from "@/services/telemetry";
 import { $commandToken, $tokenRequired, setCommandToken } from "@/stores/token.store";
 
-// Shown only when gs has refused this console's claim for want of the hub's
-// token. Everything else about the page keeps working: telemetry is not gated,
-// because someone watching the aircraft fly is what the hub is for. What needs
-// a secret is arming one.
-//
-// The token is typed here rather than served with the page. A token the page
-// handed out would be a token that anyone who loaded the page already has,
-// which is the attack it exists to stop.
+// Shown only when gs refused this console's claim for want of the hub's token; telemetry is not gated.
+// The token is typed, never served with the page, or anyone who loaded the page would have it.
 export default function TokenPrompt() {
 	const needed = useStore($tokenRequired);
 	const current = useStore($commandToken);

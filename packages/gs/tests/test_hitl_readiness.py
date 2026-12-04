@@ -1,36 +1,39 @@
 """Faults found reviewing gs against thror's HITL recordings (2026-11-04).
 
-Each test fails on the code before the fix. The two marked MEASURED come
-straight from thror's logs: the ACKs from `logs/commandant-20261025-143436.tlog`
-and the sun clock from its `.jsonl` sidecar and `gs.log`.
+Each test fails on the code before the fix. Those marked MEASURED come straight from thror's logs.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 import json
-import socket
-import threading
+import lzma
+import struct
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from gs import bridge as bridgemod
+from gs import ftp as ftpmod
 from gs import relay as relaymod
+from gs.__main__ import _StampedLines
 from gs.bridge import Bridge, json_value_ok, param_echo_matches
+from gs.flightlog import FlightLog
 from pymavlink import mavutil
 
-from test_robustness import FakeConn, _bridge_with_loop
+from _helpers import MISSION_MODE as AUTO_MISSION, heartbeat, msg, send_json, spawn, ws_bridge
+from test_events import FIX, FRAME_REFUSAL
+from test_robustness import AUTO_LOITER, ARM, broadcasts, command, emitted_by, push, pvalue, rig
 
 m = mavutil.mavlink
+ARM_ON = [1] + [0] * 6
 
 
 def _ack(command: int, result: int, target_system: int = 0, target_component: int = 0):
-    ns = SimpleNamespace(command=command, result=result,
-                         target_system=target_system, target_component=target_component)
-    ns.get_type = lambda: "COMMAND_ACK"
-    ns.get_srcSystem = lambda: 1
-    ns.get_srcComponent = lambda: 1
-    return ns
+    return msg("COMMAND_ACK", command=command, result=result,
+               target_system=target_system, target_component=target_component)
 
 
 def _results(emitted):
@@ -39,54 +42,48 @@ def _results(emitted):
 
 # --- COMMAND_ACK attribution ------------------------------------------------
 
-def test_ack_addressed_to_another_sender_does_not_resolve_ours(monkeypatch):
+def test_ack_addressed_to_another_sender_does_not_resolve_ours():
     """MEASURED: on HITL the host (sysid 100) shares gs's link, so its ACKs arrive too --
     21 "arm denied" in one HITL session. One must not answer the operator's arm."""
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    b._cmd_queue.put({"id": "arm", "mav_cmd": m.MAV_CMD_COMPONENT_ARM_DISARM, "params": [1] + [0] * 6})
-    b._service_commands(conn)
-    b._on_mav(conn, _ack(m.MAV_CMD_COMPONENT_ARM_DISARM, m.MAV_RESULT_DENIED, 100, 1))
+    b, emitted, conn = rig()
+    command(b, conn, "arm", ARM, ARM_ON)
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_DENIED, 100, 1))
     assert "arm" in b._pending and _results(emitted) == []
-    b._on_mav(conn, _ack(m.MAV_CMD_COMPONENT_ARM_DISARM, m.MAV_RESULT_ACCEPTED,
-                         bridgemod.GCS_SYSTEM, bridgemod.GCS_COMPONENT))
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED, bridgemod.GCS_SYSTEM, bridgemod.GCS_COMPONENT))
     assert _results(emitted)[-1]["ok"] is True and b._pending == {}
 
 
-def test_untargeted_ack_still_resolves(monkeypatch):
+def test_untargeted_ack_still_resolves():
     """target 0 is a broadcast ACK (and what older stacks send): still ours."""
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    b._cmd_queue.put({"id": "c", "mav_cmd": m.MAV_CMD_DO_SET_MODE, "params": [0] * 7})
-    b._service_commands(conn)
+    b, emitted, conn = rig()
+    command(b, conn, "c", m.MAV_CMD_DO_SET_MODE)
     b._on_mav(conn, _ack(m.MAV_CMD_DO_SET_MODE, m.MAV_RESULT_ACCEPTED))
     assert _results(emitted)[-1]["ok"] is True
 
 
 def test_echo_of_a_retried_arm_does_not_resolve_the_next_disarm(monkeypatch):
     monkeypatch.setattr(bridgemod, "CMD_RETRY_MS", 0)
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    arm = m.MAV_CMD_COMPONENT_ARM_DISARM
-    b._cmd_queue.put({"id": "arm", "mav_cmd": arm, "params": [1] + [0] * 6})
-    b._service_commands(conn)
+    b, emitted, conn = rig()
+    command(b, conn, "arm", ARM, ARM_ON)
     b._service_commands(conn)            # the ACK was slow: arm sent twice
-    b._on_mav(conn, _ack(arm, m.MAV_RESULT_ACCEPTED))       # resolves the arm
+    monkeypatch.undo()                   # the echo window is CMD_RETRY_MS x tries: 0 expired it at random
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED))       # resolves the arm
     assert _results(emitted)[-1]["ok"] is True
-    b._cmd_queue.put({"id": "disarm", "mav_cmd": arm, "params": [0] * 7})
-    b._service_commands(conn)
-    b._on_mav(conn, _ack(arm, m.MAV_RESULT_ACCEPTED))       # the retried ARM's echo
+    command(b, conn, "disarm", ARM)
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED))       # the retried ARM's echo
     assert "disarm" in b._pending, "an arm's echo resolved the disarm"
-    b._on_mav(conn, _ack(arm, m.MAV_RESULT_DENIED))          # the disarm's own verdict
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_DENIED))          # the disarm's own verdict
     assert _results(emitted)[-1] == {**_results(emitted)[-1], "id": "disarm", "ok": False}
 
 
 # --- the JSON feed ----------------------------------------------------------
 
-def test_sim_sun_clock_is_accepted():
-    """MEASURED: the value flightlink sent on thror, refused on every frame."""
-    assert json_value_ok("sunEpochMs", 1782072615644.1213)
-    assert not json_value_ok("sunEpochMs", -5.0)
+@pytest.mark.parametrize("key,value,ok", [
+    ("sunEpochMs", 1782072615644.1213, True),   # MEASURED: what flightlink sent, refused every frame
+    ("sunEpochMs", -5.0, False),
+])
+def test_sim_sun_clock_is_accepted(key, value, ok):
+    assert bool(json_value_ok(key, value)) is ok
 
 
 def test_huge_json_integer_is_refused_not_raised():
@@ -94,8 +91,7 @@ def test_huge_json_integer_is_refused_not_raised():
 
 
 def test_json_feed_survives_a_frame_that_raises(ports, monkeypatch):
-    b = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{ports['mav']}",
-               json_port=ports["json"], ws_port=ports["ws"])
+    b = ws_bridge(ports, loops=())
     seen = []
     real = b._apply_json
 
@@ -106,11 +102,10 @@ def test_json_feed_survives_a_frame_that_raises(ports, monkeypatch):
         real(obj)
 
     monkeypatch.setattr(b, "_apply_json", apply)
-    threading.Thread(target=b._json_loop, daemon=True).start()
-    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    spawn(b._json_loop)
     for frame in ({"boom": True}, {"alt": 12.0}):
         time.sleep(0.2)
-        tx.sendto(json.dumps(frame).encode(), ("127.0.0.1", ports["json"]))
+        send_json(ports["json"], frame)
     deadline = time.time() + 3
     while len(seen) < 2 and time.time() < deadline:
         time.sleep(0.05)
@@ -121,7 +116,7 @@ def test_json_feed_survives_a_frame_that_raises(ports, monkeypatch):
 # --- param echo ---------------------------------------------------------------
 
 def test_param_echo_is_compared_as_float32():
-    stored = __import__("struct").unpack("<f", __import__("struct").pack("<f", 25000.1))[0]
+    stored = struct.unpack("<f", struct.pack("<f", 25000.1))[0]
     assert param_echo_matches(stored, 25000.1)          # was a false "rejected"
     assert not param_echo_matches(5e-5, 1e-4)           # was a false "set"
     assert param_echo_matches(1.0, 1.0)
@@ -130,8 +125,7 @@ def test_param_echo_is_compared_as_float32():
 # --- the 25 Hz loop -----------------------------------------------------------
 
 def test_broadcast_tick_exception_does_not_end_the_daemon(ports, monkeypatch):
-    b = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{ports['mav']}",
-               json_port=ports["json"], ws_port=ports["ws"])
+    b = ws_bridge(ports, loops=())
     calls = []
 
     def tick():
@@ -155,8 +149,8 @@ def test_broadcast_tick_exception_does_not_end_the_daemon(ports, monkeypatch):
 # --- relay uplink ---------------------------------------------------------------
 
 def test_relay_resends_link_and_plan_after_a_reconnect(monkeypatch):
-    """The relay clears what it retained when the publisher drops; the next
-    connection must give it back the plan and the link state."""
+    """The relay clears what it retained when the publisher drops; the next connection must give
+    it back the plan and the link state."""
     connects: list[list[str]] = []
 
     class FakeWS:
@@ -199,146 +193,10 @@ def test_relay_resends_link_and_plan_after_a_reconnect(monkeypatch):
             pass
 
     asyncio.run(scenario())
-    second = [json.loads(p)["type"] for p in connects[1]]
-    assert second == ["flight", "mission", "link"]
+    assert [json.loads(p)["type"] for p in connects[1]] == ["flight", "mission", "link"]
 
 
-# --- the mission protocol on a shared link --------------------------------------
-
-HOST = 100      # the AircraftSim host's sysid on thror
-
-
-def _mmsg(mtype: str, target_system: int = 0, **fields):
-    ns = SimpleNamespace(target_system=target_system, target_component=0,
-                         mission_type=m.MAV_MISSION_TYPE_MISSION, **fields)
-    ns.get_type = lambda: mtype
-    ns.get_srcSystem = lambda: 1
-    ns.get_srcComponent = lambda: 1
-    return ns
-
-
-def _item(seq: int, target_system: int = 0):
-    return _mmsg("MISSION_ITEM_INT", target_system, seq=seq, command=m.MAV_CMD_NAV_WAYPOINT,
-                 frame=6, param1=0.0, param2=0.0, param3=0.0, param4=0.0,
-                 x=374000000, y=-1221500000, z=120.0)
-
-
-def _pull(b):
-    b._mission_queue.put({"kind": "pull", "id": "p", "mtype": m.MAV_MISSION_TYPE_MISSION,
-                          "rtype": "mission", "ack_type": "mission_ack"})
-
-
-def _readbacks(emitted):
-    """Broadcasts hand the loop (payload_json, kind)."""
-    return [json.loads(a[0]) for name, a in emitted
-            if name == "_do_broadcast" and a[1] == "mission"]
-
-
-def test_host_mission_request_is_not_answered_during_our_upload(monkeypatch):
-    """MEASURED on thror's shared HITL link: 11 host uploads' MISSION_REQUESTs reached gs."""
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    b._mission_queue.put({"kind": "push", "id": "u", "items": [{"kind": "rtl"}],
-                          "mtype": m.MAV_MISSION_TYPE_MISSION, "rtype": "mission", "ack_type": "mission_ack"})
-    b._service_missions(conn)
-    b._on_mav(conn, _mmsg("MISSION_REQUEST_INT", HOST, seq=0))
-    assert not [s for s in conn.mav.sent if s[0] == "mission_item_int_send"]
-    b._on_mav(conn, _mmsg("MISSION_ACK", HOST, type=m.MAV_MISSION_ACCEPTED))
-    assert b._mission is not None, "the host's MISSION_ACK finished our upload"
-
-
-def test_host_readback_items_do_not_fill_ours(monkeypatch):
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    _pull(b)
-    b._service_missions(conn)
-    b._on_mav(conn, _mmsg("MISSION_COUNT", HOST, count=1))
-    b._on_mav(conn, _item(0, HOST))
-    assert b._mission["count"] is None and b._mission["items"] == {}
-
-
-def test_download_ignores_items_before_count_and_past_it(monkeypatch):
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    _pull(b)
-    b._service_missions(conn)
-    b._on_mav(conn, _item(0))                    # before MISSION_COUNT
-    b._on_mav(conn, _mmsg("MISSION_COUNT", count=2))
-    b._on_mav(conn, _item(0))
-    b._on_mav(conn, _item(5))                    # past count
-    assert _readbacks(emitted) == [], "declared complete with item 1 missing"
-    b._on_mav(conn, _item(1))
-    (rb,) = _readbacks(emitted)
-    assert rb["count"] == 2 and len(rb["items"]) == 2
-
-
-# --- the daemon's own log ---------------------------------------------------------
-
-def test_log_lines_are_stamped_once_each():
-    from gs.__main__ import _StampedLines
-    import io
-    sink = io.StringIO()
-    out = _StampedLines(sink)
-    print("[gs] one", file=out)
-    print("[gs] two\n[gs] three", file=out)
-    lines = sink.getvalue().splitlines()
-    assert len(lines) == 3
-    assert all(l[4] == "-" and l[10] == "T" and l[19:21] == " [" for l in lines), lines
-
-
-# --- a second set of the same parameter -----------------------------------------
-
-def _pv(name: bytes, value: float, idx: int = 65535):
-    ns = SimpleNamespace(param_id=name, param_value=value, param_type=9,
-                         param_index=idx, param_count=10)
-    ns.get_type = lambda: "PARAM_VALUE"
-    ns.get_srcSystem = lambda: 1
-    ns.get_srcComponent = lambda: 1
-    return ns
-
-
-def test_a_superseded_param_set_is_answered_and_its_echo_is_not_a_rejection(monkeypatch):
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    for sid, v in (("s1", 4.0), ("s2", 5.0)):
-        b._param_queue.put({"kind": "set", "id": sid, "name": "X", "value": v, "ptype": 9})
-        b._service_params(conn)
-    acks = lambda: [a[0] for name, a in emitted if name == "_emit_param_ack"]
-    assert [(a["id"], a["ok"]) for a in acks()] == [("s1", False)]
-    assert "superseded" in acks()[0]["text"]
-    b._param_set_pending["X"]["tries"] = 1
-    b._on_mav(conn, _pv(b"X", 4.0))            # the FIRST set's echo
-    assert len(acks()) == 1 and "X" in b._param_set_pending
-    b._on_mav(conn, _pv(b"X", 5.0))
-    assert (acks()[-1]["id"], acks()[-1]["ok"]) == ("s2", True)
-
-
-# --- the flight log's writer thread ---------------------------------------------
-
-def test_a_non_disk_error_disables_the_log_visibly(tmp_path):
-    from gs.flightlog import FlightLog
-    log = FlightLog(tmp_path).start()
-
-    class Closed:
-        def write(self, *_a): raise ValueError("I/O operation on closed file.")
-        def flush(self): pass
-        def tell(self): return 0
-        def close(self): pass
-        def fileno(self): return -1
-
-    log._fh = Closed()
-    log.write(b"\xfd" + bytes(20))
-    deadline = time.time() + 2
-    while log.enabled and time.time() < deadline:
-        time.sleep(0.02)
-    assert not log.enabled and "closed file" in (log.error or "")
-    assert log._thread.is_alive(), "the writer thread died instead of reporting"
-    log.stop()
-
-
-# --- relay uplink backpressure ----------------------------------------------------
-
-def test_relay_holds_telemetry_back_while_the_uplink_is_backlogged(monkeypatch):
+def test_relay_holds_telemetry_back_while_the_uplink_is_backlogged():
     sent = []
 
     class Transport:
@@ -374,50 +232,141 @@ def test_relay_holds_telemetry_back_while_the_uplink_is_backlogged(monkeypatch):
     assert sent[-1] == '{"type":"telemetry","n":1}'
 
 
+# --- the mission protocol on a shared link --------------------------------------
+
+HOST = 100      # the AircraftSim host's sysid on thror
+
+
+def _mmsg(mtype: str, target_system: int = 0, **fields):
+    return msg(mtype, target_system=target_system, target_component=0,
+               mission_type=m.MAV_MISSION_TYPE_MISSION, **fields)
+
+
+def _item(seq: int, target_system: int = 0):
+    return _mmsg("MISSION_ITEM_INT", target_system, seq=seq, command=m.MAV_CMD_NAV_WAYPOINT,
+                 frame=6, param1=0.0, param2=0.0, param3=0.0, param4=0.0,
+                 x=374000000, y=-1221500000, z=120.0)
+
+
+def _pulling():
+    b, emitted, conn = rig()
+    b._mission_queue.put({"kind": "pull", "id": "p", "mtype": m.MAV_MISSION_TYPE_MISSION,
+                          "rtype": "mission", "ack_type": "mission_ack"})
+    b._service_missions(conn)
+    return b, emitted, conn
+
+
+def test_host_mission_request_is_not_answered_during_our_upload():
+    """MEASURED on thror's shared HITL link: 11 host uploads' MISSION_REQUESTs reached gs."""
+    b, emitted, conn = rig()
+    push(b, conn, "u", mtype=m.MAV_MISSION_TYPE_MISSION)
+    b._on_mav(conn, _mmsg("MISSION_REQUEST_INT", HOST, seq=0))
+    assert not conn.mav.of("mission_item_int_send")
+    b._on_mav(conn, _mmsg("MISSION_ACK", HOST, type=m.MAV_MISSION_ACCEPTED))
+    assert b._mission is not None, "the host's MISSION_ACK finished our upload"
+
+
+def test_host_readback_items_do_not_fill_ours():
+    b, emitted, conn = _pulling()
+    b._on_mav(conn, _mmsg("MISSION_COUNT", HOST, count=1))
+    b._on_mav(conn, _item(0, HOST))
+    assert b._mission["count"] is None and b._mission["items"] == {}
+
+
+def test_download_ignores_items_before_count_and_past_it():
+    b, emitted, conn = _pulling()
+    b._on_mav(conn, _item(0))                    # before MISSION_COUNT
+    b._on_mav(conn, _mmsg("MISSION_COUNT", count=2))
+    b._on_mav(conn, _item(0))
+    b._on_mav(conn, _item(5))                    # past count
+    assert broadcasts(emitted, "mission") == [], "declared complete with item 1 missing"
+    b._on_mav(conn, _item(1))
+    (rb,) = broadcasts(emitted, "mission")
+    assert rb["count"] == 2 and len(rb["items"]) == 2
+
+
+# --- the daemon's own log ---------------------------------------------------------
+
+def test_log_lines_are_stamped_once_each():
+    sink = io.StringIO()
+    out = _StampedLines(sink)
+    print("[gs] one", file=out)
+    print("[gs] two\n[gs] three", file=out)
+    lines = sink.getvalue().splitlines()
+    assert len(lines) == 3
+    assert all(l[4] == "-" and l[10] == "T" and l[19:21] == " [" for l in lines), lines
+
+
+# --- a second set of the same parameter -----------------------------------------
+
+def test_a_superseded_param_set_is_answered_and_its_echo_is_not_a_rejection():
+    b, emitted, conn = rig()
+    for sid, v in (("s1", 4.0), ("s2", 5.0)):
+        b._param_queue.put({"kind": "set", "id": sid, "name": "X", "value": v, "ptype": 9})
+        b._service_params(conn)
+    acks = lambda: emitted_by(emitted, "_emit_param_ack")
+    assert [(a["id"], a["ok"]) for a in acks()] == [("s1", False)]
+    assert "superseded" in acks()[0]["text"]
+    b._param_set_pending["X"]["tries"] = 1
+    b._on_mav(conn, pvalue(b"X", 4.0))            # the FIRST set's echo
+    assert len(acks()) == 1 and "X" in b._param_set_pending
+    b._on_mav(conn, pvalue(b"X", 5.0))
+    assert (acks()[-1]["id"], acks()[-1]["ok"]) == ("s2", True)
+
+
+# --- the flight log's writer thread ---------------------------------------------
+
+def test_a_non_disk_error_disables_the_log_visibly(tmp_path):
+    log = FlightLog(tmp_path).start()
+
+    def closed(*_a):
+        raise ValueError("I/O operation on closed file.")
+
+    log._fh = SimpleNamespace(write=closed, flush=lambda: None, tell=lambda: 0,
+                              close=lambda: None, fileno=lambda: -1)
+    log.write(b"\xfd" + bytes(20))
+    deadline = time.time() + 2
+    while log.enabled and time.time() < deadline:
+        time.sleep(0.02)
+    assert not log.enabled and "closed file" in (log.error or "")
+    assert log._thread.is_alive(), "the writer thread died instead of reporting"
+    log.stop()
+
+
 # --- a reply after the timeout ----------------------------------------------------
 
-def _timed_out_arm(monkeypatch):
+@pytest.fixture
+def timed_out_arm(monkeypatch):
+    """An arm whose every send went unanswered, and so timed out."""
     monkeypatch.setattr(bridgemod, "CMD_RETRY_MS", 0)
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    arm = m.MAV_CMD_COMPONENT_ARM_DISARM
-    b._cmd_queue.put({"id": "arm", "mav_cmd": arm, "params": [1] + [0] * 6})
+    b, emitted, conn = rig()
+    b._cmd_queue.put({"id": "arm", "mav_cmd": ARM, "params": ARM_ON})
     for _ in range(bridgemod.CMD_MAX_TRIES + 1):
         b._service_commands(conn)
     assert _results(emitted)[-1]["text"] == "timeout"
-    return b, emitted, conn, arm
+    command(b, conn, "arm2", ARM, ARM_ON)
+    return b, emitted, conn
 
 
-def test_a_late_reply_is_told_to_the_operator_not_given_to_the_next_command(monkeypatch):
-    b, emitted, conn, arm = _timed_out_arm(monkeypatch)
-    b._cmd_queue.put({"id": "arm2", "mav_cmd": arm, "params": [1] + [0] * 6})
-    b._service_commands(conn)
-    b._on_mav(conn, _ack(arm, m.MAV_RESULT_ACCEPTED))       # the first arm, late
+def test_a_late_reply_is_told_to_the_operator_not_given_to_the_next_command(timed_out_arm):
+    b, emitted, conn = timed_out_arm
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED))       # the first arm, late
     assert "arm2" in b._pending
-    notes = [json.loads(a[0]) for name, a in emitted
-             if name == "_do_broadcast" and a[1] == "statustext"]
+    notes = broadcasts(emitted, "statustext")
     assert notes and "late reply to MAV_CMD_COMPONENT_ARM_DISARM" in notes[-1]["text"]
-    b._on_mav(conn, _ack(arm, m.MAV_RESULT_ACCEPTED))       # arm2's own
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED))       # arm2's own
     assert _results(emitted)[-1]["id"] == "arm2" and _results(emitted)[-1]["ok"] is True
 
 
-def test_lost_replies_cost_the_retry_one_resend_not_its_outcome(monkeypatch):
-    b, emitted, conn, arm = _timed_out_arm(monkeypatch)    # its ACKs were LOST
-    b._cmd_queue.put({"id": "arm2", "mav_cmd": arm, "params": [1] + [0] * 6})
-    b._service_commands(conn)
-    b._on_mav(conn, _ack(arm, m.MAV_RESULT_ACCEPTED))       # arm2's 1st: swallowed
+def test_lost_replies_cost_the_retry_one_resend_not_its_outcome(timed_out_arm):
+    b, emitted, conn = timed_out_arm                        # the first arm's ACKs were LOST
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED))       # arm2's 1st: swallowed
     b._service_commands(conn)                               # resend
-    b._on_mav(conn, _ack(arm, m.MAV_RESULT_ACCEPTED))
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED))
     assert _results(emitted)[-1]["id"] == "arm2" and _results(emitted)[-1]["ok"] is True
 
 
 # --- event metadata from the vehicle (MAVLink FTP) --------------------------------
-
-import lzma
-import struct as _struct
-from gs import ftp as ftpmod
-from test_events import FIX, FRAME_REFUSAL
-
 
 class FakePx4Ftp:
     """PX4's mavlink_ftp.cpp semantics: reply seq = request seq + 1, a resent
@@ -433,7 +382,7 @@ class FakePx4Ftp:
 
     def _reply(self, seq, opcode, req_op, data=b"", offset=0):
         # PayloadHeader: seq, session, opcode, size, req_opcode, burst_complete, pad, offset
-        head = _struct.pack("<HBBBBBxI", seq + 1, 0, opcode, len(data), req_op, 0, offset)
+        head = struct.pack("<HBBBBBxI", seq + 1, 0, opcode, len(data), req_op, 0, offset)
         return (head + data).ljust(ftpmod.PAYLOAD_LEN, b"\0")
 
     def handle(self, req: bytes) -> bytes | None:
@@ -449,7 +398,7 @@ class FakePx4Ftp:
                 out = self._reply(seq, ftpmod.RSP_NAK, op, bytes([10]))
             else:
                 self.fd = self.files[path]
-                out = self._reply(seq, ftpmod.RSP_ACK, op, _struct.pack("<I", len(self.fd)))
+                out = self._reply(seq, ftpmod.RSP_ACK, op, struct.pack("<I", len(self.fd)))
         elif op == ftpmod.OP_READ:
             chunk = self.fd[offset:offset + size] if self.fd is not None else b""
             out = (self._reply(seq, ftpmod.RSP_ACK, op, chunk, offset) if chunk
@@ -501,9 +450,9 @@ def test_ftp_failure_after_open_closes_the_session():
     job = ftpmod.FtpRead("/x")
     job.request(0)
     job.reply(srv.handle(job._sent))                        # opened
-    srv.handle = (lambda real: (lambda req: None if ftpmod.parse(req)[2] == ftpmod.OP_READ
-                                else real(req)))(srv.handle)  # reads vanish
-    job = _run(job, srv)
+    real = srv.handle
+    srv.handle = lambda req: None if ftpmod.parse(req)[2] == ftpmod.OP_READ else real(req)
+    job = _run(job, srv)                                    # reads vanish
     assert job.state == "failed" and "no reply to read" in job.error
     assert srv.fd is None, "PX4's one session is still held"
 
@@ -511,11 +460,21 @@ def test_ftp_failure_after_open_closes_the_session():
 def test_ftp_ignores_a_reply_that_is_not_ours():
     job = ftpmod.FtpRead("/x")
     job.request(0)
-    job.reply(ftpmod.payload(99, ftpmod.RSP_ACK, size=4, data=_struct.pack("<I", 5)))
+    job.reply(ftpmod.payload(99, ftpmod.RSP_ACK, size=4, data=struct.pack("<I", 5)))
     assert job.state == "open" and job.size is None
 
 
-def _ftp_conn(srv, b):
+def _ftp_bridge(monkeypatch, files, explicit=False, **srv_kw):
+    """A bridge with a locked vehicle whose FTP requests are answered by a FakePx4Ftp."""
+    if explicit:
+        monkeypatch.setenv("GS_EVENTS_META", str(FIX))
+    else:
+        monkeypatch.setattr(bridgemod, "find_metadata", lambda explicit=None: None)
+        monkeypatch.delenv("GS_EVENTS_META", raising=False)
+    b = Bridge()
+    assert explicit or b._events is None
+    b._vehicle = (1, 1)
+    srv = FakePx4Ftp(files, **srv_kw)
     sent = []
 
     class Mav:
@@ -523,106 +482,74 @@ def _ftp_conn(srv, b):
             sent.append((tsys, tcomp))
             rep = srv.handle(bytes(payload))
             if rep is not None:
-                msg = SimpleNamespace(target_network=0, target_system=bridgemod.GCS_SYSTEM,
-                                      target_component=bridgemod.GCS_COMPONENT, payload=list(rep))
-                msg.get_type = lambda: "FILE_TRANSFER_PROTOCOL"
-                msg.get_srcSystem = lambda: 1
-                msg.get_srcComponent = lambda: 1
-                b._on_mav_protocol(conn, 0, "FILE_TRANSFER_PROTOCOL", msg)
+                reply = msg("FILE_TRANSFER_PROTOCOL", target_network=0, payload=list(rep),
+                            target_system=bridgemod.GCS_SYSTEM,
+                            target_component=bridgemod.GCS_COMPONENT)
+                b._on_mav_protocol(conn, 0, "FILE_TRANSFER_PROTOCOL", reply)
 
         def __getattr__(self, name):
             return lambda *a, **k: None
 
     conn = SimpleNamespace(mav=Mav())
-    return conn, sent
+    clock = [0]
+    monkeypatch.setattr(bridgemod, "_mono_ms", lambda: clock[0])
+
+    def service(turns, until=lambda: False):
+        for _ in range(turns):
+            b._service_event_metadata(conn)
+            clock[0] += 300
+            if until():
+                break
+    return b, sent, clock, service
 
 
 def test_gs_reads_the_vehicles_metadata_and_decodes_with_it(monkeypatch):
-    monkeypatch.setattr(bridgemod, "find_metadata", lambda explicit=None: None)
-    monkeypatch.delenv("GS_EVENTS_META", raising=False)
-    b = Bridge()
-    assert b._events is None
-    b._vehicle = (1, 1)
-    srv = FakePx4Ftp({bridgemod.EVENTS_META_FTP_PATH: lzma.compress(FIX.read_bytes())}, drop_every=4)
-    conn, sent = _ftp_conn(srv, b)
-    clock = [0]
-    monkeypatch.setattr(bridgemod, "_mono_ms", lambda: clock[0])
-    for _ in range(400):
-        b._service_event_metadata(conn)
-        clock[0] += 300
-        if b._events is not None:
-            break
+    files = {bridgemod.EVENTS_META_FTP_PATH: lzma.compress(FIX.read_bytes())}
+    b, sent, _, service = _ftp_bridge(monkeypatch, files, drop_every=4)
+    service(400, until=lambda: b._events is not None)
     assert b._events_source == "vehicle" and sent[0] == (1, 1)
     assert b._events.decode(FRAME_REFUSAL)["event"] == "navigator_mis_land_missing"
 
 
 def test_an_explicit_metadata_file_is_never_overridden(monkeypatch):
-    monkeypatch.setenv("GS_EVENTS_META", str(FIX))
-    b = Bridge()
-    b._vehicle = (1, 1)
-    srv = FakePx4Ftp({})
-    conn, sent = _ftp_conn(srv, b)
-    b._service_event_metadata(conn)
+    b, sent, _, service = _ftp_bridge(monkeypatch, {}, explicit=True)
+    service(1)
     assert sent == [] and b._events_source == "explicit"
 
 
 def test_a_corrupt_transfer_is_rejected_and_retried_later(monkeypatch):
-    monkeypatch.setattr(bridgemod, "find_metadata", lambda explicit=None: None)
-    monkeypatch.delenv("GS_EVENTS_META", raising=False)
-    b = Bridge()
-    b._vehicle = (1, 1)
     good = lzma.compress(FIX.read_bytes())
-    srv = FakePx4Ftp({bridgemod.EVENTS_META_FTP_PATH: good[:-40] + bytes(40)})
-    conn, _ = _ftp_conn(srv, b)
-    clock = [0]
-    monkeypatch.setattr(bridgemod, "_mono_ms", lambda: clock[0])
-    for _ in range(100):
-        b._service_event_metadata(conn)
-        clock[0] += 300
+    files = {bridgemod.EVENTS_META_FTP_PATH: good[:-40] + bytes(40)}
+    b, _, clock, service = _ftp_bridge(monkeypatch, files)
+    service(100)
     assert b._events is None and b._meta_failures == 1
     assert b._meta_next_try_ms > clock[0], "retried immediately instead of backing off"
 
 
 # --- a mode command is judged by the mode, not the ACK ---------------------------
 
-AUTO_LOITER = (4 << 16) | (3 << 24)
-AUTO_MISSION = (4 << 16) | (4 << 24)
-
-
 def _hb(custom_mode: int):
-    ns = SimpleNamespace(type=m.MAV_TYPE_FIXED_WING, autopilot=m.MAV_AUTOPILOT_PX4,
-                         base_mode=128 | 1, custom_mode=custom_mode,
-                         system_status=m.MAV_STATE_ACTIVE, mavlink_version=3)
-    ns.get_type = lambda: "HEARTBEAT"
-    ns.get_srcSystem = lambda: 1
-    ns.get_srcComponent = lambda: 1
-    return ns
+    return heartbeat(base_mode=128 | 1, custom_mode=custom_mode, mavlink_version=3)
 
 
-def _text(severity: int, text: str):
-    ns = SimpleNamespace(severity=severity, text=text, id=0, chunk_seq=0)
-    ns.get_type = lambda: "STATUSTEXT"
-    ns.get_srcSystem = lambda: 1
-    ns.get_srcComponent = lambda: 1
-    return ns
-
-
-def _set_mission(b, conn):
-    b._cmd_queue.put({"id": "s1", "mav_cmd": m.MAV_CMD_DO_SET_MODE,
-                      "params": [float(m.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED), 4, 4, 0, 0, 0, 0]})
-    b._service_commands(conn)
+@pytest.fixture
+def mode_switch():
+    """A set_mode to AUTO.MISSION that PX4 has ACKed as accepted."""
+    b, emitted, conn = rig()
+    command(b, conn, "s1", m.MAV_CMD_DO_SET_MODE,
+            [float(m.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED), 4, 4, 0, 0, 0, 0])
     b._on_mav(conn, _ack(m.MAV_CMD_DO_SET_MODE, m.MAV_RESULT_ACCEPTED))
+    return b, emitted, conn
 
 
-def test_an_accepted_mode_switch_that_px4_then_refuses_is_reported_as_refused(monkeypatch):
-    """MEASURED on PX4 1.16 SITL: ACCEPTED, then "Switching to Mission is
-    currently not available", and the vehicle stayed in AUTO.LOITER."""
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    _set_mission(b, conn)
+def test_an_accepted_mode_switch_that_px4_then_refuses_is_reported_as_refused(mode_switch, monkeypatch):
+    """MEASURED on PX4 1.16 SITL: ACCEPTED, then "Switching to Mission is currently not
+    available", and the vehicle stayed in AUTO.LOITER."""
+    b, emitted, conn = mode_switch
     first = _results(emitted)[-1]
     assert first["final"] is False and "waiting for AUTO.MISSION" in first["text"]
-    b._on_mav(conn, _text(m.MAV_SEVERITY_CRITICAL, "Switching to Mission is currently not available"))
+    b._on_mav(conn, msg("STATUSTEXT", severity=m.MAV_SEVERITY_CRITICAL, id=0, chunk_seq=0,
+                        text="Switching to Mission is currently not available"))
     b._on_mav(conn, _hb(AUTO_LOITER))
     monkeypatch.setattr(bridgemod, "MODE_VERIFY_MS", 0)
     b._mode_verify["s1"]["until"] = 0
@@ -632,10 +559,8 @@ def test_an_accepted_mode_switch_that_px4_then_refuses_is_reported_as_refused(mo
     assert "stayed in AUTO.LOITER" in verdict["text"] and "not available" in verdict["text"]
 
 
-def test_a_mode_switch_is_confirmed_by_the_heartbeat(monkeypatch):
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    _set_mission(b, conn)
+def test_a_mode_switch_is_confirmed_by_the_heartbeat(mode_switch):
+    b, emitted, conn = mode_switch
     b._on_mav(conn, _hb(AUTO_LOITER))
     assert "s1" in b._mode_verify                       # not yet
     b._on_mav(conn, _hb(AUTO_MISSION))
@@ -644,54 +569,42 @@ def test_a_mode_switch_is_confirmed_by_the_heartbeat(monkeypatch):
     assert b._mode_verify == {}
 
 
-def test_arm_is_still_answered_by_its_ack(monkeypatch):
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    b._cmd_queue.put({"id": "a", "mav_cmd": m.MAV_CMD_COMPONENT_ARM_DISARM, "params": [1] + [0] * 6})
-    b._service_commands(conn)
-    b._on_mav(conn, _ack(m.MAV_CMD_COMPONENT_ARM_DISARM, m.MAV_RESULT_ACCEPTED))
+def test_arm_is_still_answered_by_its_ack():
+    b, emitted, conn = rig()
+    command(b, conn, "a", ARM, ARM_ON)
+    b._on_mav(conn, _ack(ARM, m.MAV_RESULT_ACCEPTED))
     assert _results(emitted)[-1]["ok"] is True and b._mode_verify == {}
 
 
 # --- a param refresh that PX4 cuts short (it was still booting) -------------------
 
 def test_a_cut_short_list_is_requested_again_then_filled_in_wide_batches(monkeypatch):
-    """MEASURED: gs up before PX4 booted; PX4 answered the list with a fragment
-    and 20-reads-per-quiet-sweep took 72 s to fill a table that floods in 0.8 s."""
+    """MEASURED: gs up before PX4 booted; PX4 answered the list with a fragment and
+    20-reads-per-quiet-sweep took 72 s to fill a table that floods in 0.8 s."""
     monkeypatch.setattr(bridgemod, "PARAM_GAP_QUIET_MS", 0)
-    b, emitted = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
+    b, emitted, conn = rig()
     b._param_queue.put({"kind": "refresh"})
     b._service_params(conn)
     for i in (64, 65, 66):                                  # the fragment
-        b._on_mav(conn, SimpleNamespace(param_id=f"P{i}".encode(), param_value=0.0, param_type=9,
-                                        param_index=i, param_count=955,
-                                        get_type=lambda: "PARAM_VALUE",
-                                        get_srcSystem=lambda: 1, get_srcComponent=lambda: 1))
+        b._on_mav(conn, pvalue(f"P{i}".encode(), 0.0, index=i, count=955))
     conn.mav.sent.clear()
     time.sleep(0.002)
     b._service_params(conn)
-    assert [n for n, _ in conn.mav.sent] == ["param_request_list_send"], "re-list first"
+    assert conn.mav.names() == ["param_request_list_send"], "re-list first"
     conn.mav.sent.clear()
     time.sleep(0.002)
     b._service_params(conn)                                 # it was cut short again
-    reads = [a for n, a in conn.mav.sent if n == "param_request_read_send"]
-    assert len(reads) == bridgemod.PARAM_GAP_READS and not any(
-        n == "param_request_list_send" for n, _ in conn.mav.sent), "re-list only once"
+    assert len(conn.mav.of("param_request_read_send")) == bridgemod.PARAM_GAP_READS
+    assert "param_request_list_send" not in conn.mav.names(), "re-list only once"
 
 
 # --- where the aircraft is, and where it goes home to ------------------------------
 
-def test_landed_state_and_home_reach_the_frame(monkeypatch):
-    b, _ = _bridge_with_loop(monkeypatch)
-    conn = FakeConn()
-    ess = SimpleNamespace(landed_state=2, vtol_state=0, get_type=lambda: "EXTENDED_SYS_STATE",
-                          get_srcSystem=lambda: 1, get_srcComponent=lambda: 1)
-    home = SimpleNamespace(latitude=374000521, longitude=-1221501917, altitude=865500,
-                           get_type=lambda: "HOME_POSITION",
-                           get_srcSystem=lambda: 1, get_srcComponent=lambda: 1)
+def test_landed_state_and_home_reach_the_frame():
+    b, _, conn = rig()
+    ess = msg("EXTENDED_SYS_STATE", landed_state=2, vtol_state=0)
     b._on_mav(conn, ess)
-    b._on_mav(conn, home)
+    b._on_mav(conn, msg("HOME_POSITION", latitude=374000521, longitude=-1221501917, altitude=865500))
     assert b.latest["landedState"] == "in_air"
     assert (b.latest["homeLat"], b.latest["homeLon"], b.latest["homeAlt"]) == \
         (37.4000521, -122.1501917, 865.5)

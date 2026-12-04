@@ -1,11 +1,10 @@
 import { describe, it, expect } from "vitest";
 
-import { distanceM, preflightChecks, preflightVerdict, type PreflightInput } from "@/lib/preflight";
+import { preflightChecks, preflightVerdict, type PreflightInput } from "@/lib/preflight";
+import { distanceM } from "@/lib/flightGeometry";
 import type { TelemetryFrame } from "@/types/app";
 
-// Pre-arm is advisory, but an advisory that says GO wrongly is worse than none:
-// the operator stops looking. So the rule pinned hardest is that "unknown" and
-// "stale" never read as go.
+// An advisory that says GO wrongly is worse than none: "unknown" and "stale" never read as go.
 
 const READY: TelemetryFrame = {
 	t: 0, connected: true, linkState: "alive",

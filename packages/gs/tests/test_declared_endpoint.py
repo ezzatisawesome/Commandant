@@ -1,16 +1,12 @@
-"""The vehicle link is declared, never hunted for (endpoint.py).
-
-`--mavlink auto` used to probe every serial device and take the first that
-heartbeat. On 2026-12-03 it opened a Pixhawk's USB port out from under the
-simulator bridge that owned it: its "in use" check read /proc, which a Mac does
-not have, and counted unknown as free.
-"""
+"""The vehicle link is declared, never hunted for (endpoint.py). On 2026-12-03 `--mavlink auto`
+opened a Pixhawk's USB port out from under the simulator bridge: no /proc on a Mac = "free"."""
 
 from __future__ import annotations
 
 import os
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +14,11 @@ from gs import bridge as bridgemod
 from gs import endpoint
 from gs.__main__ import main
 from gs.bridge import Bridge
+
+
+def _conn(*_a):
+    """A link that accepts writes."""
+    return type("C", (), {"write": lambda self, b: 0})()
 
 
 def _run_main(monkeypatch, *argv: str, env: str | None = None) -> int:
@@ -78,9 +79,8 @@ def test_an_endpoint_from_the_environment_is_a_declaration(monkeypatch):
 
 def test_a_held_port_at_start_under_a_service_manager_waits_instead_of_exiting(
         monkeypatch, capsys, one_serial_device):
-    """gs.service restarts gs 2 s after any exit. Exiting on a held port was a
-    restart loop with the reason only in the journal: with --wait-for-port gs
-    starts, and the open waits and tells the consoles why, as a reopen does."""
+    """gs.service restarts gs 2 s after any exit: exiting on a held port was a restart loop
+    with the reason only in the journal. With --wait-for-port the open waits and says why."""
     started = []
     monkeypatch.setattr(sys, "argv", ["gs", "--vehicle", "mavlink", "--no-log", "--wait-for-port",
                                       "--mavlink", f"serial:{one_serial_device}:115200"])
@@ -92,8 +92,7 @@ def test_a_held_port_at_start_under_a_service_manager_waits_instead_of_exiting(
     monkeypatch.setattr(bridgemod, "LINK_REOPEN_MIN_S", 0.001)
     answers = [([(4242, "jsbsim_bridge")], []), ([], [])]
     monkeypatch.setattr(endpoint, "device_check", lambda d, *a, **k: answers.pop(0))
-    monkeypatch.setattr(bridgemod, "open_connection",
-                        lambda e, baud: type("C", (), {"write": lambda self, b: 0})())
+    monkeypatch.setattr(bridgemod, "open_connection", _conn)
     b, said = Bridge(mavlink_endpoint=started[0]), []
     b._broadcast = said.append
     b._open_with_retry()
@@ -101,7 +100,6 @@ def test_a_held_port_at_start_under_a_service_manager_waits_instead_of_exiting(
 
 
 def test_gs_unit_template_declares_the_vehicle_and_waits_for_the_port():
-    from pathlib import Path
     env = (Path(__file__).parents[2] / "cli/commandant_cli/templates/gs.env").read_text()
     assert "\nGS_VEHICLE=mavlink\n" in env and "\nGS_WAIT_FOR_PORT=1\n" in env
 
@@ -184,6 +182,7 @@ def test_a_process_whose_fds_cannot_be_read_is_unchecked_not_free(tmp_path, monk
     b._broadcast = lambda obj: (said.append(obj), real(obj))[1]
     b._open_with_retry()
     b._open_with_retry()                                # a reopen: not said twice
+    b.flight_log.flush_events()
     link = [json.loads(l) for l in b.flight_log.events_path.read_text().splitlines()
             if '"kind":"link"' in l]
     b.flight_log.stop()
@@ -231,8 +230,7 @@ def test_macos_asks_lsof_about_both_nodes_of_the_port(tmp_path):
 
 def test_a_reopen_opens_the_declared_endpoint_again_and_nothing_else(monkeypatch):
     opened = []
-    monkeypatch.setattr(bridgemod, "open_connection",
-                        lambda e, baud: opened.append(e) or type("C", (), {"write": lambda self, b: 0})())
+    monkeypatch.setattr(bridgemod, "open_connection", lambda e, baud: opened.append(e) or _conn())
     b = Bridge(mavlink_endpoint="udpin:127.0.0.1:1")
     b.last_mav_at = 5                   # the link had been delivering, then dropped
     for _ in range(3):
@@ -242,8 +240,7 @@ def test_a_reopen_opens_the_declared_endpoint_again_and_nothing_else(monkeypatch
 
 
 def test_a_reopen_does_not_take_a_port_someone_grabbed_meanwhile(monkeypatch, tmp_path):
-    """After a drop the port may have a new owner. gs waits, saying why, and
-    opens only once the holder has let go."""
+    """After a drop the port may have a new owner: gs waits, saying why, until it lets go."""
     monkeypatch.setattr(bridgemod, "LINK_REOPEN_MIN_S", 0.001)
     dev = tmp_path / "ttyACM0"
     dev.write_text("")
@@ -251,7 +248,7 @@ def test_a_reopen_does_not_take_a_port_someone_grabbed_meanwhile(monkeypatch, tm
     monkeypatch.setattr(endpoint, "device_check", lambda d: (holders.pop(0), []))
     opened, said = [], []
     monkeypatch.setattr(bridgemod, "open_connection",
-                        lambda e, baud: opened.append(len(holders)) or type("C", (), {"write": lambda self, b: 0})())
+                        lambda e, baud: opened.append(len(holders)) or _conn())
     b = Bridge(mavlink_endpoint=f"serial:{dev}:115200")
     b._broadcast = said.append
     b._open_with_retry()
@@ -268,6 +265,7 @@ def test_the_session_records_the_declared_endpoint_and_the_vehicle(tmp_path, mon
     b._record("session", text="gs started", endpoint=b.mavlink_endpoint)
     conn = b._open_with_retry()
     b._on_mav(conn, _heartbeat())
+    b.flight_log.flush_events()
     lines = [json.loads(l) for l in b.flight_log.events_path.read_text().splitlines()]
     b.flight_log.stop()
     assert [l["kind"] for l in lines] == ["session", "link", "link"]

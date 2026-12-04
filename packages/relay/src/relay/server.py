@@ -1,34 +1,13 @@
 """The relay: one publisher (the hub), many viewers (browsers).
 
-Design constraints, in priority order:
+1. No path from a viewer to the aircraft: nothing a viewer sends is parsed, and
+   the publisher socket is never written to. A viewer that sends is hung up on.
+2. A fresh page load is instant: the last frame of each kind is replayed.
+3. A slow viewer cannot affect the hub or other viewers: it is closed, and
+   reconnects to the retained state instead of a backlog.
+4. The hub authenticates with a bearer token; watching is open.
 
-1. **No path from a viewer to the aircraft.** Nothing in this process parses,
-   inspects or acts on anything a viewer sends, and the publisher socket is
-   never written to. This is structural; there is no "read-only mode" flag
-   that could be wrong.
-
-   What a viewer sends is *not* discarded by the transport -- an earlier
-   version of this docstring claimed it was, and that was false. websockets
-   parses inbound frames and queues them in the connection's assembler
-   whether or not anyone reads them, so the bytes sit in this process until
-   the queue fills and TCP backpressure stops the sender. Measured with the
-   old defaults (max_size 1 MiB, max_queue 16): eight viewers each sending
-   1 MiB messages parked ~20 MB *each*, on a 256 MB machine that allows 400
-   connections and asks viewers for no token. `_drop_slow_viewers` could not
-   see any of it, because it only looks at the *write* buffer.
-
-   The amount a viewer can park is therefore bounded by flow control, via
-   MAX_FRAME_BYTES x MAX_QUEUED_FRAMES below -- a few hundred KB, not 20 MB.
-   Still never interpreted; now also never large.
-
-2. **A fresh page load is instant.** The last frame of each kind is retained and
-   replayed to a new viewer, so a browser does not wait up to a second for the
-   next telemetry tick (the same trick as Guppi's last-value KV).
-3. **A slow viewer cannot affect the hub or other viewers.** Fan-out drops
-   frames for a backed-up socket rather than queueing without bound: telemetry
-   is state, not events, so the next frame supersedes the one dropped.
-4. **The hub authenticates; viewers do not.** Publishing requires a bearer
-   token. Watching is open (what is on screen is a plane flying, not secrets).
+The measured failure behind each limit is in README.md, "Limits".
 """
 
 from __future__ import annotations
@@ -40,37 +19,43 @@ import secrets
 import time
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request
 
-# Message kinds we retain for late joiners. `telemetry` is the 5 Hz frame; the
-# others are sparse events a new viewer still needs to render a correct screen.
-RETAINED = ("telemetry", "link", "mission", "vehicle_mission", "fence", "rally", "flight", "ops", "practice")
-
-# A viewer whose write buffer exceeds this is skipped for that frame (see 3).
-SLOW_VIEWER_BYTES = 256 * 1024
-
-# Inbound frame limits, applied to every connection (see constraint 1).
-#
-# `max_size` has to clear the largest thing the PUBLISHER legitimately sends,
-# because it applies to every connection and rejecting a publisher frame closes
-# the uplink. That is not the 5 Hz telemetry tick (a few hundred bytes) but a
-# retained `mission`: gs puts no cap on item count, and MEASURED at ~115 bytes
-# of JSON per waypoint, 500 items is 57 KiB and 1000 items is 114 KiB. A 64 KiB
-# limit would have taken the public feed down for any large plan, so this sits
-# well above the biggest plausible plan instead.
+# Kinds whose last frame is replayed to a late joiner. Anything else (statustext)
+# is an event: forwarded live, not retained.
+RETAINED = ("telemetry", "link", "mission", "vehicle_mission", "fence", "rally", "flight", "ops",
+            "practice")
+SLOW_VIEWER_BYTES = 256 * 1024  # unsent data beyond which a viewer is closed (3)
+# The inbound cap is on EVERY connection, so it must clear the hub's largest frame:
+# a retained `mission`, MEASURED at ~115 B per waypoint (1000 items = 114 KiB).
 MAX_FRAME_BYTES = 256 * 1024
-# The viewer bound is carried by the queue depth instead, which costs the
-# publisher nothing: it is read continuously, so its queue never builds.
-MAX_QUEUED_FRAMES = 1
-
-STALE_AFTER_S = 10.0  # no publisher frame for this long -> viewers told "lost"
+MAX_QUEUED_FRAMES = 1           # what an unread viewer can park: one frame, then TCP backpressure
+STALE_AFTER_S = 10.0            # no publisher frame for this long -> viewers told "lost"
+WATCHDOG_TICK_S = 1.0
 
 
-def _now_ms() -> int:
-    return int(time.time() * 1000)
+def _link(state: str, last_ms: int | None = None) -> str:
+    ms = int(time.time() * 1000) if last_ms is None else last_ms
+    return json.dumps({"type": "link", "state": state, "lastMsgMs": ms})
+
+
+def _unsent(ws: Any) -> int:
+    try:
+        return ws.transport.get_write_buffer_size()
+    except Exception:
+        return 0    # no transport to ask: unknown is not evidence of a slow viewer
+
+
+def _token(request: Request) -> str:
+    """The Authorization bearer token, else ?token= (which eases curl testing)."""
+    auth = request.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return (parse_qs(urlsplit(request.path).query).get("token") or [""])[0]
 
 
 class Relay:
@@ -78,240 +63,133 @@ class Relay:
         self.token = token
         self.host = host
         self.port = port
-
         self._viewers: set[ServerConnection] = set()
         self._publisher: ServerConnection | None = None
         self._retained: dict[str, str] = {}
         self._last_publish_at = 0.0
-        # Diagnostics, surfaced by /healthz.
-        self.frames_in = 0
-        # There used to be a `frames_dropped` beside this, incremented on the
-        # line next to `viewers_dropped` -- once per closed viewer. It counted
-        # viewers, not frames, so the two figures were always identical and
-        # neither one told you how many frames went undelivered. The relay
-        # cannot know that number (a closed socket's backlog is bytes in a
-        # kernel buffer, not countable frames), so rather than keep a
-        # plausible-looking counter that means nothing -- the exact problem the
-        # slow-viewer work existed to fix -- there is one counter, and its name
-        # matches what it counts.
+        self._stale = False     # the watchdog has said "lost" for the current publisher
+        self._closing: set[asyncio.Task] = set()
+        self.frames_in = 0      # these two are /healthz's diagnostics
         self.viewers_dropped = 0
 
     # --- fan-out -----------------------------------------------------------
+    def _close_later(self, ws: Any, code: int, reason: str) -> None:
+        """Close without awaiting: a backed-up or half-open socket takes the close
+        timeout to give up, and no frame waits on that. The task is held, or it
+        can be collected before it has run."""
+        task = asyncio.get_running_loop().create_task(ws.close(code=code, reason=reason))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
     def _drop_slow_viewers(self) -> int:
-        """Close viewers whose write buffer is running away, and return how many.
+        """Close viewers whose write buffer is running away; return how many.
+        `websockets.broadcast` has no backpressure: without this a phone on bad
+        cell data grows a buffer inside this process, and anyone can open one."""
+        slow = [ws for ws in self._viewers if _unsent(ws) > SLOW_VIEWER_BYTES]
+        for ws in slow:
+            self._viewers.discard(ws)
+            self._close_later(ws, 1013, "too slow")
+        if slow:
+            self.viewers_dropped += len(slow)
+            print(f"[relay] dropped {len(slow)} viewer(s) over {SLOW_VIEWER_BYTES} B of unsent data")
+        return len(slow)
 
-        Constraint 3 above said a slow viewer cannot affect the hub or other
-        viewers. It was implemented in a `_fan_out` helper that **nothing ever
-        called** -- every broadcast went through `websockets.broadcast`, so
-        SLOW_VIEWER_BYTES was dead code and the drop counter was permanently 0,
-        which made the /healthz figure meaningless as well.
-
-        That matters because `broadcast` is explicitly not flow-controlled. From
-        its own documentation: "pushes the message synchronously to all
-        connections even if their write buffers are overflowing. There's no
-        backpressure... messages will pile up in its write buffer until the
-        connection times out." This is the one component on the public
-        internet, viewers are unauthenticated, and it runs on a single small
-        machine -- so a phone on bad cell data watching a 5 Hz stream grows a
-        buffer inside this process, and anyone can open one.
-
-        `broadcast` is still the right primitive (one serialisation, no
-        awaiting, so no viewer can delay another). What was missing is getting
-        rid of a viewer that cannot keep up. Closing it is also the better
-        outcome for that viewer: it reconnects and gets the retained state,
-        which is a correct current screen, rather than a backlog of frames that
-        were superseded while they sat in a queue."""
-        dropped = 0
-        for ws in list(self._viewers):
-            transport = getattr(ws, "transport", None)
-            if transport is None:
-                continue
-            try:
-                buffered = transport.get_write_buffer_size()
-            except Exception:
-                continue
-            if buffered > SLOW_VIEWER_BYTES:
-                self._viewers.discard(ws)
-                self.viewers_dropped += 1
-                dropped += 1
-                # Fire-and-forget: closing must not delay the publisher's
-                # frame. Scheduled on the running loop rather than with
-                # ensure_future, which reaches for the "current" loop and is
-                # deprecated (and soon an error) when there isn't one -- the
-                # viewer is already out of the set, so having nowhere to
-                # schedule the close is not a reason to keep serving it.
-                try:
-                    asyncio.get_running_loop().create_task(
-                        ws.close(code=1013, reason="too slow"))
-                except RuntimeError:
-                    pass
-        if dropped:
-            print(f"[relay] dropped {dropped} viewer(s) over "
-                  f"{SLOW_VIEWER_BYTES} B of unsent data")
-        return dropped
-
-    async def _broadcast(self, payload: str) -> None:
+    def _broadcast(self, payload: str) -> None:
+        """One encode, no awaiting: no viewer can delay the hub or another viewer."""
         self._drop_slow_viewers()
         websockets.broadcast(self._viewers, payload)
 
+    def _announce(self, state: str) -> None:
+        self._retained["link"] = _link(state)
+        self._broadcast(self._retained["link"])
+
     # --- publisher (the hub) ----------------------------------------------
     async def _handle_publisher(self, ws: ServerConnection) -> None:
-        if self._publisher is not None:
-            # A second hub claiming the stream is almost always a stale socket
-            # from a reconnect; the newcomer wins and the old one is closed.
-            # Claim the slot BEFORE awaiting the old socket's close. Awaiting
-            # with `_publisher` set to None left a window in which a third
-            # connection saw the slot free, took it, and was then overwritten
-            # when this one resumed -- two hubs interleaving frames into one
-            # stream. Unreachable with a single hub, reachable with one
-            # reconnecting fast.
-            old, self._publisher = self._publisher, ws
-            await old.close(code=4000, reason="superseded by a new publisher")
-        self._publisher = ws
+        # A second hub is almost always the first one reconnecting: the newcomer
+        # takes the slot at once. The stale socket's close is not awaited (it is
+        # half-open, and the new hub's frames sat unread until it timed out).
+        old, self._publisher = self._publisher, ws
+        if old is not None:
+            self._close_later(old, 4000, "superseded by a new publisher")
+        # A new connection starts fresh: the hub resends its own `link`, and a
+        # "lost" said about the previous socket must not turn into an "alive" over it.
+        self._stale, self._last_publish_at = False, time.monotonic()
         print(f"[relay] publisher connected ({len(self._viewers)} viewers watching)")
         try:
             async for raw in ws:
+                if self._publisher is not ws:
+                    break       # superseded: its late frames must not interleave
                 if not isinstance(raw, str):
                     continue
                 self.frames_in += 1
                 self._last_publish_at = time.monotonic()
-                # Retain by kind for late joiners, then fan out verbatim. The
-                # relay does not interpret the payload beyond its `type`.
+                # Forwarded verbatim: only `type` is read, to retain by kind.
                 try:
                     kind = json.loads(raw).get("type")
                 except Exception:
                     continue
                 if kind in RETAINED:
                     self._retained[kind] = raw
-                elif kind == "statustext":
-                    pass  # events: forwarded live, not retained
-                await self._broadcast(raw)
+                self._broadcast(raw)
         except Exception as exc:
             print(f"[relay] publisher dropped: {exc!r}")
         finally:
             if self._publisher is ws:
+                # The flight is over. Retained state replayed to a later viewer
+                # would show an aircraft parked at its final position as live.
                 self._publisher = None
-                # The flight is over. DROP the retained state: keeping the last
-                # telemetry frame would mean the next viewer — possibly days later,
-                # possibly before a different flight — opens the page and sees an
-                # aircraft sitting at the previous flight's final position. Within a
-                # flight retention is what makes a page load instant; across flights
-                # it is stale data wearing a live aircraft's clothes.
                 self._retained.clear()
-                lost = json.dumps({"type": "link", "state": "lost", "lastMsgMs": _now_ms()})
-                self._retained["link"] = lost
-                await self._broadcast(lost)
-            print("[relay] publisher disconnected; retained state cleared")
+                self._announce("lost")
+                print("[relay] publisher disconnected; retained state cleared")
 
     # --- viewer (a browser) -------------------------------------------------
     async def _handle_viewer(self, ws: ServerConnection) -> None:
         self._viewers.add(ws)
         print(f"[relay] viewer connected ({len(self._viewers)} total)")
         try:
-            # Late-joiner bootstrap: the current state, before the next tick.
-            for kind in RETAINED:
-                payload = self._retained.get(kind)
-                if payload is not None:
-                    await ws.send(payload)
+            for kind in RETAINED:   # the current state, before the next tick
+                if kind in self._retained:
+                    await ws.send(self._retained[kind])
             if self._publisher is None and "link" not in self._retained:
-                # No hub has ever published here. (When one has and then left, the
-                # retained `link` already said "lost" — don't say it twice.)
-                await ws.send(json.dumps({"type": "link", "state": "lost", "lastMsgMs": 0}))
-            # A viewer has no inbound protocol, so the FIRST data frame one
-            # sends is already a protocol violation and the socket goes. The
-            # content is never looked at -- constraint 1 is untouched -- only
-            # the fact that something arrived.
-            #
-            # This replaced a bare `wait_closed()`, which held the socket open
-            # without reading it. Not reading is not the same as nothing
-            # arriving: websockets parses inbound frames into the connection's
-            # queue regardless, so an unread socket was a place to park memory
-            # inside this process (~20 MB per viewer, measured). Closing on
-            # first arrival caps it at one frame, and MAX_QUEUED_FRAMES stalls
-            # the sender on TCP backpressure meanwhile. Control frames (ping,
-            # pong, close) never reach here, so a browser that only answers
-            # pings is unaffected -- as is the view build, which refuses to
-            # transmit at its own send chokepoint.
+                await ws.send(_link("lost", 0))     # no hub has ever published here
+            # A viewer has no inbound protocol: its first data frame closes it,
+            # unread (1). Pings and pongs never reach here.
             async for _ in ws:
-                print("[relay] closing a viewer that sent data; viewers have "
-                      "no inbound protocol")
+                print("[relay] closing a viewer that sent data; viewers have no inbound protocol")
                 await ws.close(code=1003, reason="viewers do not send")
                 break
+        except websockets.ConnectionClosed:
+            pass    # gone without a close frame (a phone off cell data): not an error
         finally:
             self._viewers.discard(ws)
 
     # --- routing ------------------------------------------------------------
     async def _handler(self, ws: ServerConnection) -> None:
-        path = getattr(ws.request, "path", "/") if ws.request else "/"
-        if path.startswith("/publish"):
-            token = self._token_from(ws, path)
-            # Constant-time, and fail closed on an unset token. A timing attack
-            # across a WebSocket handshake is impractical -- network jitter
-            # dwarfs a string compare -- so this is hygiene rather than a
-            # measured hole. It is also free, and this is the one component
-            # exposed to the internet.
-            if not self.token or not secrets.compare_digest(token or "", self.token):
-                await ws.close(code=4003, reason="bad token")
-                return
-            await self._handle_publisher(ws)
-        else:
-            await self._handle_viewer(ws)
-
-    @staticmethod
-    def _token_from(ws: ServerConnection, path: str) -> str | None:
-        """Token from the Authorization header, else a ?token= query param (a
-        browser-less hub can set a header; the query form eases curl testing)."""
-        auth = ""
-        if ws.request is not None:
-            auth = ws.request.headers.get("Authorization", "") or ""
-        if auth.lower().startswith("bearer "):
-            return auth[7:].strip()
-        if "?" in path:
-            from urllib.parse import parse_qs, urlparse
-            qs = parse_qs(urlparse(path).query)
-            vals = qs.get("token")
-            if vals:
-                return vals[0]
-        return None
+        if not ws.request.path.startswith("/publish"):
+            return await self._handle_viewer(ws)
+        # Constant-time, on bytes (compare_digest raises on a non-ASCII str), and
+        # fail closed on an unset token.
+        given = _token(ws.request).encode()
+        if not self.token or not secrets.compare_digest(given, self.token.encode()):
+            return await ws.close(code=4003, reason="bad token")
+        await self._handle_publisher(ws)
 
     # --- staleness watchdog --------------------------------------------------
     async def _watchdog(self) -> None:
-        """If the publisher socket stays open but stops sending (a wedged hub, a
-        half-open TCP connection), viewers must still learn the link is stale."""
-        told = False
+        """A hub that holds its socket open but stops sending is not flying:
+        viewers are told "lost" and its last frame is no longer replayed. When it
+        resumes they are told "alive", because the hub sends `link` only when ITS
+        state (PX4 -> hub) changes, and "lost" would stand for the rest of the flight."""
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(WATCHDOG_TICK_S)
             if self._publisher is None or self._last_publish_at == 0.0:
                 continue
-            quiet = time.monotonic() - self._last_publish_at
-            if quiet > STALE_AFTER_S and not told:
-                told = True
-                # Same reasoning as a disconnect: a hub that holds its socket open
-                # but stops sending is not flying, so its last frame must not be
-                # replayed to someone who arrives later.
-                self._retained.pop("telemetry", None)
-                lost = json.dumps({"type": "link", "state": "lost", "lastMsgMs": _now_ms()})
-                self._retained["link"] = lost
-                await self._broadcast(lost)
-            elif quiet <= STALE_AFTER_S and told:
-                # Retract it. This used to only reset `told` and broadcast
-                # nothing, which left viewers showing "lost" over a moving
-                # aircraft for the rest of the flight: the hub emits a `link`
-                # frame only when ITS state transitions (gs/bridge.py), so when
-                # the uplink came back the hub resumed sending telemetry and no
-                # new `link` -- and the retained "lost" meant a fresh page load
-                # got the same wrong answer.
-                #
-                # Careful about whose link this is: the relay's staleness is
-                # about the hub->relay uplink, while the hub's own `link` state
-                # is about PX4->hub. Two different facts sharing one field, so
-                # whichever side spoke last wins; saying "alive" here only
-                # claims that the hub is reaching us again.
-                told = False
-                alive = json.dumps({"type": "link", "state": "alive",
-                                    "lastMsgMs": _now_ms()})
-                self._retained["link"] = alive
-                await self._broadcast(alive)
+            stale = time.monotonic() - self._last_publish_at > STALE_AFTER_S
+            if stale != self._stale:
+                self._stale = stale
+                if stale:
+                    self._retained.pop("telemetry", None)
+                self._announce("lost" if stale else "alive")
 
     # --- health ---------------------------------------------------------------
     def _health_body(self) -> str:
@@ -327,29 +205,17 @@ class Relay:
         })
 
     def _process_request(self, connection: ServerConnection, request: Request):
-        """Answer GET /healthz with plain HTTP instead of a WebSocket upgrade.
-
-        Two comments and a test name referred to "/healthz" while no such route
-        existed: `_handler` knew `/publish` and treated every other path as a
-        viewer, so an HTTP probe of /healthz got a WebSocket handshake failure
-        and the counters were unreachable in production. websockets' own
-        `process_request` hook is the supported way to do this -- returning a
-        Response here skips the upgrade entirely."""
-        path = request.path.split("?", 1)[0]
-        if path.rstrip("/") not in ("/healthz",):
+        """Answer GET /healthz with plain HTTP instead of a WebSocket upgrade."""
+        if request.path.split("?", 1)[0].rstrip("/") != "/healthz":
             return None
         response = connection.respond(HTTPStatus.OK, self._health_body() + "\n")
-        # respond() labels the body text/plain; it is JSON.
-        del response.headers["Content-Type"]
+        del response.headers["Content-Type"]    # respond() says text/plain; it is JSON
         response.headers["Content-Type"] = "application/json"
         return response
 
     async def serve_forever(self) -> None:
-        # Short ping cycle, which is the other half of the slow-viewer defence:
-        # websockets' own docs recommend keeping these low "to prevent excessive
-        # memory usage from slow connections", since a stalled socket is only
-        # reclaimed when its ping times out. 20 s each meant up to 40 s of a
-        # 5 Hz stream buffered per dead-but-unclosed viewer.
+        # A short ping cycle is the other half of (3): a stalled socket is only
+        # reclaimed when its ping times out, and 20 s each buffered 40 s of stream.
         async with serve(self._handler, self.host, self.port,
                          ping_interval=10, ping_timeout=10,
                          process_request=self._process_request,

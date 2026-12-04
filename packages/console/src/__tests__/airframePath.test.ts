@@ -3,13 +3,8 @@ import { describe, it, expect } from "vitest";
 import { AIRFRAME_FILE, airframeCandidates } from "@/lib/airframePath";
 
 describe("finding the airframe config", () => {
-	// The route used one path, `cwd/../AircraftSim/px4/rev6-artifacts/<file>`,
-	// correct when this package WAS the repo root. The monorepo move made cwd
-	// `packages/console`, so it resolved to `packages/AircraftSim/...` — and the
-	// sibling repo then renamed `rev6-artifacts` to `artifacts`. Two independent
-	// breakages, neither noticed, because the only symptom was a 404 the console
-	// swallowed: the ● changed-from-default markers stopped appearing and nothing
-	// said why.
+	// The one path broke twice (the monorepo move, then `rev6-artifacts` -> `artifacts`), unnoticed:
+	// the only symptom was a swallowed 404 and missing changed-from-default markers.
 	const CONSOLE_DIR = "/repo/Commandant/packages/console";
 
 	it("looks beside the monorepo, not inside packages/", () => {

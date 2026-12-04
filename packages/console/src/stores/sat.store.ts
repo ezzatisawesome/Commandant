@@ -35,19 +35,6 @@ export function updateSatById(_id: string, updatedElement: Satellite) {
   $satStore.set(newElements);
 }
 
-export function updateSatPropById(_id: string, key: keyof Satellite, value: Satellite[keyof Satellite]) {
-  const updatedElements = $satStore.get().map(element => {
-    if (element._id === _id) {
-      return {
-        ...element,
-        [key]: value
-      };
-    }
-    return element;
-  });
-  $satStore.set(updatedElements);
-}
-
 export function removeSatById(_id: string) {
   const newElements = $satStore.get().filter(element => element._id !== _id);
   $satStore.set(newElements);

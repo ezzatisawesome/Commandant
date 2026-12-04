@@ -1,23 +1,12 @@
-// The cloud field: where the cloud is, and how much of the sky it takes.
-//
-// The sky is drawn by a post-process (components/flight/cloudSky.ts) that
-// marches each pixel's ray through a slab of cloud. Noise computed in the
-// shader costs too much at 7x, where the whole frame is sky, so the field is
-// baked here once into a small tiling texture and the shader only looks it up.
-// Baked, not random: the same sky comes back every time.
-//
-// `cloudCover` from the sim is the fraction of the sky the cloud hides. The
-// threshold that gives that fraction is read off the very texture the shader
-// samples, so 0.3 means three tenths of the ground lies under cloud.
+// The cloud field, baked once into a small tiling texture (noise in the shader costs too much at 7x). The threshold for a `cloudCover`
+// is read off the same texture the shader samples, so 0.3 means three tenths of the ground lies under cloud.
 
 /** Texels along one side of the baked texture. */
 export const NOISE_PX = 256;
 
-/** Metres across one tile of each lookup. Incommensurate, so their sum does
- *  not repeat within the view; the shader uses the same numbers. */
+/** Metres across one tile of each lookup. Incommensurate, so their sum does not repeat within the view; same in the shader. */
 export const TILE_M = { mass: 7000, macro: 31000, detail: 2600 } as const;
-/** How much the macro field (clouds bunching into fields and gaps) moves the
- *  masses, and the billows at their edges. Same in the shader. */
+/** How much the macro field moves the masses, and the billows at their edges. Same in the shader. */
 export const MACRO_W = 0.5;
 export const DETAIL_W = 0.1;
 
@@ -50,8 +39,7 @@ function fbm(u: number, v: number, cells: number, octaves: number, seed: number)
 	return s / norm;
 }
 
-/** RGBA bytes, NOISE_PX square: R the cloud masses, G the macro field, B the
- *  billows, each stretched to fill 0..255. */
+/** RGBA bytes, NOISE_PX square: R the cloud masses, G the macro field, B the billows, each stretched to 0..255. */
 export function bakeNoise(px = NOISE_PX): Uint8ClampedArray {
 	const chans = [
 		{ cells: 6, octaves: 5, seed: 11 },
@@ -73,9 +61,7 @@ export function bakeNoise(px = NOISE_PX): Uint8ClampedArray {
 	return out;
 }
 
-/** The field's value at a ground point, m east/north of the field, exactly as
- *  the shader forms it (nearest texel rather than filtered: close enough to
- *  pick a threshold by). */
+/** The field's value at a ground point (m east/north), as the shader forms it but nearest texel: close enough to pick a threshold. */
 export function fieldAt(tex: Uint8ClampedArray, x: number, y: number, px = NOISE_PX): number {
 	const at = (m: number, ch: number, off: number) => {
 		const i = ((Math.floor((x / m + off) * px) % px) + px) % px;
@@ -86,8 +72,7 @@ export function fieldAt(tex: Uint8ClampedArray, x: number, y: number, px = NOISE
 		+ DETAIL_W * (at(TILE_M.detail, 2, 0) - 0.5);
 }
 
-/** Field values over a wide fixed sample of ground, sorted: the distribution a
- *  cover is read from. */
+/** Field values over a wide fixed sample of ground, sorted: the distribution a cover is read from. */
 export function fieldQuantiles(tex: Uint8ClampedArray, n = 4096): Float32Array {
 	const vals = new Float32Array(n);
 	let s = 12345;
@@ -110,9 +95,7 @@ export interface CloudLayer {
 	depthM: number;
 }
 
-/** The layer as the cover builds: a few fair-weather cumulus with high flat
- *  bases, growing deeper as they multiply, then lowering into a grey deck
- *  whose tops flatten as it closes in. */
+/** The layer as cover builds: a few high-based cumulus, deepening, then lowering into a grey deck with flat tops. */
 export function layerFor(cover: number): CloudLayer {
 	const c = Math.min(1, Math.max(0, cover));
 	const grow = Math.min(1, c / 0.6);
@@ -123,12 +106,10 @@ export function layerFor(cover: number): CloudLayer {
 	};
 }
 
-/** Seconds over which a change in cover settles: cloud comes over and clears
- *  like weather, not like a switch. About 95% there after three of these. */
+/** Seconds over which a change in cover settles; about 95% there after three of these. */
 export const COVER_EASE_S = 2;
 
-/** The cover to draw `dt` seconds on from `shown`, easing toward `target`;
- *  it lands exactly once it is too close to see the difference. */
+/** The cover to draw `dt` seconds on from `shown`, easing toward `target`; lands exactly once the difference is invisible. */
 export function easeCover(shown: number, target: number, dt: number): number {
 	const next = shown + (target - shown) * (1 - Math.exp(-Math.max(0, dt) / COVER_EASE_S));
 	return Math.abs(target - next) < 0.002 ? target : next;

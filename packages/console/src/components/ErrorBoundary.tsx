@@ -2,9 +2,7 @@
 
 import { Component, type ReactNode } from "react";
 
-// Last line of defence for the control panels: one render-time exception (a
-// field shape gs didn't promise, a bad frame) must degrade a single panel to a
-// retry card, never unmount the whole console mid-flight.
+// One render-time exception must degrade a single panel to a retry card, never unmount the whole console mid-flight.
 export class ErrorBoundary extends Component<
 	{ name: string; children: ReactNode },
 	{ error: Error | null }

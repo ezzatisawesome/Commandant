@@ -7,9 +7,9 @@ import { $hudFrame } from "@/stores/aircraft.store";
 import { $linkState } from "@/stores/link.store";
 import { $params, $paramProgress, $paramsStale } from "@/stores/params.store";
 import { $missionItems, $vehicleMission, missionMatchesVehicle } from "@/stores/mission.store";
-import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
+import { GROUP_STALE_MS, distanceM, groupAgeMs, isNum } from "@/lib/flightGeometry";
 import { heartbeatStaleMs } from "@/lib/strip";
-import { LANDED_LABEL, distanceM, preflightChecks, preflightVerdict } from "@/lib/preflight";
+import { LANDED_LABEL, preflightChecks, preflightVerdict } from "@/lib/preflight";
 
 // GPS fix-type labels (GPS_RAW_INT.fix_type).
 const GPS_FIX = ["NO GPS", "NO FIX", "2D", "3D", "DGPS", "RTK→", "RTK"];
@@ -17,8 +17,7 @@ const GPS_FIX = ["NO GPS", "NO FIX", "2D", "3D", "DGPS", "RTK→", "RTK"];
 function Chip({ label, ok, warn, text, title }: {
 	label: string; ok?: boolean; warn?: boolean; text: string; title?: string;
 }) {
-	// Green = healthy, amber = warn/unknown-ish, red = bad. `ok` wins; otherwise
-	// `warn` picks amber; else red.
+	// `ok` is green, else `warn` is amber, else red.
 	const color = ok ? "text-emerald-400 border-emerald-400/30"
 		: warn ? "text-amber-400 border-amber-400/30"
 		: "text-red-400 border-red-400/30";
@@ -31,27 +30,12 @@ function Chip({ label, ok, warn, text, title }: {
 	);
 }
 
-// Compact vehicle-health row: EKF, GPS (fix + sats), failsafe, and any battery
-// warning — the at-a-glance "is it safe to fly" strip. Fields come from gs
-// (SYS_STATUS / GPS_RAW_INT / EKF_STATUS_REPORT), merged into the telemetry frame.
-//
-// It lives pinned to the telemetry strip rather than inside a dock panel: "is it
-// safe to fly" is the one readout that must never need a click, and a click is
-// exactly what a dock panel costs. Layout-neutral on purpose — no margins or
-// rules of its own — so the host decides where the chips sit.
+// The "is it safe to fly" chips (EKF, GPS, failsafe, battery), pinned to the strip so they never need a click.
 export function HealthStrip() {
 	const f = useStore($hudFrame);
 	const linkState = useStore($linkState);
 
-	// A health chip whose source has STOPPED arriving must not read as healthy.
-	//
-	// These come from EKF_STATUS_REPORT, GPS_RAW_INT and SYS_STATUS, on their own
-	// schedules — and gs re-requests the extras after a vehicle reboot, so there
-	// is a window where the frame is fresh at 25 Hz and these are not arriving at
-	// all. The chips were drawn from whatever was last received, which means a
-	// green "EKF OK" for an estimator that stopped reporting minutes ago, on the
-	// one readout this file describes as never needing a click. Unknown is the
-	// honest answer there, and it is also the useful one: it says go and look.
+	// A chip whose stream stopped must not read healthy: after a vehicle reboot the frame is fresh but these are not.
 	const cold = (group: string): boolean => {
 		const age = groupAgeMs(f?.ages, group);
 		return isNum(age) && age > GROUP_STALE_MS;
@@ -65,8 +49,7 @@ export function HealthStrip() {
 	const sats = gpsCold ? undefined : f?.gpsSats;
 	const fsActive = f?.failsafe === true;
 	const hbStale = heartbeatStaleMs(linkState, f?.dataAgeMs) !== undefined;
-	// A battery warning is a latched bad state, so a stale one still warrants
-	// attention — but say that it is stale rather than presenting it as current.
+	// A stale battery warning is still shown (it is latched), but marked stale.
 	const batt = f?.batteryWarning ?? null;
 	const staleTitle = (secs: number) =>
 		`this stream stopped ${secs.toFixed(0)} s ago — the autopilot is not `
@@ -90,8 +73,7 @@ export function HealthStrip() {
 					: `${GPS_FIX[fix] ?? fix}${typeof sats === "number" ? ` ${sats}` : ""}`}
 				title={gpsCold ? staleTitle(groupAgeMs(f?.ages, "gps")! / 1000) : undefined}
 			/>
-			{/* Failsafe rides the heartbeat: with the link stale, "clear" is what it
-			    was, not what it is. An ACTIVE one stays red, and says it is old. */}
+			{/* Failsafe rides the heartbeat: on a stale link "clear" is not current, and an active one stays red. */}
 			<Chip label="FS" ok={f?.failsafe === false && !hbStale} warn={f?.failsafe === undefined || (hbStale && !fsActive)}
 				text={f?.failsafe === undefined ? "—" : fsActive ? (hbStale ? "ACTIVE (stale)" : "ACTIVE") : hbStale ? "stale" : "clear"}
 				title={hbStale ? "no heartbeat from the vehicle: this is the last failsafe state heard, not the current one" : undefined} />
@@ -114,8 +96,7 @@ export function HealthStrip() {
 	);
 }
 
-// Where RTL goes, and how far that is. Red when PX4 has none: an RTL then has
-// nowhere to return to, which is worth knowing before arming, not after.
+// Where RTL goes and how far that is; red when PX4 has no home.
 function HomeChip() {
 	const f = useStore($hudFrame);
 	if (!f) return null;
@@ -134,8 +115,7 @@ function HomeChip() {
 	);
 }
 
-// Pre-arm go/no-go (lib/preflight.ts). Advisory: PX4's arming checks decide.
-// Shown only while disarmed -- once armed the question has been answered.
+// Pre-arm go/no-go (lib/preflight.ts), shown only while disarmed. Advisory: PX4's arming checks decide.
 function PreArm() {
 	const [open, setOpen] = useState(false);
 	const frame = useStore($hudFrame);

@@ -3,17 +3,8 @@ import {
 	type FaultKind, type FaultTrigger, type PlannedFault,
 } from "@/lib/ops";
 
-// The practice faults as a script: one line per fault, written the way it
-// would be said in a briefing.
-//
-//   at 2:00    gust 8 m/s from 270 ramp 5s hold 30s   expect RTL within 30s
-//   at wp 3    gps loss 30s                            expect LOITER  -- PIC calls it
-//   by hand    link loss 45s
-//
-// A line is WHEN, then WHAT, then optionally `expect MODE [within Ns]`, a
-// "quoted name", and `-- a note for the crew`. `#` starts a comment. The plan
-// (OpsPlan.faults) stays the one source of truth; the script is just how it is
-// written down, and formatScript gives the same text back for a parsed plan.
+// The practice faults as a script, one per line: WHEN, WHAT, then optional `expect MODE [within Ns]`, a "quoted name"
+// and `-- note`, e.g. `at 2:00  gust 8 m/s from 270 ramp 5s hold 30s  expect RTL within 30s`. OpsPlan.faults stays the truth.
 
 export interface ScriptError { line: number; message: string }
 export interface ParsedScript { faults: PlannedFault[]; errors: ScriptError[] }
@@ -29,7 +20,7 @@ export const SCRIPT_KINDS: Record<FaultKind, { word: string; example: string; ar
 	link_loss: { word: "link loss", example: "by hand   link loss 45s   expect RTL within 30s", args: "for DUR (1..600 s)" },
 };
 
-// Mode names as people say them, to the PX4 names gs grades against.
+// Spoken mode names to the PX4 names gs grades against.
 const MODE_ALIASES: Record<string, string> = {
 	RTL: "AUTO.RTL", LOITER: "AUTO.LOITER", HOLD: "AUTO.LOITER", LAND: "AUTO.LAND", MISSION: "AUTO.MISSION",
 	AUTO: "AUTO.MISSION", POSITION: "POSCTL", ALTITUDE: "ALTCTL",
@@ -52,8 +43,7 @@ export function formatDuration(s: number): string {
 	return s >= 60 && s % 60 === 0 ? `${s / 60}min` : `${s}s`;
 }
 
-// Split a line into words, keeping a "quoted name" whole and gluing a unit to
-// the number before it ("8 m/s" -> "8m/s").
+// Split into words, keeping a "quoted name" whole and gluing a unit to its number ("8 m/s" is "8m/s").
 function words(text: string): string[] {
 	const out: string[] = [];
 	const re = /"([^"]*)"|(\S+)/g;
@@ -193,9 +183,7 @@ function parseLine(text: string, id: string): PlannedFault | null {
 	return fault;
 }
 
-/** The faults a script describes, and what is wrong with each line that does
- *  not parse. `ids` are reused in order, so editing a line keeps its fault's
- *  id (a running session's events are keyed by it). */
+/** The faults a script describes, and each bad line's problem. `ids` are reused in order: session events are keyed by them. */
 export function parseScript(text: string, ids: string[] = [], newId: () => string = randomId): ParsedScript {
 	const faults: PlannedFault[] = [];
 	const errors: ScriptError[] = [];
@@ -221,7 +209,6 @@ function whenText(t: FaultTrigger): string {
 	return `at ${tPlus(t.s).slice(2)}`;
 }
 
-/** One fault as a script line. */
 export function formatLine(f: PlannedFault): string {
 	const p = f.params;
 	const dur = (key: string) => (Number(p[key]) > 0 ? ` for ${formatDuration(Number(p[key]))}` : "");
@@ -268,12 +255,7 @@ export function describeFault(f: PlannedFault): string {
 	return `${when} · ${f.label ? `${f.label}: ` : ""}${what}${graded}`;
 }
 
-// --- slash commands -------------------------------------------------------------
-//
-// Breaking something live: `/` anywhere on the flight page, then a fault and,
-// if wanted, how hard. `/gust` alone fires a gust at its defaults; `/gust 12
-// from 90` says more. The words after the name are the same as in the script,
-// so there is one way to describe a fault, not two.
+// --- slash commands: `/gust` fires at defaults, `/gust 12 from 90` says more, in the script's own words ---
 
 export interface SlashCommand {
 	name: string;
@@ -298,8 +280,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 	{ name: "take", aliases: ["command", "control"], label: "Take command from another console", hint: "" },
 ];
 
-/** The commands that what has been typed could mean, best first: an exact name
- *  or alias, then names, then aliases, that start with it. */
+/** The commands the typed text could mean, best first: exact name or alias, then name prefixes, then alias prefixes. */
 export function matchCommands(typed: string): SlashCommand[] {
 	const w = typed.replace(/^\//, "").trim().split(/\s+/)[0].toLowerCase();
 	if (!w) return SLASH_COMMANDS;
@@ -317,11 +298,7 @@ export type SlashAction =
 	| { do: "take"; command: SlashCommand }
 	| { do: "error"; message: string };
 
-/**
- * What a typed command does. The first word may be any start of a name or
- * alias that picks one command (`/gu`, `/wind`, `/gps`), and the rest is read
- * as the script reads a fault: `12 from 90`, `45s`, `cell 2 drop 0.5V`.
- */
+/** What a typed command does: the first word is any unique start of a name or alias, the rest reads as a script fault. */
 export function parseSlash(typed: string, newId: () => string = () => `live${Date.now().toString(36)}`): SlashAction {
 	const text = typed.replace(/^\//, "").trim();
 	if (!text) return { do: "error", message: "type a fault, e.g. /gust" };

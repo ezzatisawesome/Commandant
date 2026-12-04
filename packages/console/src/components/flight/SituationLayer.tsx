@@ -16,21 +16,8 @@ import { $showSun, $showWind, $showClearance } from "@/stores/viewControls.store
 import { isNum, GROUP_STALE_MS } from "@/lib/flightGeometry";
 import { createTerrainProbe } from "@/lib/terrainProbe";
 
-// Globe overlays for the derived situation: terrain clearance, wind and sun.
-//
-// Three rules this layer follows, so the scene stays readable as it gains data:
-//
-//  1. The colour budget is spent. cyan=actual track, orange=commanded,
-//     white=plan, yellow=active item, green/red=fence. These overlays use
-//     SHAPE and the vertical axis instead of new hues, except the clearance
-//     drop-line, whose whole job is to encode one scalar as colour.
-//  2. Nothing here is a time series. The globe answers "where".
-//  3. Every entity is behind a toggle, because the globe has a finite budget of
-//     attention and overlays should be opt-in.
-//
-// It also owns the terrain sampler: only the Cesium layer can read the globe's
-// loaded tiles, so it publishes a sampler into derived.store, which stays
-// Cesium-free and therefore testable.
+// Globe overlays for the derived situation: terrain clearance, wind and sun. They use shape, not new hues (the colour budget is spent),
+// and each is behind a toggle. Also publishes the terrain sampler into derived.store, which stays Cesium-free and testable.
 
 const SUN_RAY_M = 2000;      // length of the sun direction line
 const WIND_SCALE_M = 60;     // metres of arrow per m/s of wind
@@ -52,11 +39,7 @@ export default function SituationLayer() {
 	// Terrain sampling + the derived recompute are global concerns, not per-entity.
 	useEffect(() => {
 		if (!$viewer) return;
-		// The provider's own most detailed height, so AGL is the same number at
-		// every zoom (lib/terrainProbe.ts has the measurements). With no real
-		// terrain loaded (offline, or before the provider resolves) there is no
-		// height to ask for, and AGL is unknown rather than "altitude above the
-		// ellipsoid" drawn in the clearance colours.
+		// The provider's most detailed height, so AGL is the same at every zoom (lib/terrainProbe.ts). With no real terrain, AGL is unknown.
 		const probe = createTerrainProbe(async (lat, lon) => {
 			const provider = $viewer.terrainProvider;
 			if (!provider?.availability) return undefined;
@@ -66,8 +49,7 @@ export default function SituationLayer() {
 		setTerrainSampler(() => {
 			const f = $aircraftStore.get();
 			if (!f || !isNum(f.lat) || !isNum(f.lon)) return null;
-			// globe.getHeight reads only tiles already in memory, at whatever
-			// detail the camera asked for; the probe decides whether to believe it.
+			// globe.getHeight reads only tiles already in memory; the probe decides whether to believe it.
 			const h = $viewer.scene.globe.getHeight(
 				Cartographic.fromDegrees(f.lon, f.lat),
 			);
@@ -111,10 +93,7 @@ export default function SituationLayer() {
 			return out;
 		};
 
-		// --- clearance drop-line -------------------------------------------
-		// A vertical line from the aircraft down to the terrain beneath it,
-		// coloured by clearance band. This uses the globe's unused third axis and
-		// makes "how much air is under me" a glance rather than a subtraction.
+		// Clearance drop-line: aircraft down to the terrain beneath it, coloured by clearance band.
 		ents.push($viewer.entities.add({
 			polyline: {
 				width: 2,
@@ -127,11 +106,7 @@ export default function SituationLayer() {
 					if (!p || terrain === null || !f || !isNum(f.lat) || !isNum(f.lon)) return undefined;
 					return [p, Cartesian3.fromDegrees(f.lon, f.lat, terrain)];
 				}, false),
-				// A polyline's `material` must be a MaterialProperty: Cesium calls
-				// `getType()` on it every frame. A bare CallbackProperty returning a
-				// Color has no such method and throws inside the render loop, which
-				// kills the whole scene. ColorMaterialProperty wraps the callback and
-				// keeps the per-frame colour.
+				// Must be a MaterialProperty: Cesium calls getType() on it every frame, and a bare CallbackProperty throws inside the render loop.
 				material: new ColorMaterialProperty(new CallbackProperty(
 					() => CLEARANCE_COLOR[$derived.get().clearance].withAlpha(0.55), false,
 				)),
@@ -150,10 +125,7 @@ export default function SituationLayer() {
 			point: { pixelSize: 6, color: Color.WHITE.withAlpha(0.5) },
 		}));
 
-		// The dimension itself, written beside the middle of the nadir line. A
-		// measurement line without its number is decoration; this is the whole
-		// point of drawing it — read the clearance off the globe, in feet and
-		// metres, without looking away at a panel.
+		// The clearance in feet and metres, written beside the middle of the drop-line.
 		ents.push($viewer.entities.add({
 			position: new CallbackPositionProperty(() => {
 				if (!$showClearance.get()) return undefined;
@@ -161,7 +133,6 @@ export default function SituationLayer() {
 				const f = $aircraftStore.get();
 				if (d.terrainM === null || d.aglM === null) return undefined;
 				if (!f || !isNum(f.lat) || !isNum(f.lon)) return undefined;
-				// Midpoint of the drop-line, so the label sits against it.
 				return Cartesian3.fromDegrees(f.lon, f.lat, d.terrainM + d.aglM / 2);
 			}, false),
 			label: {
@@ -185,11 +156,7 @@ export default function SituationLayer() {
 			},
 		}));
 
-		// --- home ------------------------------------------------------------
-		// Where RTL goes (HOME_POSITION). Not behind a toggle: unlike the other
-		// overlays it is not situational colour but the destination of the one
-		// command an operator reaches for when things go wrong. A label, not a
-		// new hue -- rule 1.
+		// Home (HOME_POSITION), where RTL goes. Not behind a toggle: it is the destination of the command reached for when things go wrong.
 		ents.push($viewer.entities.add({
 			position: new CallbackPositionProperty(() => {
 				const f = $aircraftStore.get();
@@ -209,9 +176,7 @@ export default function SituationLayer() {
 			},
 		}));
 
-		// --- wind arrow -----------------------------------------------------
-		// Drawn pointing the way the wind BLOWS (reciprocal of the reported
-		// "from" bearing), scaled by speed, with a label carrying the number.
+		// Wind arrow: points the way the wind blows (reciprocal of the "from" bearing), scaled by speed.
 		ents.push($viewer.entities.add({
 			polyline: {
 				width: 3,
@@ -221,12 +186,7 @@ export default function SituationLayer() {
 					if (!$showWind.get()) return undefined;
 					const p = here();
 					const w = $derived.get().wind;
-					// A cold estimate draws no arrow. The strip shows the last
-					// value struck through, which is the honest way to present a
-					// number; an arrow is a direction, and pointing one at air
-					// nobody has measured in four minutes is worse than drawing
-					// nothing. Two displays of one reading must not disagree about
-					// whether it is current.
+					// A stale estimate draws no arrow: the strip shows it struck through, and the two must not disagree about whether it is current.
 					if (!p || !w || w.speedMps < 0.2) return undefined;
 					if (isNum(w.ageMs) && w.ageMs > GROUP_STALE_MS) return undefined;
 					const len = Math.max(WIND_MIN_M, w.speedMps * WIND_SCALE_M);
@@ -240,8 +200,7 @@ export default function SituationLayer() {
 				const p = here();
 				const w = $derived.get().wind;
 				if (!p || !w || w.speedMps < 0.2) return undefined;
-				// Same rule as the arrow, or the number is left floating on the
-				// globe with nothing under it.
+				// Same rule as the arrow, or the number floats with nothing under it.
 				if (isNum(w.ageMs) && w.ageMs > GROUP_STALE_MS) return undefined;
 				return along(p, (w.fromDeg + 180) % 360,
 					Math.max(WIND_MIN_M, w.speedMps * WIND_SCALE_M));
@@ -258,10 +217,7 @@ export default function SituationLayer() {
 			},
 		}));
 
-		// --- sun vector -----------------------------------------------------
-		// Where the sun is from the aircraft. For a solar aircraft this is a
-		// navigation input: it says which way to turn for charge, and the globe
-		// already renders day/night from the same clock.
+		// Sun vector from the aircraft: for a solar aircraft it says which way to turn for charge.
 		ents.push($viewer.entities.add({
 			polyline: {
 				width: 2,
@@ -283,8 +239,7 @@ export default function SituationLayer() {
 		};
 	}, [$viewer]);
 
-	// Toggling visibility must ask for a frame, since requestRenderMode means
-	// nothing redraws on its own.
+	// requestRenderMode: nothing redraws on its own, so a toggle must ask for a frame.
 	useEffect(() => { $viewer?.scene.requestRender(); },
 		[showSun, showWind, showClearance, $viewer]);
 

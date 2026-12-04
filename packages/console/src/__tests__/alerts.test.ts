@@ -6,9 +6,7 @@ import {
 import type { StatusEntry } from "@/stores/statustext.store";
 import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
 
-// The alert surface exists because the status log moved behind the dock. If this
-// policy is wrong in either direction the hole is still open: too strict and a
-// failsafe goes unseen, too loose and the operator learns to ignore the banner.
+// Too strict and a failsafe goes unseen; too loose and the operator learns to ignore the banner.
 
 let seq = 0;
 const entry = (severity: number, text = "msg"): StatusEntry =>
@@ -20,8 +18,7 @@ describe("which messages interrupt", () => {
 	});
 
 	it("leaves notice, info and debug in the log only", () => {
-		// PX4 is chatty at these levels: every mode change and mission item. An
-		// alert that fires on routine chatter trains the operator to dismiss it.
+		// PX4 is chatty at these levels; alerting on chatter trains the operator to dismiss it.
 		for (const sev of [5, 6, 7]) expect(isAlerting(sev)).toBe(false);
 	});
 
@@ -68,9 +65,7 @@ describe("selecting what to show", () => {
 	});
 
 	it("keeps a lockout on screen under any number of newer warnings", () => {
-		// A pack locks out (severity 2), then one of its faults chatters. The
-		// newest three used to win whatever their severity, and the overflow is
-		// retired on sight: the lockout left the screen and never came back.
+		// The newest three used to win whatever their severity: a chattering fault pushed the lockout off for good.
 		const lockout = entry(2, "Pack 2 changed state: it is locked out.");
 		const log = [entry(4, "before"), lockout,
 			...Array.from({ length: 30 }, (_, i) => entry(4, `OV flapping ${i}`)), entry(3, "silent")];
@@ -119,8 +114,7 @@ describe("selecting what to show", () => {
 	});
 
 	it("surfaces a real PX4 failsafe rather than filtering it out", () => {
-		// Measured string from this project's own flight: the mode refusal that an
-		// accepted ack hid. Severity 4 on PX4.
+		// Measured string from this project's own flight: the mode refusal an accepted ack hid.
 		const log = [entry(6, "Mission accepted"),
 			entry(4, "Geofence invalid, doesn't contain current vehicle")];
 		const out = shown(log);
@@ -130,19 +124,8 @@ describe("selecting what to show", () => {
 });
 
 describe("a backlog must not be replayed in reverse", () => {
-	// This is the bug this block exists for, traced before it was fixed: the
-	// selection returned the newest three and the component armed dwell timers
-	// only for those three, so each timeout promoted the next three OLDER entries
-	// as fresh toasts. Ten severity-4 warnings with a 12 s dwell produced
-	// t=0 w9,w8,w7; t=12 w6,w5,w4; t=24 w3,w2,w1; t=36 w0 — forty-eight seconds
-	// of toasts ending with the OLDEST warning alone on screen as though it had
-	// just happened. During a failsafe cascade the operator was shown the
-	// situation backwards.
-	//
-	// The component's policy, simulated here because it is the policy and not the
-	// JSX that must hold: retire everything behind the visible window on sight,
-	// count it, and let the visible ones time out without ever being replaced
-	// from the backlog.
+	// Traced: each dwell timeout promoted the next three OLDER entries as fresh toasts, so ten
+	// warnings replayed for 48 s and ended with the OLDEST alone on screen. `run` simulates the fix.
 	function run(entries: StatusEntry[]) {
 		let dismissed = new Set<number>();
 		let suppressed = 0;
@@ -182,9 +165,7 @@ describe("a backlog must not be replayed in reverse", () => {
 	});
 
 	it("does not queue a cascade of sticky errors behind each other for ever", () => {
-		// Severity 2 never auto-dismisses, so before the fix an eight-deep
-		// cascade was an eight-deep queue: three on screen until clicked, then
-		// three more, with the first message of the failsafe arriving last.
+		// Severity 2 never auto-dismisses: an eight-deep cascade was an eight-deep queue, first message last.
 		const log = Array.from({ length: 8 }, (_, i) => entry(2, `e${i}`));
 		const { frames, suppressed } = run(log);
 		expect(frames).toEqual([["e7", "e6", "e5"]]);
@@ -192,9 +173,7 @@ describe("a backlog must not be replayed in reverse", () => {
 	});
 
 	it("keeps the newest alert visible when a trickle arrives behind it", () => {
-		// The dwell belongs to the alert, armed once. A new arrival used to clear
-		// every timer and re-arm each visible alert with a full dwell, so under a
-		// trickle a toast from the start of the flight stayed up all flight.
+		// A new arrival used to re-arm every visible alert, so under a trickle a toast stayed up all flight.
 		const a = entry(4, "first");
 		const armedAt = new Map<number, number>();
 		for (let tick = 0; tick < 3; tick++) {
@@ -208,15 +187,8 @@ describe("a backlog must not be replayed in reverse", () => {
 });
 
 describe("a health chip whose source has stopped must not read as healthy", () => {
-	// HealthStrip is, in its own words, "the one readout that must never need a
-	// click" — so it is the one most trusted at a glance. EKF, GPS and the
-	// battery warning come from EKF_STATUS_REPORT, GPS_RAW_INT and SYS_STATUS on
-	// their own schedules, and gs re-requests the extras after a vehicle reboot:
-	// there is a window where the frame is fresh at 25 Hz and these are not
-	// arriving at all. Drawn from the last value received, that window shows a
-	// green "EKF OK" for an estimator that stopped reporting minutes ago.
-	//
-	// Tested as the decision, the way the strip computes it.
+	// After a vehicle reboot the frame is fresh while EKF/GPS/SYS_STATUS are not arriving: drawn
+	// from the last value, that shows a green "EKF OK" for an estimator silent for minutes.
 	const coldAfter = GROUP_STALE_MS;
 	const isCold = (ages: Record<string, number> | undefined, group: string) => {
 		const age = groupAgeMs(ages, group);
@@ -236,15 +208,13 @@ describe("a health chip whose source has stopped must not read as healthy", () =
 	});
 
 	it("says nothing about a group that has never been seen", () => {
-		// Absent is not 0: "no EKF report yet" and "one from four minutes ago"
-		// are different, and neither is "healthy".
+		// Absent is not 0: "no EKF report yet" is neither stale nor healthy.
 		expect(isCold({ position: 40 }, "ekf")).toBe(false);
 		expect(groupAgeMs({ position: 40 }, "ekf")).toBeNull();
 	});
 
 	it("says nothing when the daemon reports no ages at all", () => {
-		// An older gs. The chips then behave exactly as they did before, which is
-		// the right fallback: no ages means no basis to call anything stale.
+		// An older gs: no ages means no basis to call anything stale.
 		expect(isCold(undefined, "ekf")).toBe(false);
 	});
 });

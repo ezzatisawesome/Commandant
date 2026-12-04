@@ -1,14 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { applyTouchCamera, TOUCH_CAMERA, type CameraTarget } from "@/lib/touchCamera";
+import { readSrc } from "./helpers/source";
 
-// The console is read on a phone in the field, where every gesture is a thumb.
-// Cesium's camera defaults are a mouse's defaults, and the difference is not
-// cosmetic: without glide a thumb sweep moves 250 px, and the operator loses
-// the aircraft between strokes. These pin the choices, the way renderQuality's
-// tests pin that scene's.
+// Cesium's camera defaults are a mouse's: without glide a thumb sweep moves 250 px and loses the aircraft.
 
 // Cesium's own defaults, so the test asserts a CHANGE rather than agreement
 // with whatever the library happens to ship.
@@ -82,10 +77,8 @@ describe("touch camera", () => {
 
 describe("touch detection", () => {
 	it("asks about the pointer, not about the window width", () => {
-		// A narrow desktop window is still a mouse; a 1024 px tablet is still a
-		// thumb. `any-pointer` would be wrong the other way — a touchscreen laptop
-		// is used with its trackpad.
-		const SRC = readFileSync(join(__dirname, "..", "lib", "touchCamera.ts"), "utf8");
+		// A narrow desktop window is still a mouse; `any-pointer` would miscount a touchscreen laptop.
+		const SRC = readSrc("lib", "touchCamera.ts");
 		expect(SRC).toContain('matchMedia("(pointer: coarse)")');
 		expect(SRC).not.toContain("innerWidth");
 		expect(SRC).not.toContain('matchMedia("(any-pointer');

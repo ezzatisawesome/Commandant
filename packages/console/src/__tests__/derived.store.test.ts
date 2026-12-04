@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 import {
-	$derived, startDerived, recomputeDerived, setTerrainSampler, resetDerived,
+	$derived, startDerived, setTerrainSampler, resetDerived,
 	EMPTY_DERIVED, DERIVED_IDLE_MS,
 } from "@/stores/derived.store";
 import { $hudFrame, pushFrame } from "@/stores/aircraft.store";
@@ -9,18 +9,11 @@ import { $fenceItems, setFenceItems, setVehicleFence } from "@/stores/geo.store"
 import { GROUP_STALE_MS, groupAgeMs } from "@/lib/flightGeometry";
 import { $linkState } from "@/stores/link.store";
 import type { TelemetryFrame } from "@/types/app";
+import { LAT, LON, M_PER_DEG, frameAt } from "./helpers/fixtures";
 
-const LAT = 37.3985511, LON = -122.148853, GROUND = 111;
-const M_PER_DEG = 111_320;
+const GROUND = 111;
 
-// Track needs a 30 m baseline, not two consecutive fixes: at 10 Hz and 13 m/s
-// consecutive fixes are 1.3 m apart against 1.5 m of GPS noise, which fabricated
-// 8.6 m/s of wind out of nothing. See windStability.test.ts.
-const BASELINE_M = 40;
-
-const frame = (over: Partial<TelemetryFrame> = {}): TelemetryFrame => ({
-	t: 1000, connected: true, lat: LAT, lon: LON, alt: 233, ...over,
-});
+const frame = (over: Partial<TelemetryFrame> = {}) => frameAt(1000, 0, over);
 
 let stop: (() => void) | null = null;
 beforeEach(() => {
@@ -31,7 +24,7 @@ beforeEach(() => {
 	resetDerived();          // module-level bookkeeping is not per-test state
 	stop = startDerived();
 });
-afterEach(() => { stop?.(); stop = null; setTerrainSampler(null); });
+afterEach(() => { vi.useRealTimers(); stop?.(); stop = null; setTerrainSampler(null); });
 
 describe("terrain clearance", () => {
 	it("reports AGL once terrain is available, and the band with it", () => {
@@ -59,10 +52,8 @@ describe("terrain clearance", () => {
 });
 
 describe("wind and track come from the autopilot, not from here", () => {
-	// These used to be reconstructed by differencing consecutive GPS positions,
-	// which at 10 Hz and 13 m/s is a 1.3 m baseline against 1.5 m of GPS noise.
-	// It fabricated 8.6 m/s of wind in still air. Both now come from PX4's EKF:
-	// track from GLOBAL_POSITION_INT vx/vy, wind from WIND_COV.
+	// Measured: differencing GPS fixes (1.3 m apart, 1.5 m of noise) fabricated 8.6 m/s of wind
+	// in still air. Track now comes from GLOBAL_POSITION_INT vx/vy, wind from WIND_COV.
 
 	it("reads track straight from the frame", () => {
 		pushFrame(frame({ t: 20_000, trackDeg: 123.4 }));
@@ -81,20 +72,13 @@ describe("wind and track come from the autopilot, not from here", () => {
 	});
 
 	it("shows no wind at all until the estimator has one", () => {
-		// PX4 emits WIND_COV only once EKF2 has a wind estimate, which needs an
-		// airspeed sensor and some flight time. A dash is the honest answer; the
-		// old code invented a number here.
+		// PX4 emits WIND_COV only once EKF2 has an estimate; the old code invented a number here.
 		pushFrame(frame({ t: 22_000, trackDeg: 90, yaw: 1.57, airspeed: 13, groundspeed: 13 }));
 		expect($derived.get().wind).toBeNull();
 	});
 
 	it("carries the estimate's age through, so a stopped WIND_COV can be shown as cold", () => {
-		// `dataAgeMs` says whether the aircraft is still talking. It cannot say
-		// whether THIS number is still true: lose the airspeed sensor and EKF2
-		// stops producing a wind estimate, WIND_COV stops, and gs goes on
-		// re-broadcasting the last value in every frame — indistinguishable from
-		// a live reading. On an aircraft that stays up on wind and sun that is
-		// the worst number on the panel to be quietly wrong.
+		// When WIND_COV stops, gs re-broadcasts the last value in every frame; only the age tells.
 		pushFrame(frame({
 			t: 23_000, trackDeg: 0, yaw: 0,
 			windSpeed: 4.2, windFromDeg: 270,
@@ -108,8 +92,7 @@ describe("wind and track come from the autopilot, not from here", () => {
 	});
 
 	it("leaves the age undefined when the daemon does not report one", () => {
-		// An older gs sends no `ages`. Absent must not read as zero, which would
-		// claim the estimate is fresh.
+		// An older gs sends no `ages`; absent must not read as zero, i.e. fresh.
 		pushFrame(frame({ t: 24_000, trackDeg: 0, yaw: 0, windSpeed: 4.2, windFromDeg: 270 }));
 		expect($derived.get().wind!.ageMs).toBeUndefined();
 	});
@@ -143,8 +126,7 @@ describe("wind and track come from the autopilot, not from here", () => {
 
 describe("sun", () => {
 	it("uses the SIMULATED instant, not the wall clock", () => {
-		// Local midnight at this longitude: the sun must be below the horizon even
-		// though the test runs at some arbitrary real time.
+		// Local midnight at this longitude, whatever the real time of the test run.
 		pushFrame(frame({ t: 30_000, sunEpochMs: Date.UTC(2026, 5, 22, 8, 8) }));
 		expect($derived.get().sun!.elevationDeg).toBeLessThan(0);
 		// Local noon on the same day: high.
@@ -158,11 +140,7 @@ describe("sun", () => {
 });
 
 describe("fence proximity is about the fence the VEHICLE is enforcing", () => {
-	// It used to be computed from `$fenceItems`, the operator's draft. That
-	// readout says BREACHED, and a draft is not what PX4 acts on: it turned red
-	// for a boundary never uploaded, and — the dangerous direction — went green
-	// when the operator dragged the draft outward while the small one was still
-	// live on the aircraft and about to trigger GF_ACTION.
+	// Computed from the draft, it went green when the draft was dragged outward while PX4 still enforced the small fence.
 	const square = [
 		{ seq: 0, kind: "fence_inclusion" as const, lat: 37.39, lon: -122.16 },
 		{ seq: 1, kind: "fence_inclusion" as const, lat: 37.39, lon: -122.14 },
@@ -199,9 +177,7 @@ describe("fence proximity is about the fence the VEHICLE is enforcing", () => {
 	});
 
 	it("a draft dragged outward does not clear a breach of the live fence", () => {
-		// The dangerous direction, pinned: PX4 is still enforcing `square` and
-		// the aircraft is outside it. Widening the DRAFT must not turn the
-		// readout green.
+		// The dangerous direction: PX4 still enforces `square` and the aircraft is outside it.
 		setVehicleFence(square);
 		pushFrame(frame({ t: 44_000, lat: 37.42, lon: -122.15 }));
 		expect($derived.get().fence!.violated).toBe(true);
@@ -229,9 +205,7 @@ describe("no fix", () => {
 
 describe("tracking error", () => {
 	it("measures the gap between the aircraft and its commanded setpoint", () => {
-		// This is the number that tells a loiter apart from a decoding bug: on
-		// fixed-wing PX4 the loiter setpoint is the orbit CENTRE, so ~one radius of
-		// separation is correct, while kilometres is not.
+		// A fixed-wing loiter setpoint is the orbit CENTRE: one radius apart is correct, kilometres is a decoding bug.
 		pushFrame(frame({
 			t: 60_000, lat: LAT, lon: LON,
 			targetLat: LAT + 805 / M_PER_DEG, targetLon: LON,
@@ -246,15 +220,8 @@ describe("tracking error", () => {
 });
 
 describe("a gap must not leave stale geometry on screen", () => {
-	// This is the failure the comment on resetDerived always described and the
-	// code had no path to: the function had NO production caller. The only
-	// clearing path was recomputeDerived, which fires from $hudFrame and so needs
-	// a frame to ARRIVE saying connected:false. A console<->gs socket drop
-	// delivers no frames at all, so $derived held its last AGL, wind, fence
-	// proximity and target distance for the whole outage — and the strip's
-	// derived cells do not go through the `stale()` wrapper that strikes through
-	// cold raw fields, so they were not even dimmed. The red link dot was the
-	// only cue.
+	// resetDerived had NO production caller: a socket drop delivers no frame, so $derived held
+	// its last AGL, wind, fence and target distance, undimmed, for the whole outage.
 	const geo = () => {
 		setTerrainSampler(() => GROUND);
 		pushFrame(frame({
@@ -269,56 +236,39 @@ describe("a gap must not leave stale geometry on screen", () => {
 
 	it("drops everything when the link stops being alive", () => {
 		geo();
-		// What the socket's close path does: $linkState goes "lost" with no frame
-		// behind it.
+		// What the socket's close path does: "lost", with no frame behind it.
 		$linkState.set("lost");
 		expect($derived.get()).toEqual(EMPTY_DERIVED);
 	});
 
 	it("drops everything when frames simply stop, with no close and no frame", () => {
-		// A half-open socket: the link still claims to be alive, nothing arrives,
-		// and no close event is ever delivered. Nothing but a watchdog can catch
-		// this one.
+		// A half-open socket: nothing arrives and no close event comes; only a watchdog catches it.
 		vi.useFakeTimers();
-		try {
-			$linkState.set("alive");
-			geo();
-			vi.advanceTimersByTime(DERIVED_IDLE_MS - 1);
-			expect($derived.get().aglM).not.toBeNull();   // not yet: a 10 Hz hiccup
-			vi.advanceTimersByTime(2);
-			expect($derived.get()).toEqual(EMPTY_DERIVED);
-		} finally {
-			vi.useRealTimers();
-		}
+		$linkState.set("alive");
+		geo();
+		vi.advanceTimersByTime(DERIVED_IDLE_MS - 1);
+		expect($derived.get().aglM).not.toBeNull();   // not yet: a 10 Hz hiccup
+		vi.advanceTimersByTime(2);
+		expect($derived.get()).toEqual(EMPTY_DERIVED);
 	});
 
 	it("keeps the geometry alive while frames keep arriving", () => {
 		vi.useFakeTimers();
-		try {
-			$linkState.set("alive");
-			geo();
-			for (let i = 0; i < 6; i++) {
-				vi.advanceTimersByTime(DERIVED_IDLE_MS - 100);
-				pushFrame(frame({ t: 30_000 + i * 1000, alt: GROUND + 120 }));
-				expect($derived.get().aglM).not.toBeNull();
-			}
-		} finally {
-			vi.useRealTimers();
+		$linkState.set("alive");
+		geo();
+		for (let i = 0; i < 6; i++) {
+			vi.advanceTimersByTime(DERIVED_IDLE_MS - 100);
+			pushFrame(frame({ t: 30_000 + i * 1000, alt: GROUND + 120 }));
+			expect($derived.get().aglM).not.toBeNull();
 		}
 	});
 
 	it("stops watching once the HUD unmounts", () => {
-		// The watchdog must not outlive the subscription that armed it, or a test
-		// (or a remounted HUD) is left with a timer writing to a store nobody is
-		// listening to.
+		// The watchdog must not outlive the subscription that armed it.
 		vi.useFakeTimers();
-		try {
-			$linkState.set("alive");
-			geo();
-			stop?.(); stop = null;
-			expect(vi.getTimerCount()).toBe(0);
-		} finally {
-			vi.useRealTimers();
-		}
+		$linkState.set("alive");
+		geo();
+		stop?.(); stop = null;
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

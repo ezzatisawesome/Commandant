@@ -1,18 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
-// The cursor's plumb line and the double-click waypoint are both mouse gestures
-// on a Cesium canvas, which is the one part of this app a unit test cannot
-// mount cheaply. These are source-level guards on the properties that make the
-// two behave: the cursor layer must not rebuild entities per mouse-move, and
-// the double-click must not fight Cesium's own default or the single-click add.
+import { readSrc } from "./helpers/source";
 
-const read = (f: string) =>
-	readFileSync(join(__dirname, "..", "components", "flight", f), "utf8");
+// A Cesium canvas cannot be mounted cheaply, so these are source-level guards: no entity rebuild
+// per mouse-move, and a double-click that fights neither Cesium's default nor the single-click add.
 
-const CURSOR = read("CursorGround.tsx");
-const MISSION = read("MissionLayer.tsx");
+const CURSOR = readSrc("components", "flight", "CursorGround.tsx");
+const MISSION = readSrc("components", "flight", "MissionLayer.tsx");
 
 describe("the cursor's vector to ground", () => {
 	it("draws a vertical line from the picked point down to the ground", () => {
@@ -25,9 +19,7 @@ describe("the cursor's vector to ground", () => {
 	});
 
 	it("picks terrain first and falls back to the ellipsoid", () => {
-		// globe.pick follows the loaded tiles; pickEllipsoid is the honest answer
-		// while they stream in. Using only the latter puts the stem underground
-		// anywhere with relief.
+		// pickEllipsoid alone puts the stem underground anywhere with relief; globe.pick follows the loaded tiles.
 		const at = CURSOR.indexOf("scene.globe.pick(ray, scene)");
 		const fallback = CURSOR.indexOf("pickEllipsoid");
 		expect(at).toBeGreaterThan(-1);
@@ -78,9 +70,7 @@ describe("double-click to place a waypoint", () => {
 	});
 
 	it("yields one waypoint per gesture, not two", () => {
-		// Cesium delivers LEFT_CLICK and then LEFT_DOUBLE_CLICK for the same
-		// gesture, so in edit mode the pair would otherwise stack two waypoints on
-		// the same spot.
+		// Cesium delivers LEFT_CLICK then LEFT_DOUBLE_CLICK for one gesture, which would stack two waypoints.
 		expect(MISSION).toContain("let justAdded = false;");
 		expect(MISSION).toContain("if (!justAdded) addAt(m.position);");
 	});

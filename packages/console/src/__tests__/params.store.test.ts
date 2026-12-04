@@ -55,12 +55,7 @@ describe("param input validation", () => {
 });
 
 describe("a cached param table cannot be vouched for across a dropped link", () => {
-	// Params are a READ OF THE VEHICLE, not the operator's own work, and PX4
-	// reverts anything it did not save. gs announces a reboot it witnessed
-	// (vehicle_reboot) — but it cannot announce an event it missed, and a
-	// dropped socket is exactly a window where it was not watching: the daemon
-	// may have restarted, the vehicle may have rebooted, the radio may have been
-	// moved to another aircraft.
+	// Params are a READ OF THE VEHICLE; gs cannot announce a reboot it missed, and a dropped socket is such a window.
 	beforeEach(() => clearParams());
 
 	it("marks the table unverified rather than throwing it away", () => {

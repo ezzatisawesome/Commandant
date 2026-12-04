@@ -3,8 +3,9 @@ import { Cartesian3 } from "cesium";
 
 import {
 	$aircraftStore, $hudFrame, $historyStore, $trailStore, $targetTrailStore,
-	pushFrame, hasFix, appendTrail, sanitizeFrame, isNum,
+	pushFrame, hasFix, appendTrail, sanitizeFrame,
 } from "@/stores/aircraft.store";
+import { isNum } from "@/lib/flightGeometry";
 import type { TelemetryFrame } from "@/types/app";
 
 const base = (over: Partial<TelemetryFrame> = {}): TelemetryFrame => ({
@@ -118,11 +119,8 @@ describe("stale vehicle data", () => {
 
 describe("a clock step on the hub must not freeze the HUD (gs fault H8, console half)", () => {
 	it("throttles on the monotone upMs, not on the hub's wall clock", () => {
-		// gs stamps `t` from the wall clock. The field hub is a Pi with no RTC, so
-		// `t` can jump backward by an hour the moment NTP lands. The HUD throttle
-		// used `frame.t - lastHudAt`, which then stays negative for the whole step
-		// -- so the HUD stops updating until the clock catches up. `upMs` is gs's
-		// monotonic uptime and cannot step.
+		// gs stamps `t` from the wall clock, which steps back an hour when NTP lands on the RTC-less Pi hub
+		// and froze the HUD throttle; `upMs` is gs's monotonic uptime and cannot step.
 		pushFrame(base({ t: 1_000_000, upMs: 10_000 }));
 		expect($hudFrame.get()?.upMs).toBe(10_000);
 

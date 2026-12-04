@@ -25,9 +25,7 @@ describe("the hub's command token", () => {
 	});
 
 	it("is kept on the device rather than served with the page", () => {
-		// A token the page handed out would be a token anyone who loaded the
-		// page already has, which is the attack it exists to stop. persistentAtom
-		// keeps it in this browser's storage only.
+		// A token the page handed out is one anyone who loaded the page has; it stays in this browser's storage.
 		setCommandToken("abc");
 		expect($commandToken.get()).toBe("abc");
 		expect(JSON.stringify($commandToken.get())).not.toContain("undefined");

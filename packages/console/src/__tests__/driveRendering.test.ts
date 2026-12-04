@@ -4,7 +4,7 @@ import { driveRendering } from "@/lib/driveRendering";
 import { easeSample } from "@/lib/poseEase";
 import { $aircraftStore, $trailStore, pushFrame } from "@/stores/aircraft.store";
 import { $missionItems } from "@/stores/mission.store";
-import type { TelemetryFrame } from "@/types/app";
+import { frameAt } from "./helpers/fixtures";
 
 // A stand-in for the Cesium Viewer: all driveRendering touches is
 // scene.requestRender() and isDestroyed().
@@ -23,11 +23,6 @@ function flushFrames() {
 	vi.advanceTimersByTime(17);
 }
 
-const frameAt = (t: number, metres: number): TelemetryFrame => ({
-	t, connected: true,
-	lat: 37.3985511 + metres / 111_320,
-	lon: -122.148853, alt: 233,
-});
 
 let stop: (() => void) | null = null;
 
@@ -107,9 +102,7 @@ describe("driveRendering", () => {
 		vi.advanceTimersByTime(200);
 		const settled = v.renders;
 
-		// Same position, 2 s of frames. $aircraftStore still changes (new object
-		// each frame) so some renders are expected, but the trail must contribute
-		// nothing — this is the "parked aircraft costs 60 fps" bug, now bounded.
+		// Parked: $aircraftStore still changes each frame, but the trail must contribute nothing (the "60 fps parked" bug).
 		for (let i = 0; i < 50; i++) {
 			pushFrame(frameAt(41_000 + i * 40, 0));
 			vi.advanceTimersByTime(40);

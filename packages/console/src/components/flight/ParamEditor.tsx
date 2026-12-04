@@ -15,9 +15,7 @@ import { telemetryClient } from "@/services/telemetry";
 import { loadParamMeta, lookupMeta, parseParamInput, validateParam, type ParamMeta } from "@/lib/paramMeta";
 import { Button } from "@/components/ui/button";
 
-// Parse `param set-default NAME VALUE` out of the airframe init script so we can
-// flag params that differ from what the airframe boots with. Best-effort; a param
-// absent here just has no known default.
+// Parse `param set-default NAME VALUE` from the airframe init script, to flag params that differ from it.
 function parseDefaults(script: string): Record<string, number> {
 	const out: Record<string, number> = {};
 	for (const raw of script.split("\n")) {
@@ -33,10 +31,7 @@ function parseDefaults(script: string): Record<string, number> {
 const EPS = 1e-6;
 const ROW_CAP = 400; // cap rendered rows; search narrows beyond this
 
-// Phase-2 PX4 parameter editor: view the live param table and write values on the
-// fly. Opening it requests a full refresh (PARAM_REQUEST_LIST via gs); edits go
-// out as param_set and are confirmed by param_ack. Changed-from-default rows are
-// flagged against the airframe init script.
+// PX4 parameter editor: the live param table, with edits sent as param_set and confirmed by param_ack.
 export default function ParamEditor() {
 	const params = useStore($params);
 	const progress = useStore($paramProgress);
@@ -85,19 +80,12 @@ export default function ParamEditor() {
 	const [defaults, setDefaults] = useState<Record<string, number>>({});
 	const [meta, setMeta] = useState<Record<string, ParamMeta>>({});
 
-	// On opening with NOTHING loaded, pull the full list (a ~1000-param download
-	// over the radio); with a table already in the store, show it and leave the
-	// radio alone, since Refresh is explicit. Also load the airframe defaults
-	// for diffing and the bundled PX4 param metadata.
+	// Pull the full list (~1000 params over the radio) only when nothing is loaded; Refresh is explicit.
 	useEffect(() => {
 		if (Object.keys($params.get()).length === 0)
 		telemetryClient.refreshParams();
 		loadParamMeta().then(setMeta).catch(() => { /* metadata is optional */ });
-		// The airframe defaults drive the ● "changed from default" markers. They
-		// were fetched and the failure swallowed, so when the path broke the
-		// markers simply stopped appearing and nothing said why — an operator
-		// cannot tell "nothing has changed from default" from "the comparison is
-		// not happening". Say which it is.
+		// A failed defaults fetch is said out loud, so "no markers" cannot be mistaken for "nothing changed".
 		fetch("/api/airframe")
 			.then((r) => r.json())
 			.then((j) => {
@@ -130,8 +118,7 @@ export default function ParamEditor() {
 			setRowStatus((s) => ({ ...s, [name]: { ok: false, text: "not a number" } }));
 			return;
 		}
-		// Range/type-check against the bundled metadata before writing; a bad value
-		// never leaves the console.
+		// Range and type are checked before writing, so a bad value never leaves the console.
 		const invalid = validateParam(lookupMeta(meta, name), value, ptype);
 		if (invalid) {
 			setRowStatus((s) => ({ ...s, [name]: { ok: false, text: invalid } }));
@@ -152,8 +139,7 @@ export default function ParamEditor() {
 	}
 
 	return (
-		// Drawn directly: the dock owns opening, closing and the frame. This still
-		// had its own show/hide button, so the tab opened onto one button.
+		// Drawn directly: the dock owns opening, closing and the frame.
 		<div className="flex max-h-[70vh] w-[30rem] max-w-[calc(100vw-5rem)] flex-col">
 				<div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
 						<span className="text-xs font-semibold text-white">PX4 parameters</span>
@@ -163,11 +149,7 @@ export default function ParamEditor() {
 								onClick={() => telemetryClient.refreshParams()} className="h-6 px-2 text-[10px]">
 								Refresh
 							</Button>
-							{/* Snapshots: the one thing Commandant keeps on disk, because
-							    "what changed since the configuration that flew?" is a
-							    question nothing else can answer. A download and a file
-							    picker need no backend, which matters when the only
-							    network is the hub's own WiFi. */}
+							{/* Snapshots: a download and a file picker, so they need no backend (lib/paramSnapshot.ts). */}
 							<Button size="sm" variant="outline" disabled={total === 0}
 								onClick={saveSnapshot}
 								title={total === 0 ? "Refresh the parameters first"
@@ -183,10 +165,7 @@ export default function ParamEditor() {
 						</div>
 					</div>
 
-					{/* The link dropped and came back, so these values predate the
-					    gap: gs cannot report a reboot it did not witness. Shown
-					    rather than cleared — a thousand values should not vanish
-					    because the WiFi hiccuped — but not claimed as current. */}
+					{/* After a link drop the values are kept but flagged stale below: gs cannot report a reboot it did not witness. */}
 					{snapError ? (
 						<div className="pt-2 text-[10px] text-red-400">
 							✗ {snapError}
@@ -280,14 +259,12 @@ export default function ParamEditor() {
 								const editing = edits[p.name] !== undefined;
 								const st = rowStatus[p.name];
 								const md = lookupMeta(meta, p.name);
-								// Rich tooltip: short/long description + range, when known.
 								const range = md && (md.min !== undefined || md.max !== undefined)
 									? `  [${md.min ?? "–"}..${md.max ?? "–"}]` : "";
 								const title = md
 									? `${md.shortDesc ?? p.name}${range}${md.longDesc ? `\n\n${md.longDesc}` : ""}`
 									: p.name;
-								// Live range check on the in-progress edit, so an out-of-range
-								// value is flagged before Set is pressed.
+								// Range check on the in-progress edit, before Set is pressed.
 								const liveErr = editing
 									? validateParam(md, parseParamInput(edits[p.name]), p.ptype) : null;
 								return (
@@ -315,12 +292,7 @@ export default function ParamEditor() {
 								);
 							})
 						)}
-						{/* The row cap is a render budget, not a statement about the
-						    vehicle -- and it said nothing, so the list simply stopped.
-						    Real PX4 has 720 parameters; sorted by name, a 400-row cap
-						    ends somewhere in the Ms, which hides every RTL_, SENS_ and
-						    SYS_ parameter from anyone who scrolls rather than searches.
-						    The header said "720 loaded" the whole time. */}
+						{/* Say when the row cap bites: real PX4 has 720 parameters, and a silent 400-row cap ended in the Ms. */}
 						{matched > rows.length ? (
 							<div className="border-t border-white/10 py-2 text-center text-[10px] text-amber-300/70">
 								showing {rows.length} of {matched} — search to reach the rest

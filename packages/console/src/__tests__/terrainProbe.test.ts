@@ -4,10 +4,8 @@ import {
 	createTerrainProbe, PROBE_MIN_INTERVAL_MS, PROBE_VALID_M,
 } from "@/lib/terrainProbe";
 
-// AGL must not depend on the camera. `globe.getHeight` answers from the tiles
-// loaded for the current view, and zoomed out those are coarse: measured on the
-// live console, the same parked aircraft read 343 ft AGL up close and 1003 ft
-// with the camera at 2000 km.
+// Measured on the live console: `globe.getHeight` answers from the view's tiles, so one parked
+// aircraft read 343 ft AGL up close and 1003 ft with the camera at 2000 km.
 
 const LAT = 37.4, LON = -122.15;
 const settle = () => new Promise((r) => setTimeout(r, 0));

@@ -9,9 +9,7 @@ import {
 import { wingLoadNow, type WingLoads } from "@/lib/wingLoads";
 import type { TelemetryFrame } from "@/types/app";
 
-// The model's moving parts. The sign and throw live in the model's extras the sim
-// writes (deg_per_pct); this file only applies them, and must never ask for a
-// frame or advance a propeller twice in one.
+// Sign and throw live in the model's extras (deg_per_pct); this file must never advance a propeller twice in a frame.
 
 const frame = (f: Partial<TelemetryFrame>): TelemetryFrame =>
 	({ t: 0, connected: true, ...f }) as TelemetryFrame;
@@ -159,13 +157,14 @@ describe("wing loads", () => {
 		expect(liftBarHeightM(bar, 1.5 / 17.8, frame({}))).toBe(0);
 	});
 
+	const BARS: ModelAnimation = {
+		surfaces: [], propellers: [],
+		liftBars: [{ node: "lift_bar_R00", lift_N_per_m_1g: 17.8 }], liftBarMetresPerNPerM: 1.5 / 17.8,
+	};
+
 	it("hides the bars when switched off", () => {
-		const anim: ModelAnimation = {
-			surfaces: [], propellers: [],
-			liftBars: [{ node: "lift_bar_R00", lift_N_per_m_1g: 17.8 }], liftBarMetresPerNPerM: 1.5 / 17.8,
-		};
 		let show = true;
-		const nt = nodeTransformations(anim, {
+		const nt = nodeTransformations(BARS, {
 			frame: () => frame({ loadFactor: 1 }), frameNumber: () => 0, showLiftBars: () => show,
 		});
 		const now = JulianDate.now();
@@ -177,13 +176,9 @@ describe("wing loads", () => {
 	});
 
 	it("never flattens a bar in one axis, which Cesium cannot render", () => {
-		const anim: ModelAnimation = {
-			surfaces: [], propellers: [],
-			liftBars: [{ node: "lift_bar_R00", lift_N_per_m_1g: 17.8 }], liftBarMetresPerNPerM: 1.5 / 17.8,
-		};
 		const now = JulianDate.now();
 		for (const f of [frame({}), frame({ loadFactor: 0 }), frame({ loadFactor: -0.5 }), frame({ loadFactor: 1, connected: false })]) {
-			const s = nodeTransformations(anim, { frame: () => f, frameNumber: () => 0 }).lift_bar_R00.getValue(now).scale as Cartesian3;
+			const s = nodeTransformations(BARS, { frame: () => f, frameNumber: () => 0 }).lift_bar_R00.getValue(now).scale as Cartesian3;
 			const degenerate = (s.x === 0 || s.y === 0 || s.z === 0) && !(s.x === 0 && s.y === 0 && s.z === 0);
 			expect(degenerate).toBe(false);
 		}

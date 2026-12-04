@@ -1,18 +1,10 @@
 import type { LandedState, LinkState, TelemetryFrame } from "@/types/app";
 import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
 
-// Pre-arm go/no-go: everything the console already knows that an operator
-// should confirm before arming, in one place.
-//
-// ADVISORY. PX4's own arming checks are the authority and this never blocks a
-// command: it reads the same telemetry the strip shows and says which of it is
-// not yet right. Its value is the items PX4 does NOT check -- whether the plan
-// on the vehicle is the one on this screen, whether the parameter table was
-// actually read -- and saying the rest together rather than across five chips.
-//
-// "unknown" is not "go". A stream that stopped, or a value never received,
-// counts against the verdict exactly as a bad one would, because the question
-// is "do I know it is safe", not "do I know it is unsafe".
+// Pre-arm go/no-go, ADVISORY: PX4's own arming checks are the authority and
+// this never blocks a command. It adds what PX4 does not check (is the plan on
+// the vehicle the one on screen, was the parameter table read). "unknown" is
+// not "go": a stopped stream counts against the verdict as a bad value would.
 
 export type CheckState = "go" | "nogo" | "unknown";
 
@@ -129,15 +121,4 @@ export function preflightVerdict(checks: PreflightCheck[]): PreflightVerdict {
 		: nogo ? `${nogo} NO-GO${unknown ? ` · ${unknown} ?` : ""}`
 		: `${unknown} unknown`;
 	return { state, nogo, unknown, summary };
-}
-
-/** Great-circle distance in metres (haversine). */
-export function distanceM(lat1: number, lon1: number, lat2: number, lon2: number): number {
-	const R = 6371008.8;
-	const r = Math.PI / 180;
-	const dLat = (lat2 - lat1) * r;
-	const dLon = (lon2 - lon1) * r;
-	const a = Math.sin(dLat / 2) ** 2
-		+ Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
-	return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }

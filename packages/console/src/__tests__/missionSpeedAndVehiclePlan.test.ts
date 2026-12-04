@@ -1,24 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-// A controllable stand-in for the browser WebSocket (as in telemetry.test.ts).
-class FakeWS {
-	static instances: FakeWS[] = [];
-	static OPEN = 1; static CLOSED = 3; static CONNECTING = 0;
-	readyState = 0;
-	sent: string[] = [];
-	onopen: (() => void) | null = null;
-	onmessage: ((e: { data: unknown }) => void) | null = null;
-	onclose: (() => void) | null = null;
-	onerror: (() => void) | null = null;
-	constructor(public url: string) { FakeWS.instances.push(this); }
-	send(s: string) { this.sent.push(s); }
-	close() { this.readyState = FakeWS.CLOSED; this.onclose?.(); }
-	open() { this.readyState = FakeWS.OPEN; this.onopen?.(); }
-	recv(obj: unknown) { this.onmessage?.({ data: JSON.stringify(obj) }); }
-	lastSent() { return JSON.parse(this.sent[this.sent.length - 1]); }
-}
-(globalThis as { WebSocket?: unknown }).WebSocket = FakeWS;
-
+import { ColdWS, installWs, ws } from "./helpers/fakeWs";
 import { TelemetryClient } from "@/services/telemetry";
 import { fromPlan, toPlan } from "@/lib/planFile";
 import { radiusParamKey } from "@/lib/grabbers";
@@ -229,10 +211,9 @@ describe("the vehicle's plan arrives without a Download, and never costs a draft
 
 describe("vehicle_mission on the socket", () => {
 	let client: TelemetryClient;
-	const ws = () => FakeWS.instances[FakeWS.instances.length - 1];
 	beforeEach(() => {
 		vi.useFakeTimers();
-		FakeWS.instances = [];
+		installWs(ColdWS);
 		$missionCurrent.set(null);
 		client = new TelemetryClient("ws://test:8790");
 	});

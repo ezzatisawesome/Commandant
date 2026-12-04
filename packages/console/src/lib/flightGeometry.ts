@@ -1,8 +1,5 @@
-// Pure flight geometry: the numbers behind the globe overlays.
-//
-// Deliberately free of Cesium and of any store, so each one is a function of its
-// inputs and can be tested directly. The Cesium layers read these; they never
-// reimplement them.
+// Pure flight geometry behind the globe overlays: free of Cesium and of any
+// store, so each function is tested directly and the layers never reimplement it.
 
 export const R_EARTH_M = 6_371_000;
 const DEG = Math.PI / 180;
@@ -15,8 +12,7 @@ export function isNum(v: unknown): v is number {
 
 // --- bearings and distances ---------------------------------------------------
 
-/** Great-circle distance in metres. Haversine: stable for the short legs we care
- *  about, where the planar approximation starts to lie near the poles. */
+/** Great-circle distance in metres (haversine). */
 export function distanceM(
 	lat1: number, lon1: number, lat2: number, lon2: number,
 ): number {
@@ -54,22 +50,16 @@ export interface Wind {
 	driftDeg: number;
 	/** 1-sigma horizontal uncertainty from the estimator, m/s, when known. */
 	sigmaMps?: number;
-	/** How old this estimate is, ms, when the daemon reports it. PX4 only
-	 *  produces a wind estimate while EKF2 has one — lose the airspeed sensor
-	 *  and WIND_COV stops, leaving the last value to be redrawn as the current
-	 *  wind indefinitely. On an aircraft that stays up on wind and sun that is
-	 *  the worst number on the panel to be quietly wrong, so it is carried
-	 *  through and the readout says when it has gone cold. */
+	/** Age of the estimate, ms: WIND_COV stops when EKF2 loses its airspeed
+	 *  sensor, and the last value must not be redrawn as the current wind. */
 	ageMs?: number;
 }
 
-/** A reading older than this is reported as cold rather than current. Chosen
- *  well above the slowest of these streams (WIND_COV is requested at a few Hz
- *  on a radio) so ordinary jitter never trips it. */
+/** A reading older than this is reported as cold, not current: well above the
+ *  slowest stream (WIND_COV at a few Hz on a radio), so jitter never trips it. */
 export const GROUP_STALE_MS = 5000;
 
-/** Age of a message group behind a frame, or null if the daemon does not report
- *  ages (an older gs) or has never seen that group. */
+/** Age of a message group behind a frame; null if gs has never seen it. */
 export function groupAgeMs(
 	ages: Record<string, number> | undefined, group: string,
 ): number | null {
@@ -77,13 +67,9 @@ export function groupAgeMs(
 	return isNum(a) ? a : null;
 }
 
-// The hand-rolled wind triangle and the differenced-position track used to live
-// here. Both are gone, and deliberately not kept "just in case": wind now comes
-// from PX4's EKF2 (WIND_COV) and track from GLOBAL_POSITION_INT's velocity,
-// because the local versions were measured inventing 8.6 m/s of wind out of GPS
-// noise at a 1.3 m baseline. Leaving a second implementation in the tree, alive
-// only through its own tests, is how a reader comes to believe there are two
-// wind sources and starts wondering which one the HUD is showing.
+// No wind triangle or differenced-position track here: wind is PX4's EKF2
+// (WIND_COV) and track is GLOBAL_POSITION_INT's velocity. The local versions
+// were measured inventing 8.6 m/s of wind out of GPS noise at a 1.3 m baseline.
 
 export interface SunPosition {
 	/** Degrees true, 0..360: the compass direction of the sun. */
@@ -93,12 +79,9 @@ export interface SunPosition {
 }
 
 /**
- * Sun azimuth/elevation for a time and place (NOAA solar position, low-precision
- * form). Accurate to a fraction of a degree, which is far better than a solar
- * aircraft's operational needs, and it avoids pulling in an ephemeris.
- *
- * `epochMs` is the SIMULATED instant — the sim drives time-of-day, so this must
- * come from the telemetry frame's `sunEpochMs`, never from the wall clock.
+ * Sun azimuth/elevation (NOAA low-precision form, good to a fraction of a
+ * degree). `epochMs` is the SIMULATED instant, the frame's `sunEpochMs`, never
+ * the wall clock.
  */
 export function sunPosition(epochMs: number, latDeg: number, lonDeg: number): SunPosition | null {
 	if (![epochMs, latDeg, lonDeg].every(isNum)) return null;
@@ -132,11 +115,7 @@ export function sunPosition(epochMs: number, latDeg: number, lonDeg: number): Su
 
 export interface FencePoint { lat: number; lon: number }
 
-/**
- * Perpendicular distance from a point to a segment, in metres, using a local
- * equirectangular projection. Exact enough well past any fence we would draw,
- * and it keeps the maths readable.
- */
+/** Distance from a point to a segment, metres (local equirectangular projection). */
 export function distanceToSegmentM(
 	lat: number, lon: number,
 	aLat: number, aLon: number, bLat: number, bLon: number,
@@ -160,8 +139,7 @@ export interface FenceProximity {
 	distanceM: number;
 	/** What that boundary is, for the readout. */
 	kind: string;
-	/** True when crossing it would be a breach: outside an inclusion, or inside
-	 *  an exclusion. This is the bit that decides whether to warn. */
+	/** Outside an inclusion, or inside an exclusion. */
 	violated: boolean;
 }
 
@@ -186,20 +164,9 @@ interface FenceLike {
 	params?: { radius?: number } & Record<string, unknown>;
 }
 
-/**
- * Nearest geofence boundary and whether we are on the wrong side of it.
- *
- * The fence is already drawn on the globe but says nothing numeric, so an
- * operator cannot tell 50 m from 500 m. Polygon vertices arrive as consecutive
- * runs of the same kind (the MAVLink convention), which is how they are grouped.
- */
-/** Walk the fence shapes a flat item list describes.
- *
- *  Both the proximity readout and the pre-upload mission check need this, and
- *  they must agree about what the shapes ARE — the run-slicing (a contiguous
- *  run of one polygon kind is one ring) is the fiddly part and is not worth
- *  having twice. `violated` is whether the given point breaks that shape:
- *  outside an inclusion, or inside an exclusion. */
+/** Walk the fence shapes a flat item list describes: a circle is one item, and
+ *  a contiguous run of one polygon kind is one ring (the MAVLink convention).
+ *  `violated`: the point is outside an inclusion, or inside an exclusion. */
 function forEachFenceShape(
 	lat: number, lon: number, items: FenceLike[],
 	cb: (kind: string, nearestM: number, violated: boolean) => void,
@@ -236,6 +203,7 @@ function forEachFenceShape(
 	}
 }
 
+/** Nearest geofence boundary and whether the point is on the wrong side of it. */
 export function fenceProximity(
 	lat: number, lon: number, items: FenceLike[],
 ): FenceProximity | null {
@@ -247,14 +215,9 @@ export function fenceProximity(
 	return best;
 }
 
-/** The kind of the first fence shape this point BREAKS, or null if it breaks
- *  none.
- *
- *  Distinct from `fenceProximity`, which answers "what is nearest" — and a
- *  point can sit comfortably inside the inclusion polygon while also sitting
- *  inside an exclusion circle. If the inclusion edge happens to be closer,
- *  the nearest shape is the compliant one and the violation is invisible. Any
- *  violation is a violation, so this looks at all of them. */
+/** The kind of the first fence shape this point BREAKS, or null. Not
+ *  `fenceProximity`: the nearest shape can be a compliant inclusion edge while
+ *  the point sits inside an exclusion circle. */
 export function fenceViolation(
 	lat: number, lon: number, items: FenceLike[],
 ): string | null {
@@ -268,22 +231,13 @@ export function fenceViolation(
 
 // --- terrain clearance --------------------------------------------------------
 
-/**
- * Height above ground. `terrainM` comes from the globe's loaded tiles and is
- * undefined until they arrive, which is a real state the UI must show honestly
- * rather than reporting a confident zero.
- *
- * This exists because MAVLink gives altitude as MSL, so an operator asked to
- * hold "400 ft AGL" over a 111 m hill has to do arithmetic in their head
- * mid-flight. That is exactly the kind of sum that goes wrong.
- */
+/** Height above ground; null until the globe's terrain tiles cover the aircraft. */
 export function aglM(altMslM: number | undefined, terrainM: number | undefined): number | null {
 	if (!isNum(altMslM) || !isNum(terrainM)) return null;
 	return altMslM - terrainM;
 }
 
-/** Clearance bands for colouring. Thresholds are deliberately conservative for a
- *  slow aircraft that cannot dive away from terrain. */
+/** Clearance bands for colouring, conservative for a slow aircraft. */
 export type ClearanceBand = "critical" | "low" | "ok" | "unknown";
 export function clearanceBand(agl: number | null): ClearanceBand {
 	if (agl === null) return "unknown";

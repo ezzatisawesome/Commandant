@@ -6,16 +6,11 @@ import { $hudFrame } from "@/stores/aircraft.store";
 import { $practice, $practiceMode } from "@/stores/ops.store";
 import { tPlus } from "@/lib/ops";
 
-// Not dismissible, like the replay banner, and for the mirror-image reason:
-// in a practice session the instruments are live, but some of what they show
-// may have been planted -- a wind that is a disturbance record, a GPS that PX4
-// was told to drop. Anyone glancing at a screen on the flight line has to be
-// able to tell that from the top of it.
+// Not dismissible: in practice the instruments are live but some of what they show may have been planted.
 export default function PracticeBanner() {
 	const on = useStore($practiceMode);
 	const s = useStore($practice);
-	// T+ runs off the frame's own monotonic clock, so the banner needs no
-	// timer and every console shows the same time gs judges by.
+	// T+ runs off the frame's monotonic clock, so every console shows the time gs judges by.
 	const frame = useStore($hudFrame);
 	if (!on) return null;
 

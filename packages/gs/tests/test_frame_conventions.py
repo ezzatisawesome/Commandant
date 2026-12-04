@@ -6,19 +6,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from _helpers import heartbeat, m, msg as _msg
 from gs import bridge as B
 from gs.bridge import Bridge
-from pymavlink import mavutil
-
-m = mavutil.mavlink
-
-
-def _msg(mtype: str, src=(1, 1), **fields):
-    ns = SimpleNamespace(**fields)
-    ns.get_type = lambda: mtype
-    ns.get_srcSystem = lambda: src[0]
-    ns.get_srcComponent = lambda: src[1]
-    return ns
 
 
 class _Mav:
@@ -29,9 +19,13 @@ class _Mav:
 def _bridge() -> tuple[Bridge, SimpleNamespace]:
     b = Bridge(mavlink_endpoint="udpin:127.0.0.1:1", json_port=0, ws_port=0)
     conn = SimpleNamespace(mav=_Mav())
-    b._on_mav(conn, _msg("HEARTBEAT", type=m.MAV_TYPE_FIXED_WING, autopilot=m.MAV_AUTOPILOT_PX4,
-                         base_mode=0, custom_mode=1 << 16, system_status=m.MAV_STATE_ACTIVE))
+    b._on_mav(conn, heartbeat())
     return b, conn
+
+
+def _pack(i, mv=24000, cA=300, pct=80):
+    return _msg("BATTERY_STATUS", id=i, voltages=[mv] + [65535] * 9,
+                current_battery=cA, battery_remaining=pct)
 
 
 def _battery(current_cA: int):
@@ -42,9 +36,8 @@ def _battery(current_cA: int):
 # --- battery current: charge-positive, whatever the source -------------------
 
 def test_px4s_discharge_positive_current_is_reported_charge_positive():
-    """MAVLink's current_battery is positive while the pack DISCHARGES. The
-    contract, the sim's feed and the BMS are charge-positive. Passed through,
-    "Net amps" flipped sign whenever the source changed."""
+    """MAVLink is discharge-positive; the contract, the feed and the BMS are charge-positive.
+    Passed through, "Net amps" flipped sign whenever the source changed."""
     b, conn = _bridge()
     b._on_mav(conn, _battery(412))          # 4.12 A out of the pack
     assert b.latest["current"] == -4.12
@@ -54,14 +47,10 @@ def test_px4s_discharge_positive_current_is_reported_charge_positive():
 
 
 def test_several_packs_read_as_one_bus_and_a_quiet_one_leaves():
-    """Two BMS on the flight controller's CAN are two BATTERY_STATUS ids. Taken
-    last-writer-wins, the readout showed one pack's current and flipped between
-    their voltages."""
+    """Two BMS are two BATTERY_STATUS ids: last-writer-wins showed one pack's current and
+    flipped between their voltages."""
     b, conn = _bridge()
-
-    def pack(i, mv, cA, pct):
-        return _msg("BATTERY_STATUS", id=i, voltages=[mv] + [65535] * 9,
-                    current_battery=cA, battery_remaining=pct)
+    pack = _pack
     b._on_mav(conn, pack(42, 24000, 300, 80))
     b._on_mav(conn, pack(43, 23400, 100, 50))
     assert (b.latest["voltage"], b.latest["current"], b.latest["batteryRemaining"]) == (23.7, -4.0, 65)
@@ -70,17 +59,11 @@ def test_several_packs_read_as_one_bus_and_a_quiet_one_leaves():
 
 
 def test_the_battery_has_one_source_and_the_frame_says_which():
-    """BATTERY_STATUS only. The simulator's pack reaches gs as PX4's battery
-    id 255; real packs are their CAN node id - 1. The simulated one is shown
-    only while no real pack has been reported, `batterySource` says which is on
-    screen, and the feed's own battery keys are never shown: the readout used
-    to pass between PX4 and the feed on a 3 s timer with nothing saying so."""
+    """The sim's pack is PX4 battery id 255, shown only until a real pack (CAN node id - 1)
+    reports; the readout used to pass between PX4 and the feed on a 3 s timer, unsaid."""
     b, conn = _bridge()
     b._broadcast = lambda obj: None
-
-    def pack(i, mv, cA, pct):
-        return _msg("BATTERY_STATUS", id=i, voltages=[mv] + [65535] * 9,
-                    current_battery=cA, battery_remaining=pct)
+    pack = _pack
     assert "batterySource" not in b.latest
     b._on_mav(conn, pack(B.PX4_INSTANCE0_BATTERY_ID, 25100, 340, 90))
     assert (b.latest["batterySource"], b.latest["voltage"], b.latest["current"]) == ("px4_instance0", 25.1, -3.4)
@@ -90,37 +73,30 @@ def test_the_battery_has_one_source_and_the_frame_says_which():
     assert (b.latest["batterySource"], b.latest["voltage"], b.latest["current"]) == ("packs", 24.0, -3.0)
     b._on_mav(conn, pack(B.PX4_INSTANCE0_BATTERY_ID, 25100, 340, 90))
     assert (b.latest["batterySource"], b.latest["voltage"]) == ("packs", 24.0)
-    # A real pack going quiet does not hand the readout back to instance 0, and
-    # does not leave its last numbers up either: blank.
+    # A real pack going quiet neither hands back to instance 0 nor leaves its numbers up.
     b._on_mav(conn, pack(39, 65535, -1, -1))
     assert (b.latest["batterySource"], b.latest["voltage"]) == ("packs", None)
     assert b.status()["batterySource"] == "packs"
     b._on_reopen()                                  # the same vehicle back: still its packs
     assert b.latest["batterySource"] == "packs"
-    b._on_mav(conn, _msg("HEARTBEAT", type=m.MAV_TYPE_FIXED_WING, autopilot=m.MAV_AUTOPILOT_PX4,
-                         base_mode=0, custom_mode=0, system_status=3, src=(9, 1)))
+    b._on_mav(conn, heartbeat(src=(9, 1), custom_mode=0, system_status=3))
     assert "batterySource" not in b.latest          # another vehicle: not its battery
 
 
 def test_quiet_batteries_leave_the_bus_and_an_empty_bus_is_blank_and_said(monkeypatch):
-    """B1. A battery id PX4 stopped sending stayed in the sum for ever, and with
-    every real pack quiet the last voltage, current and remaining stayed on
-    screen with nothing said."""
+    """B1. A battery id PX4 stopped sending stayed in the sum for ever, and with every real
+    pack quiet the last readings stayed on screen with nothing said."""
     t = [B._mono_ms()]
     monkeypatch.setattr(B, "_mono_ms", lambda: t[0])
     b, conn = _bridge()
     said = []
     b._broadcast = said.append
 
-    def pack(i, mv=24000, cA=300, pct=80):
-        return _msg("BATTERY_STATUS", id=i, voltages=[mv] + [65535] * 9,
-                    current_battery=cA, battery_remaining=pct)
-
     def tick(ms, *ids):
         t[0] += ms
         b._on_mav(conn, _msg("ATTITUDE", roll=0.0, pitch=0.0, yaw=0.0))   # the link stays up
         for i in ids:
-            b._on_mav(conn, pack(i))
+            b._on_mav(conn, _pack(i))
         b._service_packs()
 
     tick(0, 255)

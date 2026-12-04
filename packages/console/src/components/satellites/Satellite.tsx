@@ -16,7 +16,7 @@ interface ISatelliteProps {
 export default function Satellites(props: ISatelliteProps) {
     const $viewer = useStore($viewerStore);
     const $time = useStore($timeStore);
-    const satelliteRef = useRef<Satellite>(); // Ref to store the Satellite instance
+    const satelliteRef = useRef<Satellite>();
     const entitiesRef = useRef<string[]>([]);
     const sat = getSatById(props.id);
 
@@ -38,7 +38,6 @@ export default function Satellites(props: ISatelliteProps) {
             trueAnomaly: sat.trueAnomaly
         };
 
-        // Create a new Satellite instance and initialize it
         satelliteRef.current = new Satellite(props.id, params, sat.sensorRadius);
         satelliteRef.current.init();
     }, [sat]);
@@ -47,12 +46,10 @@ export default function Satellites(props: ISatelliteProps) {
         const sat = satelliteRef.current;
 
         if ($viewer && sat) {
-            // Remove existing entities
             entitiesRef.current.forEach(id => $viewer.entities.removeById(id));
 
             const t0 = JulianDate.toDate($time).getTime() / 1000; // Initial start time in seconds
 
-            // Add polyline entity for the satellite's orbit
             const polylineEntity = $viewer.entities.add({
                 polyline: {
                     positions: new CallbackProperty((time) => {
@@ -94,13 +91,12 @@ export default function Satellites(props: ISatelliteProps) {
                         }
                     }, false),
                     width: 2,
-                    material: Color.CYAN, // Orbit track color
+                    material: Color.CYAN,
                 }
             });
 
             polylineEntity.id
 
-            // Add point entity for the satellite's current position
             const positionEntity = $viewer.entities.add({
                 position: new CallbackPositionProperty((time) => {
                     if (!time) return Cartesian3.ZERO;
@@ -124,7 +120,6 @@ export default function Satellites(props: ISatelliteProps) {
                     length: new CallbackProperty((time) => {
                         if (!time) return 0;
 
-                        // Dynamically calculate length based on altitude
                         const currentTime = JulianDate.toDate(time).getTime() / 1000;
                         const stateIndex = Math.floor(currentTime - t0);
 
@@ -142,8 +137,8 @@ export default function Satellites(props: ISatelliteProps) {
                     }, false),
                     topRadius: 0.0, // Top radius of the cone (0 for a sharp tip)
                     bottomRadius: sat.sensorRadius, // Bottom radius (defines the spread of the cone)
-                    material: Color.RED.withAlpha(0.3), // Cone color with transparency
-                    heightReference: HeightReference.CLAMP_TO_GROUND, // No height clamping
+                    material: Color.RED.withAlpha(0.3),
+                    heightReference: HeightReference.CLAMP_TO_GROUND,
                 } : undefined,
             });
 

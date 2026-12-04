@@ -14,8 +14,7 @@ import { $vehicleFence } from "@/stores/geo.store";
 import { $params } from "@/stores/params.store";
 import { lookupFrom, missionBlockers } from "@/lib/missionCheck";
 
-// PX4 custom_mode main/sub pairs for the modes we expose. Mirrors the decode in
-// gs/bridge.py (and AircraftSim's mavlink_io). sub is only meaningful for AUTO(4).
+// PX4 custom_mode main/sub pairs, mirroring the decode in gs/bridge.py. `sub` only matters for AUTO (4).
 const MODES: Array<{ label: string; main: number; sub: number }> = [
 	{ label: "HOLD", main: 4, sub: 3 }, // AUTO.LOITER
 	{ label: "MISSION", main: 4, sub: 4 }, // AUTO.MISSION
@@ -23,12 +22,8 @@ const MODES: Array<{ label: string; main: number; sub: number }> = [
 	{ label: "MANUAL", main: 1, sub: 0 },
 ];
 
-// Phase-1 command surface over the WS command channel: arm/disarm, the nav verbs
-// (takeoff/land/RTL), and mode set. Everything is disabled unless the link is
-// alive; each command's ack result (or failure) is surfaced inline. "Fly to here"
-// is a globe double-click, handled in Aircraft.tsx.
-// The only telemetry this panel needs is the arm state; a derived store means it
-// re-renders on arm/disarm, not on every frame.
+// Arm/disarm, takeoff/land/RTL and mode set over the WS command channel, disabled unless the link is alive.
+// A derived store, so the panel re-renders on arm/disarm rather than on every frame.
 const $armed = computed($hudFrame, (f) => f?.armed ?? false);
 
 export function CommandBar() {
@@ -42,37 +37,21 @@ export function CommandBar() {
 	const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 	const [takeoffAlt, setTakeoffAlt] = useState(30);
 
-	// Another GCS explicitly holds command authority: block sends (gs would reject
-	// them anyway). null/true = we have (or optimistically assume) control.
+	// `false` means another GCS holds command; null/true is treated as in control.
 	const notCommander = commander === false;
-	// MISSION is the button that RUNS a plan, and PX4 refuses it for a plan that
-	// does not meet its requirements — accepting the command and staying in the
-	// mode it was in. The button itself carries the warning, so the one control
-	// that will not work is the one that looks different.
-	//
-	// The plan it checks is the one the VEHICLE holds, not the draft. Pressing
-	// this flies what the autopilot has, and reasoning about the draft inverted
-	// the warning in the case that matters: read back a plan PX4 will refuse,
-	// fix the draft without uploading, and the amber went away while the
-	// autopilot still held the bad one. The warning disappeared exactly when it
-	// was most needed. The fence is the vehicle's too, since that is what gets
-	// enforced in flight.
+	// The MISSION warning checks the plan and fence the vehicle holds, not the draft: that is what the button flies.
 	const vehicleMission = useStore($vehicleMission);
 	const vehicleFence = useStore($vehicleFence);
 	const missionBlocked = vehicleMission === null
 		? []
 		: missionBlockers(vehicleMission, lookupFrom(params), vehicleFence ?? []);
-	// Unknown is not the same as fine, and must not read as fine.
 	const missionUnknown = vehicleMission === null;
 	// Edited since the vehicle took it: MISSION will fly the older one.
 	const draftDiverged = vehicleMission !== null
 		&& !missionMatchesVehicle(missionItems, vehicleMission);
 	const live = linkState === "alive" && !notCommander;
 
-	// Re-bid for authority. gs grants it to the first claimer and holds it until
-	// that socket drops, and the console only claimed in ws.onopen — so without
-	// this the cure for a latched badge was to find and close the other tab, or
-	// reload and hope the race went the other way.
+	// Re-bid for authority: gs grants it to the first claimer until that socket drops, and the console claims only on open.
 	async function takeCommand() {
 		setClaiming(true);
 		setStatus(null);
@@ -109,11 +88,7 @@ export function CommandBar() {
 						● IN CONTROL
 					</span>
 				) : commander === false ? (
-					// This badge latches: gs answers a claim once, at connect, and
-					// releases authority silently when the holder's socket drops. So a
-					// console refused at startup goes on saying this long after the
-					// other tab has closed — with every command disabled and no way
-					// back. The button re-asks.
+					// This badge latches (gs answers a claim once and releases silently), so the button re-asks.
 					<span className="flex items-center gap-1.5">
 						<span className="text-[9px] font-semibold text-amber-400" title="Another GCS holds command authority; commands are disabled. It may also have since disconnected — ask again.">
 							● ANOTHER GCS IN CONTROL
@@ -177,8 +152,7 @@ export function CommandBar() {
 			{/* Mode set. */}
 			<div className="mt-1 grid grid-cols-4 gap-1">
 				{MODES.map((m) => {
-					// Only MISSION depends on the plan being flyable; the others are
-					// unconditional mode changes.
+					// Only MISSION depends on the plan being flyable.
 					let warn: string | null = null;
 					if (m.label === "MISSION") {
 						if (missionUnknown) {

@@ -3,13 +3,8 @@ import { atom } from "nanostores";
 import type { ModelAnimation } from "@/lib/modelAnimation";
 import type { WingLoads } from "@/lib/wingLoads";
 
-// What the aircraft model says about itself besides its shapes: how its moving
-// parts move (`animation`) and its wing's 1 g spanwise loading (`loads`). The sim
-// writes these into the model file itself -- the glTF `extras`, glTF's slot for
-// application data -- so they can never be separated from the mesh they
-// describe. Cesium does not expose `extras`, so they are read here from the
-// .glb's JSON chunk. Null until loaded, or for a model without them (it is then
-// drawn rigid, with no loads).
+// The model's glTF `extras`: how its parts move (`animation`) and its wing's 1 g loading (`loads`). Cesium does not expose extras,
+// so they are read from the .glb's JSON chunk. Null until loaded, or for a model without them.
 
 export interface ModelMeta {
 	animation?: ModelAnimation;

@@ -2,14 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 
-// Tabs inside one dock panel.
-//
-// Two icons for mission and geofence, or for parameters and airframe, spend a
-// permanent slot in the gutter on things that are the same job: authoring the
-// geometry the vehicle flies, and configuring the vehicle. The dock's rule is
-// one panel at a time, so a second icon never let you see both anyway — it only
-// made the operator remember which of two icons held the thing they wanted.
-// Tabs put that choice inside the panel, where the labels are words.
+// Tabs inside one dock panel, so related panels (mission and geofence, parameters and airframe) share one icon.
 
 export interface PanelTab {
 	key: string;

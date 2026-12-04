@@ -2,12 +2,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-// Cesium's graphics properties are not interchangeable, and getting one wrong is
-// not a quiet visual glitch: it throws inside the render loop, every frame, and
-// takes the entire globe down with it. That failure cannot be caught by a store
-// test, and mounting Cesium under happy-dom to catch it is heavier than the bug
-// deserves. So these are source-level guards on the two mistakes we have
-// actually made.
+// A wrong Cesium graphics property throws inside the render loop every frame and takes the globe
+// down; these are source-level guards on the two mistakes we have actually made.
 
 const DIR = join(__dirname, "..", "components", "flight");
 const sources = readdirSync(DIR)
@@ -16,11 +12,8 @@ const sources = readdirSync(DIR)
 
 describe("cesium graphics property types", () => {
 	it("never assigns a bare CallbackProperty to a geometry material", () => {
-		// A polyline/polygon `material` is a MaterialProperty: Cesium calls
-		// `getType()` on it. A CallbackProperty returning a Color has no such
-		// method, so the first frame throws
-		// "materialProperty.getType is not a function" and the scene stops.
-		// The fix is always ColorMaterialProperty(callback).
+		// A `material` is a MaterialProperty; a bare CallbackProperty throws
+		// "materialProperty.getType is not a function". The fix is ColorMaterialProperty(callback).
 		const offenders: string[] = [];
 		for (const [name, src] of sources) {
 			const re = /material:\s*new CallbackProperty/g;
@@ -41,9 +34,7 @@ describe("cesium graphics property types", () => {
 	});
 
 	it("casts a callback to Color only for label and point colours", () => {
-		// `as unknown as Color` is how we satisfy the types for a per-frame colour.
-		// It is legitimate for fillColor/outlineColor/color, which really are
-		// Property<Color>, and a lie for `material`, which is not.
+		// `as unknown as Color` is legitimate for fillColor/outlineColor/color and a lie for `material`.
 		for (const [name, src] of sources) {
 			const lines = src.split("\n");
 			lines.forEach((line, i) => {

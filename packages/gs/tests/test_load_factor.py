@@ -1,20 +1,11 @@
-"""The load factor, from PX4's IMU, for the wing-load readout.
-
-HIGHRES_IMU's body-z specific force IS the load factor (level flight reads
-zacc = -g). PX4's GCS stream does not carry it, so gs requests it like WIND_COV
-(at most LOAD_FACTOR_HZ) and smooths it (LOAD_FACTOR_ALPHA)."""
+"""The load factor is HIGHRES_IMU's body-z specific force (level flight reads zacc = -g): gs
+requests it at most LOAD_FACTOR_HZ and smooths it (LOAD_FACTOR_ALPHA)."""
 from __future__ import annotations
 
-from test_flight_ready import RecordingConn, _bridge, _heartbeat, _msg
+from _helpers import RecordingConn, heartbeat as _heartbeat, msg as _msg, stub_bridge as _bridge
 from test_statustext_chunks import _TrimConn
 
-from gs.bridge import (
-    _IMU_ZACC,
-    _TRIMMABLE,
-    LOAD_FACTOR_ALPHA,
-    LOAD_FACTOR_HZ,
-    MSG_HIGHRES_IMU,
-)
+from gs.bridge import _IMU_ZACC, _TRIMMABLE, LOAD_FACTOR_ALPHA, LOAD_FACTOR_HZ, MSG_HIGHRES_IMU
 
 G = 9.80665
 

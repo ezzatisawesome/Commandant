@@ -1,10 +1,4 @@
-// The altitude grabber's glyph: an upward chevron on a stub, offset above the
-// marker it belongs to. Inline as a data URI rather than a file, because the hub
-// serves this console off a Raspberry Pi over field WiFi and an overlay that
-// fetches an icon is an overlay that can fail to draw.
-//
-// Shared by the mission and rally layers so the same gesture looks the same
-// wherever it appears.
+// The altitude grabber's chevron glyph, inline as a data URI so an overlay served off the Pi over field WiFi never fetches an icon.
 
 function encode(svg: string): string {
 	if (typeof btoa === "function") return btoa(svg);

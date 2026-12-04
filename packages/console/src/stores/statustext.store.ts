@@ -1,8 +1,6 @@
 import { atom } from "nanostores";
 
-// PX4 STATUSTEXT messages (warnings, failsafe reasons, mode-change rejections)
-// surfaced to the operator, plus local notes the UI pushes (e.g. a fly-to-here
-// command). Bounded ring so a long session can't grow without limit.
+// PX4 STATUSTEXT messages plus local notes the UI pushes, in a bounded ring.
 export interface StatusEntry {
 	id: number;        // monotonic, for stable React keys
 	severity: number;  // MAV_SEVERITY: 0 emergency … 7 debug

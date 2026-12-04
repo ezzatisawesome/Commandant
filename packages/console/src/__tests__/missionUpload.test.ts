@@ -5,11 +5,8 @@ import { $globeAuthoring, shouldDismissOnOutsideClick } from "@/stores/authoring
 import { $missionEdit, clearMission } from "@/stores/mission.store";
 import { $geoEdit, clearFence } from "@/stores/geo.store";
 
-// A mission upload is commander-only in gs. These tests cover the gap that made
-// "uploading a mission doesn't work" the symptom: the console claimed authority
-// once, silently, on connect — and when gs had already given it to another tab,
-// every upload came back "rejected" with nothing on screen saying why and no way
-// to ask for it back.
+// Uploads are commander-only in gs: with authority held by another tab, every upload came back
+// "rejected" with nothing on screen saying why and no way to ask for it back.
 
 describe("uploadBlockedReason", () => {
 	it("permits an upload when there is a plan, a link and authority", () => {
@@ -35,9 +32,7 @@ describe("uploadBlockedReason", () => {
 	});
 
 	it("treats unknown authority optimistically, as the rest of the UI does", () => {
-		// commander === null means an older gs never answered the claim. Blocking
-		// on that would make the console unusable against a gs that works fine;
-		// the ack is the real authority either way.
+		// null means an older gs never answered the claim; the ack is the real authority either way.
 		expect(uploadBlockedReason({ live: true, commander: null, count: 2 })).toBeNull();
 	});
 
@@ -71,16 +66,12 @@ describe("the dock does not dismiss a panel that is being used on the globe", ()
 		expect(shouldDismissOnOutsideClick($globeAuthoring.get())).toBe(true);
 	});
 
-	it("holds the panel open while mission edit is on", () => {
-		// Placing a waypoint IS a click on the globe, so dismissing on it closed
-		// the panel holding Upload on every point the operator placed.
-		$missionEdit.set(true);
-		expect($globeAuthoring.get()).toBe(true);
-		expect(shouldDismissOnOutsideClick($globeAuthoring.get())).toBe(false);
-	});
-
-	it("holds the panel open while geo edit is on", () => {
-		$geoEdit.set(true);
+	// Placing a waypoint IS a click on the globe: dismissing on it closed the panel holding Upload.
+	it.each([
+		["mission", $missionEdit],
+		["geo", $geoEdit],
+	])("holds the panel open while %s edit is on", (_name, $edit) => {
+		$edit.set(true);
 		expect($globeAuthoring.get()).toBe(true);
 		expect(shouldDismissOnOutsideClick($globeAuthoring.get())).toBe(false);
 	});
@@ -95,8 +86,7 @@ describe("the dock does not dismiss a panel that is being used on the globe", ()
 // The client-side half: authority has to be re-askable, and a rejected upload
 // has to tell the store it lost authority so the panel can offer to take it.
 describe("command authority is visible and recoverable", () => {
-	// Rebuilt per test with a fresh module registry so the non-view envs mock in
-	// this file does not collide with viewmode.test.ts.
+	// Rebuilt per test with a fresh module registry, clear of viewmode.test.ts's envs mock.
 	let FakeWS: typeof import("./helpers/fakeWs").FakeWS;
 	let client: import("@/services/telemetry").TelemetryClient;
 	let $commander: typeof import("@/stores/link.store").$commander;
@@ -126,20 +116,15 @@ describe("command authority is visible and recoverable", () => {
 		expect(sentTypes()).toContain("claim");
 	});
 
-	it("records the grant, so the panel can enable Upload", async () => {
+	it.each([
+		{ name: "records the grant, so the panel can enable Upload", ok: true, result: 0, text: "commander" },
+		{ name: "records a refusal, so the panel can say who has command", ok: false, result: -1, text: "not commander" },
+	])("$name", ({ ok, result, text }) => {
 		client.connect();
 		ws().open();
 		const claim = lastOfType("claim");
-		ws().recv({ type: "ack", id: claim.id, ok: true, result: 0, text: "commander" });
-		expect($commander.get()).toBe(true);
-	});
-
-	it("records a refusal, so the panel can say who has command", () => {
-		client.connect();
-		ws().open();
-		const claim = lastOfType("claim");
-		ws().recv({ type: "ack", id: claim.id, ok: false, result: -1, text: "not commander" });
-		expect($commander.get()).toBe(false);
+		ws().recv({ type: "ack", id: claim.id, ok, result, text });
+		expect($commander.get()).toBe(ok);
 	});
 
 	it("can ask again and report the outcome", async () => {
@@ -149,8 +134,7 @@ describe("command authority is visible and recoverable", () => {
 		ws().recv({ type: "ack", id: first.id, ok: false, result: -1, text: "not commander" });
 		expect($commander.get()).toBe(false);
 
-		// The other tab has since closed; asking again now succeeds. Without this
-		// the only cure was to hunt down the other window.
+		// The other tab has since closed; without a re-ask the only cure was to hunt it down.
 		const again = client.takeCommand();
 		const second = lastOfType("claim");
 		expect(second.id).not.toBe(first.id);
@@ -168,40 +152,25 @@ describe("command authority is visible and recoverable", () => {
 		await expect(p).resolves.toBe(false);
 	});
 
-	it("learns from a rejected mission upload that it is not the commander", async () => {
+	// An upload's ack is the only place a loss of authority shows up; mirroring it lets the panel
+	// offer "Take command". `before: true` is stale: granted at connect, lost since. In the last
+	// row PX4 NAKed the plan itself, and the console still holds command.
+	it.each([
+		{ name: "learns from a rejected mission upload that it is not the commander", plane: "mission", before: true, ok: false, result: -1, text: "not commander", after: false },
+		{ name: "learns the same from a rejected fence upload", plane: "fence", before: true, ok: false, result: -1, text: "not commander", after: false },
+		{ name: "confirms authority from an accepted upload", plane: "mission", before: null, ok: true, result: 0, text: "accepted", after: true },
+		{ name: "does not mistake an unrelated rejection for lost authority", plane: "mission", before: true, ok: false, result: 3, text: "unsupported", after: true },
+	])("$name", async ({ plane, before, ok, result, text, after }) => {
 		client.connect();
 		ws().open();
-		$commander.set(true);  // stale: granted at connect, lost since
-		const p = client.pushMission([{ seq: 0, kind: "waypoint", lat: 1, lon: 2, alt: 50 }]);
-		const push = lastOfType("mission_push");
-		ws().recv({ type: "mission_ack", id: push.id, ok: false, result: -1, text: "not commander" });
-		const ack = await p;
-		expect(ack.ok).toBe(false);
-		// The ack is the only place the loss shows up; mirroring it is what lets
-		// the panel offer "Take command" instead of a bare "rejected".
-		expect($commander.get()).toBe(false);
-	});
-
-	it("learns the same from a rejected fence upload", async () => {
-		client.connect();
-		ws().open();
-		$commander.set(true);
-		const p = client.pushFence([{ seq: 0, kind: "fence_inclusion", lat: 1, lon: 2 }]);
-		const push = lastOfType("fence_push");
-		ws().recv({ type: "fence_ack", id: push.id, ok: false, result: -1, text: "not commander" });
-		await p;
-		expect($commander.get()).toBe(false);
-	});
-
-	it("confirms authority from an accepted upload", async () => {
-		client.connect();
-		ws().open();
-		$commander.set(null);
-		const p = client.pushMission([{ seq: 0, kind: "waypoint", lat: 1, lon: 2, alt: 50 }]);
-		const push = lastOfType("mission_push");
-		ws().recv({ type: "mission_ack", id: push.id, ok: true, result: 0, text: "accepted" });
-		await p;
-		expect($commander.get()).toBe(true);
+		$commander.set(before);
+		const p = plane === "fence"
+			? client.pushFence([{ seq: 0, kind: "fence_inclusion", lat: 1, lon: 2 }])
+			: client.pushMission([{ seq: 0, kind: "waypoint", lat: 1, lon: 2, alt: 50 }]);
+		const push = lastOfType(`${plane}_push`);
+		ws().recv({ type: `${plane}_ack`, id: push.id, ok, result, text });
+		expect((await p).ok).toBe(ok);
+		expect($commander.get()).toBe(after);
 	});
 
 	it("keeps waiting while a long upload is still making progress", async () => {
@@ -231,18 +200,6 @@ describe("command authority is visible and recoverable", () => {
 		ws().recv({ type: "mission_progress", phase: "upload", seq: 0, count: 200 });
 		vi.advanceTimersByTime(21000);
 		await expect(p).rejects.toThrow("timeout");
-	});
-
-	it("does not mistake an unrelated rejection for lost authority", async () => {
-		client.connect();
-		ws().open();
-		$commander.set(true);
-		const p = client.pushMission([{ seq: 0, kind: "waypoint", lat: 1, lon: 2, alt: 50 }]);
-		const push = lastOfType("mission_push");
-		// PX4 NAKed the plan itself. The console still holds command.
-		ws().recv({ type: "mission_ack", id: push.id, ok: false, result: 3, text: "unsupported" });
-		await p;
-		expect($commander.get()).toBe(true);
 	});
 });
 

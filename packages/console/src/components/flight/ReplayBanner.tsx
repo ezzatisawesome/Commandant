@@ -4,15 +4,7 @@ import { useStore } from "@nanostores/react";
 
 import { $replay } from "@/stores/replay.store";
 
-// Deliberately the loudest thing on screen, and deliberately not dismissible.
-//
-// A replay drives every instrument with real numbers from a real flight, which
-// is what makes it useful and what makes it dangerous: the HUD, the globe, the
-// health strip and the mission panel are all telling the truth about a moment
-// that has already passed. The one piece of information that cannot be left to
-// inference is WHICH moment. Commands are refused by gs during a replay — there
-// is no vehicle to send them to — but an operator should know before they try,
-// not after.
+// Loud and not dismissible: a replay drives every instrument with real numbers from a flight that is over.
 export default function ReplayBanner() {
 	const replaying = useStore($replay);
 	if (!replaying) return null;

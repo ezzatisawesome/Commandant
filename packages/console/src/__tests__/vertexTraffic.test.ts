@@ -6,24 +6,15 @@ import {
 	$targetChunks, $targetTail, trailAllPoints,
 } from "@/stores/aircraft.store";
 import type { TelemetryFrame } from "@/types/app";
+import { LAT, LON, M_PER_DEG, frameAt } from "./helpers/fixtures";
 
-// A Cesium polyline re-uploads its ENTIRE vertex buffer whenever its positions
-// array reference changes — not just the new points. So a single growing trail
-// costs O(length) per append, which measured at 17,500 points/s (~420 KB/s of
-// vertex traffic) for one 3000-point trail at 13 m/s, and did not shrink with
-// time. Storing the path as frozen chunks plus a short active tail makes it
-// O(chunk) instead.
-//
-// This test is the guard on that property. If someone collapses the trail back
-// into one array, the numbers here blow up and say so.
+// A Cesium polyline re-uploads its ENTIRE vertex buffer when its positions array changes: one growing
+// trail measured 17,500 points/s. Frozen chunks plus a short tail make it O(chunk); this guards that.
 
-const LAT = 37.3985511, LON = -122.148853, M = 111_320;
 const HZ = 25, SPEED = 13;
 
-const mk = (i: number): TelemetryFrame => ({
-	t: 10_000 + i * (1000 / HZ), connected: true,
-	lat: LAT + (i * SPEED / HZ) / M, lon: LON, alt: 233,
-	targetLat: LAT + (i * SPEED / HZ) / M + 0.0002, targetLon: LON,
+const mk = (i: number): TelemetryFrame => frameAt(10_000 + i * (1000 / HZ), i * SPEED / HZ, {
+	targetLat: LAT + (i * SPEED / HZ) / M_PER_DEG + 0.0002, targetLon: LON,
 });
 
 beforeEach(() => {

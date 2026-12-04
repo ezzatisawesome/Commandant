@@ -1,11 +1,5 @@
-// Live wing loads: the model's 1 g spanwise loading (the sim writes it into the
-// model's glTF extras, `loads`: Schrenk's approximation from the airframe) scaled by the load
-// factor gs reads off PX4's IMU (`loadFactor`, HIGHRES_IMU body z).
-//
-// Lift only: the wing's own weight relieves the bending and is not subtracted,
-// so the bending reads high (conservative). `envelopePct` is how much of the
-// load the wing can make at this airspeed before it stalls -- (V / Vstall)^2 --
-// it is using: 100 % is the stall line, at any speed.
+// Live wing loads: the model's 1 g spanwise loading (glTF extras `loads`, Schrenk) times the IMU load factor. Lift only, so bending reads
+// high (conservative). `envelopePct` is n as a share of the stall-limited load (V / Vstall)^2: 100 % is the stall line.
 
 import { GROUP_STALE_MS, groupAgeMs } from "@/lib/flightGeometry";
 import type { TelemetryFrame } from "@/types/app";
@@ -26,14 +20,11 @@ export interface WingLoadNow {
 	/** Root bending and shear of one half-wing, from lift alone. */
 	rootBendingNm: number;
 	rootShearN: number;
-	/** n as a share of the stall-limited load factor at this airspeed; null
-	 *  without an airspeed. */
+	/** n as a share of the stall-limited load factor at this airspeed; null without an airspeed. */
 	envelopePct: number | null;
 }
 
-/** The live load factor, g; null without one, on a stale link, or when the IMU
- *  stream itself has stopped (gs keeps the last value, so its age is the gate,
- *  as for the wind). */
+/** The live load factor, g; null without one, on a stale link, or when the IMU stream has stopped (gs keeps the last value). */
 export function loadFactor(frame: TelemetryFrame | null): number | null {
 	const n = frame?.loadFactor;
 	if (!frame?.connected || typeof n !== "number" || !Number.isFinite(n)) return null;
@@ -41,8 +32,7 @@ export function loadFactor(frame: TelemetryFrame | null): number | null {
 	return age !== null && age > GROUP_STALE_MS ? null : n;
 }
 
-/** Below this share of the stall speed the aircraft is not flying (on the
- *  ground, on the roll), and the stall-limited load is meaningless. */
+/** Below this share of the stall speed the aircraft is not flying, and the stall-limited load is meaningless. */
 const ENVELOPE_MIN_SPEED_FRAC = 0.5;
 
 export function wingLoadNow(frame: TelemetryFrame | null, loads: WingLoads | null | undefined): WingLoadNow | null {
@@ -59,15 +49,8 @@ export function wingLoadNow(frame: TelemetryFrame | null, loads: WingLoads | nul
 	};
 }
 
-// Tail loads: each tail surface's force, live, from the force model the sim
-// writes into the model (`animation.tailSurfaces`, aircraftsim mesh.py
-// `_tail_loads`) -- the H-stab's lift (+ up), the fins' side force (+ starboard):
-//
-//   trim_N_1g x n  +  q x S x (control_per_rad x deflection + beta_per_rad x beta)
-//
-// q from PX4's airspeed (equivalent: VFR_HUD, so sea-level density), the
-// deflection from PX4's output percent, and sideslip from the EKF's own
-// velocity and wind against the heading (`sideslipRad`).
+// Tail loads (model's `animation.tailSurfaces`): trim_N_1g x n + q x S x (control_per_rad x deflection + beta_per_rad x beta),
+// with q from PX4's equivalent airspeed. H-stab lift is + up, fin side force + starboard.
 
 export interface TailSurfaceSpec {
 	surface: string;
@@ -84,11 +67,7 @@ export interface TailSurfaceSpec {
 
 const RHO0_KGM3 = 1.225;
 
-/** Sideslip, rad (+ = the air comes from the right, JSBSim's sign): the
- *  air-relative velocity (EKF velocity minus the EKF's wind) against the
- *  heading, in the level plane (bank and climb are not projected out). Null
- *  without the velocity, the heading or a live wind estimate: on a windy day,
- *  ground track alone would read the crab as sideslip. */
+/** Sideslip, rad (+ = air from the right, JSBSim's sign): EKF velocity minus wind, against the heading. Null without a live wind: ground track alone would read the crab as sideslip. */
 export function sideslipRad(frame: TelemetryFrame | null): number | null {
 	const f = frame;
 	if (!f?.connected) return null;
@@ -104,8 +83,7 @@ export function sideslipRad(frame: TelemetryFrame | null): number | null {
 	return u > 1 ? Math.atan2(v, u) : null;           // not flying forward through the air
 }
 
-/** A tail surface's force now, N along its axis; null when an input it needs is
- *  missing or stale. */
+/** A tail surface's force now, N along its axis; null when an input is missing or stale. */
 export function tailForceN(s: TailSurfaceSpec, frame: TelemetryFrame | null): number | null {
 	const n = loadFactor(frame);
 	const v = frame?.airspeed;

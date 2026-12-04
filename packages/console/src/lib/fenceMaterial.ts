@@ -2,30 +2,13 @@ import { Cartesian2, Cartesian3, Color, Event, JulianDate, Material, Matrix4 } f
 
 import { dimmed } from "@/lib/overlayLight";
 
-// The geofence wall's look: a chain-link diamond mesh, and a cutaway where the
-// wall stands between the camera and the aircraft.
-//
-// A flat translucent wall read as tinted glass, not a fence, and at 22 %
-// opacity a 300 m curtain still hazed out everything behind it -- including
-// the aircraft, which in the chase view sits behind it for most of a loiter.
-// So the mesh is mostly open (the lines carry the colour, the cells barely
-// any), and while the camera follows the aircraft the wall in front of it is
-// cut away in a U from the top, with a bright rim along the cut like a
-// cross-section.
-//
-// It is a GPU material, not geometry: the cut moves with the camera every
-// frame, which no amount of rebuilding the wall could keep up with.
+// The geofence wall's look: an open chain-link mesh, cut away in a U where the wall stands between the camera and the followed aircraft.
+// A flat wall at 22 % opacity hazed out the aircraft behind a 300 m curtain. It is a GPU material because the cut moves with the camera every frame.
 export const FENCE_MATERIAL = "CommandantFence";
 
-// Diamond size on the wall. Real chain link is centimetres; at the distances a
-// fence is seen from, metres-scale cells are what reads as a mesh without the
-// lines collapsing into moire.
+// Diamond size on the wall: metres-scale cells read as a mesh at fence distances without collapsing into moire.
 export const FENCE_CELL_M = 12;
-// The cutaway, sized on SCREEN (a fixed number of metres was a sliver from far
-// off and, from the chase camera ~20 m behind, half the view). Tangents of
-// angles off the line of sight to the aircraft:
-//  the near wall's U, its bottom this far below the aircraft and this wide
-//  either side of it at the aircraft's height.
+// The cutaway, sized on SCREEN as tangents of angles off the line of sight to the aircraft: depth below it and half width at its height.
 export const FENCE_CUT_DEPTH = Math.tan((14 * Math.PI) / 180);
 export const FENCE_CUT_HALF_WIDTH = Math.tan((32 * Math.PI) / 180);
 

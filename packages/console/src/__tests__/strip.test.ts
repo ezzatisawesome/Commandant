@@ -31,18 +31,15 @@ describe("what a clipped telemetry cell reveals on hover", () => {
 });
 
 describe("deciding whether a cell is actually cut off", () => {
-	it("is true when the text overflows its slice of the row", () => {
-		expect(isClipped({ scrollWidth: 180, clientWidth: 96 })).toBe(true);
-	});
-
-	it("is false when the text fits", () => {
-		expect(isClipped({ scrollWidth: 72, clientWidth: 96 })).toBe(false);
+	it.each([
+		["is true when the text overflows its slice of the row", 180, true],
+		["is false when the text fits", 72, false],
+	])("%s", (_name, scrollWidth, clipped) => {
+		expect(isClipped({ scrollWidth, clientWidth: 96 })).toBe(clipped);
 	});
 
 	it("tolerates a sub-pixel overflow, which is not clipping", () => {
-		// Text metrics routinely report a fraction more than the box on text that
-		// is entirely visible. Without the tolerance the bubble appears over
-		// readable cells, and this row is hovered constantly.
+		// Text metrics report a fraction over the box on fully visible text; without the tolerance the bubble appears.
 		expect(isClipped({ scrollWidth: 97, clientWidth: 96 })).toBe(false);
 		expect(isClipped({ scrollWidth: 98, clientWidth: 96 })).toBe(true);
 	});

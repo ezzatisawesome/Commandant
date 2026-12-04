@@ -40,14 +40,12 @@ describe("reading a file back", () => {
 		expect(parseSnapshot("<html>nope")).toEqual({ error: expect.stringMatching(/not JSON/) });
 	});
 
-	it("rejects another tool's JSON rather than guessing", () => {
-		const r = parseSnapshot(JSON.stringify({ params: { A: 1 } }));
-		expect("error" in r && r.error).toMatch(/not a Commandant param snapshot/);
-	});
-
-	it("rejects a newer format instead of reading it wrong", () => {
-		const r = parseSnapshot(JSON.stringify({ kind: SNAPSHOT_KIND, version: 2, params: {} }));
-		expect("error" in r && r.error).toMatch(/version 2/);
+	it.each([
+		["rejects another tool's JSON rather than guessing", { params: { A: 1 } }, /not a Commandant param snapshot/],
+		["rejects a newer format instead of reading it wrong", { kind: SNAPSHOT_KIND, version: 2, params: {} }, /version 2/],
+	])("%s", (_name, file, why) => {
+		const r = parseSnapshot(JSON.stringify(file));
+		expect("error" in r && r.error).toMatch(why);
 	});
 
 	it("rejects the whole file for one bad value, never half of it", () => {
@@ -87,10 +85,7 @@ describe("diffing against the live table", () => {
 	});
 
 	it("reports BOTH one-sided cases, rather than intersecting them away", () => {
-		// A parameter in one and not the other usually means a firmware version
-		// change, which is a more important thing to learn from a diff than a
-		// changed number. Quietly intersecting would hide the finding worth
-		// having.
+		// A parameter in only one side usually means a firmware change; intersecting would hide that finding.
 		const snap = makeSnapshot(live({ KEPT: 1, GONE: 2 }));
 		const d = diffSnapshot(snap, live({ KEPT: 1, NEW: 3 }));
 		expect(d).toEqual([
@@ -100,9 +95,7 @@ describe("diffing against the live table", () => {
 	});
 
 	it("does not report a float that merely round-tripped", () => {
-		// These have been through a MAVLink float32 and back. An exact compare
-		// reports them as changed, which is noise that trains the operator to
-		// ignore the list.
+		// These have been through a MAVLink float32 and back; an exact compare reports noise.
 		const snap = makeSnapshot(live({ FW_AIRSPD_TRIM: 15.000000001 }));
 		expect(diffSnapshot(snap, live({ FW_AIRSPD_TRIM: 15 }))).toEqual([]);
 	});

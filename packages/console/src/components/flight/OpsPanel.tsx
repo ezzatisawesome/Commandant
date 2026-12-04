@@ -28,18 +28,8 @@ import { Button } from "@/components/ui/button";
 import { PanelTabs } from "@/components/flight/PanelTabs";
 import FaultTimeline from "@/components/flight/FaultTimeline";
 
-// Plan the day and rehearse it. Two tabs:
-//
-//   Crew     where everyone stands, checked against the mission: how far each
-//            pilot and observer has to see, the smallest the aircraft gets,
-//            and which legs go past the VLOS limit or behind a hill. "Look"
-//            stands the camera where that person will stand.
-//   Run      the session: a timeline of what is due when, the fault script
-//            (loaded from a file, or edited here), breaking something live,
-//            and the debrief.
-//
-// The draft is this console's; Share makes it the plan gs holds and hands to
-// every console. The read-only view sees only the shared plan.
+// Plan the day and rehearse it: Crew (stations checked against the mission) and Run (timeline, fault script, debrief).
+// The read-only view sees only the plan gs holds.
 
 const input = "h-6 rounded border border-white/15 bg-transparent px-1 text-white";
 const small = "h-5 px-2 text-[9px]";
@@ -85,8 +75,7 @@ function PlanHeader() {
 		setStatus(null);
 	}
 
-	// One line: the name, and the plan as a file. Sharing with gs and the
-	// other consoles happens on its own (ops.store autoShare).
+	// Sharing with gs happens on its own (ops.store autoShare).
 	return (
 		<div className="mb-2 flex flex-col gap-1 border-b border-white/10 pb-2 text-[11px]">
 			<div className="flex items-center gap-1">
@@ -119,9 +108,7 @@ function CrewTab() {
 	const terrain = useStore($terrain);
 	const [nonce, setNonce] = useState(0);
 
-	// Each station against the planned flight. Heights need home's elevation:
-	// from the vehicle when it has reported one, else the ground under the
-	// first item, which is where a plan's home almost always is.
+	// Home's elevation: the vehicle's when reported, else the ground under the first item.
 	const span = meta?.loads?.half_span_m ? meta.loads.half_span_m * 2 : DEFAULT_SPAN_M;
 	const reports = useMemo(() => {
 		if (!terrain || mission.length === 0) return null;
@@ -142,9 +129,7 @@ function CrewTab() {
 	return (
 		<div className="flex flex-col gap-2 text-[11px]">
 			{!IS_VIEW ? (
-				// One way to say who someone is: pick the role, then click where
-				// they stand. Each click places one; the role is fixed from then on
-				// (remove and re-add to change it).
+				// Pick the role, then click where they stand; the role is fixed from then on.
 				<div className="flex flex-wrap items-center gap-1">
 					<span className="text-white/40">Add</span>
 					{(Object.keys(ROLES) as Role[]).map((r) => {
@@ -269,9 +254,7 @@ const fmtM = (m: number) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toF
 const SCRIPT_HELP = `# One fault per line: WHEN  WHAT  [expect MODE within 30s]  [-- note]
 # WHEN:  at 2:00 (after arming) · at wp 3 · by hand`;
 
-/** The faults as a text file: Load reads one, Save writes one, Edit opens the
- *  same text here. A script that does not read is refused whole, with the
- *  lines that are wrong, rather than half loaded. */
+/** The faults as a text file; a script that does not read is refused whole, with its wrong lines. */
 function ScriptBar() {
 	const plan = useStore($opsShown);
 	const [editing, setEditing] = useState(false);
@@ -328,9 +311,7 @@ function ScriptEditor() {
 	const plan = useStore($opsShown);
 	const [text, setText] = useState(() => formatScript(plan.faults));
 	const [help, setHelp] = useState(plan.faults.length === 0);
-	// The faults this text last wrote, so a plan changed elsewhere (Load, a
-	// live fault, the commander's plan) rewrites the script, and typing does
-	// not fight itself.
+	// The faults this text last wrote: a plan changed elsewhere rewrites the script, typing does not.
 	const written = useRef(JSON.stringify(plan.faults));
 	useEffect(() => {
 		const now = JSON.stringify(plan.faults);
@@ -344,8 +325,7 @@ function ScriptEditor() {
 	const onChange = (next: string) => {
 		setText(next);
 		const r = parseScript(next, plan.faults.map((f) => f.id));
-		// Only a script that reads cleanly replaces the plan: half a line
-		// typed is not a fault to throw at the crew.
+		// Only a script that reads cleanly replaces the plan.
 		if (r.errors.length === 0) {
 			written.current = JSON.stringify(r.faults);
 			setFaults(r.faults);
@@ -419,8 +399,7 @@ function RunTab() {
 		}
 	}
 
-	// What will run: the plan gs holds, which is this draft once it has been
-	// pushed (Start pushes it first, in case the last edit has not gone yet).
+	// What will run is the plan gs holds; Start pushes the draft first.
 	const plan = IS_VIEW ? (shared ?? draft) : draft;
 	async function start() {
 		setStatus(null);
@@ -438,7 +417,6 @@ function RunTab() {
 	const kinds = new Set(plan.faults.map((f) => f.kind));
 	const failureEn = params.SYS_FAILURE_EN?.value;
 	const dll = params.NAV_DLL_ACT?.value;
-	// Only what needs doing: a check that is fine says nothing.
 	const warnings: string[] = [];
 	if (!mode) warnings.push("gs was not started with --practice: nothing can be injected");
 	if (routes.has("mav") && failureEn === 0) warnings.push("SYS_FAILURE_EN = 0: PX4 will refuse the GPS / airspeed faults");

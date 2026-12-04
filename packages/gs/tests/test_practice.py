@@ -1,29 +1,23 @@
-"""Ops plans and practice sessions (gs/practice.py).
-
-The session logic runs on a fake clock; the wiring runs against a real Bridge,
-a stand-in PX4 and a stand-in sim API, because the guarantees that matter --
-nothing fires without --practice, a link_loss drill really silences gs, a fault
-reaches the sim and PX4 as the right bytes -- are properties of the wiring.
-"""
+"""Ops plans and practice sessions (gs/practice.py): the session logic on a fake clock, the
+wiring against a real Bridge, a stand-in PX4 and a stand-in sim API."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import math
-import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import websockets
 
-from gs.bridge import FEED_KEYS, SCENE_KEYS, SIM_TRUTH_KEYS, Bridge
+from gs.bridge import FEED_KEYS, SCENE_KEYS, SIM_TRUTH_KEYS
 from gs.practice import (OpsPlanError, Practice, duration_ms, inject_command, sim_records,
                          validate_ops_plan)
-from pymavlink import mavutil
 
-m = mavutil.mavlink
+from _helpers import (MISSION_MODE, claim, m, recv_until, run_served, send, send_json, spawn,
+                      start_px4, ws_bridge, ws_url)
 
 
 def plan(*faults, stations=()):
@@ -218,76 +212,62 @@ class FakeSim(BaseHTTPRequestHandler):
         pass
 
 
-def fake_px4(port, stop, seen):
-    """Heartbeats armed in AUTO.MISSION, ACKs INJECT_FAILURE, counts GCS heartbeats."""
-    px4 = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}", source_system=1, source_component=1)
-    mission = (4 << 16) | (4 << 24)
-    last = 0.0
-    while not stop.is_set():
-        if time.time() - last > 0.1:
-            px4.mav.heartbeat_send(m.MAV_TYPE_FIXED_WING, m.MAV_AUTOPILOT_PX4, 128 | 1, mission,
-                                   m.MAV_STATE_ACTIVE)
-            last = time.time()
-        msg = px4.recv_match(blocking=True, timeout=0.05)
-        if msg is None:
-            continue
+def console(ports):
+    """Unbounded receive queue: with websockets' 16-frame default a console that pauses reading
+    never hears the close echo and waits out its 10 s close_timeout."""
+    return websockets.connect(ws_url(ports), max_queue=None)
+
+
+def run_bridge(ports, practice, scenario):
+    """`scenario(ws, bridge, seen)` as the commander of a bridge with a stand-in sim API and a
+    PX4 that is armed in AUTO.MISSION, ACKs INJECT_FAILURE and times the GCS heartbeats."""
+    sim = ThreadingHTTPServer(("127.0.0.1", 0), FakeSim)
+    spawn(sim.serve_forever)
+    FakeSim.calls = []
+    bridge = ws_bridge(ports, loops=("mav", "json"), practice=practice,
+                       sim_api=f"http://127.0.0.1:{sim.server_address[1]}")
+    seen: dict = {}
+
+    def on_msg(px4, msg):
         if msg.get_type() == "HEARTBEAT" and msg.type == m.MAV_TYPE_GCS:
             seen.setdefault("gcs_hb", []).append(time.time())
         if msg.get_type() == "COMMAND_LONG" and msg.command == m.MAV_CMD_INJECT_FAILURE:
             seen.setdefault("inject", []).append((msg.param1, msg.param2))
             px4.mav.command_ack_send(msg.command, m.MAV_RESULT_ACCEPTED, 0, 0, 255, 0)
 
-
-async def recv_until(ws, pred, tries=200):
-    for _ in range(tries):
-        try:
-            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=0.5))
-        except asyncio.TimeoutError:
-            continue
-        if pred(msg):
-            return msg
-    return None
-
-
-def run_bridge(ports, practice, scenario):
-    sim = ThreadingHTTPServer(("127.0.0.1", 0), FakeSim)
-    threading.Thread(target=sim.serve_forever, daemon=True).start()
-    FakeSim.calls = []
-    bridge = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{ports['mav']}", json_port=ports["json"],
-                    ws_port=ports["ws"], practice=practice,
-                    sim_api=f"http://127.0.0.1:{sim.server_address[1]}")
-    threading.Thread(target=bridge._mav_loop, daemon=True).start()
-    threading.Thread(target=bridge._json_loop, daemon=True).start()
-    stop, seen = threading.Event(), {}
-    threading.Thread(target=fake_px4, args=(ports["mav"], stop, seen), daemon=True).start()
+    stop = start_px4(ports["mav"], on_msg, base_mode=128 | 1, custom_mode=MISSION_MODE, timeout=0.05)
 
     async def main():
-        serve = asyncio.create_task(bridge._serve())
-        await asyncio.sleep(0.5)
-        try:
-            async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as ws:
-                await ws.send(json.dumps({"type": "claim", "id": "c"}))
-                await recv_until(ws, lambda x: x.get("type") == "ack" and x.get("id") == "c")
-                await scenario(ws, bridge, seen)
-        finally:
-            serve.cancel()
+        async with console(ports) as ws:
+            await claim(ws, "c")
+            await scenario(ws, bridge, seen)
 
     try:
-        asyncio.run(main())
+        run_served(bridge, main, settle=0.5, stop=stop)
     finally:
-        stop.set()
         sim.shutdown()
     return seen
 
 
 async def share(ws, p):
-    await ws.send(json.dumps({"type": "ops_push", "id": "o", "plan": p}))
+    await send(ws, type="ops_push", id="o", plan=p)
     return await recv_until(ws, lambda x: x.get("type") == "ops_ack")
 
 
 async def ask(ws, **msg):
-    await ws.send(json.dumps({"id": "p", **msg}))
+    await send(ws, id="p", **msg)
     return await recv_until(ws, lambda x: x.get("type") == "practice_ack")
+
+
+async def feed_sim(ports, **values):
+    """A second of the sim's JSON feed, resent because UDP drops what arrives before the bind."""
+    for _ in range(20):
+        send_json(ports["json"], values)
+        await asyncio.sleep(0.05)
+
+
+def _disturbed():
+    return [(path, body.get("path")) for path, body in FakeSim.calls]
 
 
 def test_without_practice_mode_the_plan_shares_but_nothing_fires(ports):
@@ -312,7 +292,7 @@ def test_a_gust_reaches_the_sim_and_a_late_console_sees_the_session(ports):
         assert active is not None, "the sim's accept never made it active"
         frame = await recv_until(ws, lambda x: x.get("type") == "telemetry")
         assert frame["practice"] is True
-        async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as late:
+        async with console(ports) as late:
             ops = await recv_until(late, lambda x: x.get("type") == "ops", tries=5)
             sess = await recv_until(late, lambda x: x.get("type") == "practice", tries=5)
             # Crew: a session is on, and nothing about what was planted.
@@ -320,7 +300,7 @@ def test_a_gust_reaches_the_sim_and_a_late_console_sees_the_session(ports):
         assert (await ask(ws, type="practice_stop"))["ok"]
         await asyncio.sleep(0.5)
     run_bridge(ports, True, scenario)
-    paths = [(p, b.get("path")) for p, b in FakeSim.calls]
+    paths = _disturbed()
     assert ("/api/disturb", "env.wind_e") in paths and ("/api/disturb", "env.wind_n") in paths
     assert ("/api/disturb/clear", "env.wind_e") in paths, "stop did not clear the gust"
 
@@ -351,11 +331,12 @@ def test_link_loss_silences_gs_both_ways_and_ends_on_time(ports):
         lost = await recv_until(ws, lambda x: x.get("type") == "telemetry"
                                 and x["linkState"] != "alive")
         assert lost is not None, "the crew's console never saw the link go"
-        await asyncio.sleep(3.5)
+        seen["window"] = (t0, t0 + 3)
+        while time.time() < t0 + 8 and not any(t > t0 + 3 for t in seen["gcs_hb"]):
+            await asyncio.sleep(0.05)       # until gs heartbeats again, not a fixed 3.5 s
         back = await recv_until(ws, lambda x: x.get("type") == "telemetry"
                                 and x["linkState"] == "alive")
         assert back is not None, "the link never came back"
-        seen["window"] = (t0, t0 + 3)
     seen = run_bridge(ports, True, scenario)
     t0, t1 = seen["window"]
     during = [t for t in seen["gcs_hb"] if t0 + 0.3 < t < t1 - 0.3]
@@ -375,14 +356,14 @@ def test_a_live_gust_reaches_the_sim_and_every_console_hears_of_it(ports):
         assert (await ask(ws, type="practice_stop"))["ok"]
         await asyncio.sleep(0.5)
     run_bridge(ports, True, scenario)
-    assert ("/api/disturb", "env.wind_e") in [(p, b.get("path")) for p, b in FakeSim.calls]
+    assert ("/api/disturb", "env.wind_e") in _disturbed()
 
 
 def test_the_drill_is_blind_to_everyone_but_the_commander(ports):
     async def scenario(ws, bridge, seen):
         crew_plan = plan(fault("g", label="west gust", trigger={"at": "time", "s": 600}),
                          stations=[{"id": "p", "role": "pic", "name": "PIC", "lat": 37.4, "lon": -122.15}])
-        async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as crew:
+        async with console(ports) as crew:
             assert (await share(ws, crew_plan))["ok"]
             ops = await recv_until(crew, lambda x: x.get("type") == "ops")
             assert ops["plan"]["faults"] == [], "the crew was shown the planted faults"
@@ -390,7 +371,8 @@ def test_the_drill_is_blind_to_everyone_but_the_commander(ports):
             mine = await recv_until(ws, lambda x: x.get("type") == "ops")
             assert mine["plan"]["faults"][0]["label"] == "west gust"
 
-            assert (await ask(ws, type="fault_inject", fault={"id": "now", "kind": "gps_loss", "params": {"durationS": 5}}))["ok"]
+            live = {"id": "now", "kind": "gps_loss", "params": {"durationS": 5}}
+            assert (await ask(ws, type="fault_inject", fault=live))["ok"]
             boss = await recv_until(ws, lambda x: x.get("type") == "practice" and x["events"])
             assert boss is not None and boss["active"]
             sess = await recv_until(crew, lambda x: x.get("type") == "practice" and x["active"])
@@ -402,31 +384,25 @@ def test_the_drill_is_blind_to_everyone_but_the_commander(ports):
             assert ops is None or ops["plan"]["faults"] == []
 
             # Command changes hands, and the drill with it.
-            await crew.send(json.dumps({"type": "claim", "id": "t", "force": True}))
+            await send(crew, type="claim", id="t", force=True)
             got = await recv_until(crew, lambda x: x.get("type") == "ops")
             assert {f["id"] for f in got["plan"]["faults"]} == {"g", "now"}
             demoted = await recv_until(ws, lambda x: x.get("type") == "ops")
             assert demoted["plan"]["faults"] == []
-            await crew.send(json.dumps({"type": "practice_stop", "id": "s"}))
+            await send(crew, type="practice_stop", id="s")
             await recv_until(crew, lambda x: x.get("type") == "practice_ack")
             await asyncio.sleep(0.3)
     run_bridge(ports, True, scenario)
 
 
 def test_the_crew_gets_only_what_the_aircraft_could_send(ports):
-    """No truth about the simulated world reaches a crew console: a gust is to
-    be found in PX4's wind estimate, not in the sim's wind model."""
-    import socket
+    """No truth about the simulated world reaches a crew console: a gust is to be found in
+    PX4's wind estimate, not in the sim's wind model."""
     async def scenario(ws, bridge, seen):
-        feed = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as crew:
-            for _ in range(20):
-                feed.sendto(json.dumps({"windN": 3.0, "windE": -1.0, "windD": 0.0, "irradiance": 420.0,
-                                        "genW": 80.0, "sunEpochMs": 1782073407513, "truthLat": 37.4,
-                                        "truthLon": -122.15, "truthAlt": 170.0, "daylight": 1.0,
-                                        "cloudCover": 0.8}).encode(),
-                            ("127.0.0.1", ports["json"]))
-                await asyncio.sleep(0.05)
+        async with console(ports) as crew:
+            await feed_sim(ports, windN=3.0, windE=-1.0, windD=0.0, irradiance=420.0, genW=80.0,
+                           sunEpochMs=1782073407513, truthLat=37.4, truthLon=-122.15,
+                           truthAlt=170.0, daylight=1.0, cloudCover=0.8)
             mine = await recv_until(ws, lambda x: x.get("type") == "telemetry" and "irradiance" in x)
             assert mine is not None and mine["windN"] == 3.0, "the commander lost the sim's values"
             theirs = await recv_until(crew, lambda x: x.get("type") == "telemetry" and "sunEpochMs" in x)
@@ -434,7 +410,6 @@ def test_the_crew_gets_only_what_the_aircraft_could_send(ports):
             assert not SIM_TRUTH_KEYS & theirs.keys(), "the crew was handed the simulated world's truth"
             # What they could see outside, and their own aircraft's power, they keep.
             assert theirs["cloudCover"] == 0.8 and theirs["truthLat"] == 37.4 and theirs["genW"] == 80.0
-        feed.close()
     run_bridge(ports, True, scenario)
 
 
@@ -448,11 +423,11 @@ def test_only_the_sims_side_channel_is_withheld_or_drawn():
 def test_a_viewer_cannot_run_a_drill(ports):
     async def scenario(ws, bridge, seen):
         await share(ws, plan(fault("g")))
-        async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as other:
-            await other.send(json.dumps({"type": "practice_start", "id": "x"}))
+        async with console(ports) as other:
+            await send(other, type="practice_start", id="x")
             ack = await recv_until(other, lambda x: x.get("type") == "practice_ack")
             assert not ack["ok"] and ack["text"] == "not commander"
-            await other.send(json.dumps({"type": "ops_push", "id": "y", "plan": plan()}))
+            await send(other, type="ops_push", id="y", plan=plan())
             ack = await recv_until(other, lambda x: x.get("type") == "ops_ack")
             assert not ack["ok"]
     run_bridge(ports, True, scenario)

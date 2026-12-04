@@ -13,13 +13,7 @@ import { bakeNoise, easeCover, fieldQuantiles, layerFor, thresholdFor } from "@/
 import { addCloudSky, type CloudSky, type CloudState } from "@/components/flight/cloudSky";
 import type { TelemetryFrame } from "@/types/app";
 
-// The weather as someone outside sees it: cloud coming over the field, and the
-// light going grey under it. Driven by the sim's `cloudCover` (gs SCENE_KEYS),
-// which every console gets and none shows as a reading, so a crew drilling a
-// cloud sees it in the sky and has to find what it does in the instruments.
-// The cloud itself is cloudSky.ts; `daylight` darkens it at night, and the
-// sun's height (from the sim's clock) warms it at dawn and dusk. A change in
-// cover fades in over a few seconds, so cloud rolls in and clears like weather.
+// The weather as someone outside sees it: the sim's `cloudCover` (gs SCENE_KEYS) drawn as cloud (cloudSky.ts), lit by `daylight` and the sun's height.
 
 /** Cesium's sun light at its default strength. */
 const SUN_INTENSITY = 2.0;
@@ -62,8 +56,7 @@ export default function SkyLayer() {
 		let last = performance.now();
 		let warmedAt: JulianDate | null = null;
 
-		// Golden hour: white sunlight warms toward amber as the sun nears the
-		// horizon. Re-worked every minute of sim time, not every frame.
+		// Golden hour: sunlight warms toward amber near the horizon. Re-worked every minute of sim time, not every frame.
 		const warm = () => {
 			const now = viewer.clock.currentTime;
 			if (!origin || (warmedAt && Math.abs(JulianDate.secondsDifference(now, warmedAt)) < 60)) return;
@@ -78,8 +71,7 @@ export default function SkyLayer() {
 			if (!origin) {
 				const home = hasFix(f.homeLat, f.homeLon);
 				if (!home && !hasFix(f.lat, f.lon)) return;
-				// Centred on the field: the shader works in metres from here, which
-				// a 32-bit float holds to the centimetre over any view of it.
+				// Centred on the field: the shader works in metres from here, which a 32-bit float holds to the centimetre.
 				origin = Cartesian3.fromDegrees(home ? f.homeLon! : f.lon!, home ? f.homeLat! : f.lat!,
 					(f.homeAlt ?? f.alt ?? 0) as number);
 			}
@@ -113,8 +105,7 @@ export default function SkyLayer() {
 			scene.requestRender();
 		};
 
-		// Each rendered frame steps the drawn cover toward the target, and asks
-		// for the next frame until it lands.
+		// Each rendered frame steps the drawn cover toward the target, and asks for the next until it lands.
 		const step = () => {
 			const now = performance.now();
 			const dt = (now - last) / 1000;

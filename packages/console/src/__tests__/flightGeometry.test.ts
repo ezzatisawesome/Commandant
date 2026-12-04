@@ -5,10 +5,8 @@ import {
 	sunPosition, distanceToSegmentM, pointInPolygon, fenceProximity,
 	aglM, clearanceBand,
 } from "@/lib/flightGeometry";
-
-// Coyote Hill, the site we actually fly: 37.3985511 / -122.148853, ground 111 m.
-const LAT = 37.3985511;
-const LON = -122.148853;
+// Coyote Hill, the site we actually fly; its ground is at 111 m.
+import { LAT, LON } from "./helpers/fixtures";
 
 describe("distance and bearing", () => {
 	it("measures a known short leg", () => {

@@ -1,34 +1,12 @@
-// Terrain height under the aircraft that does not depend on where the camera is.
-//
-// `globe.getHeight` answers from whatever tiles the globe has loaded FOR THE
-// CAMERA. Zoomed in on the aircraft that is the full-detail mesh and the answer
-// is exact. Zoom out to look at the whole route and Cesium swaps in coarse
-// tiles, whose triangles cut straight through hills and, further out, through
-// the curve of the earth itself. Measured on the live console with the aircraft
-// parked at 120 m MSL over 15 m ground (so 105 m AGL):
-//
-//     camera 0.3 km   343 ft AGL     camera 2000 km   1003 ft AGL
-//     camera 200 km   320 ft AGL     first seconds    151 845 ft AGL
-//
-// The clearance colour follows the number, so "low" could be drawn as "ok"
-// because the operator zoomed out. The fix is to ask the terrain PROVIDER, at
-// its most detailed level, for the height at the aircraft: slower (a tile
-// fetch, usually from cache) but the same answer at every zoom.
-//
-// The probe is asynchronous and the readout is not, so this keeps the last
-// answer and says how far the aircraft has moved since. The globe's own height
-// is still used when it AGREES with the probe, because up close it is exact and
-// updates every frame; when the two disagree the camera is too far out for the
-// globe to be trusted and the probe wins.
+// Terrain height under the aircraft from the terrain provider, not `globe.getHeight`, which answers from the camera's tiles. MEASURED
+// parked at 105 m AGL: camera 0.3 km 343 ft, 200 km 320 ft, 2000 km 1003 ft, first seconds 151 845 ft. The globe is used when it agrees.
 
 /** Distance the aircraft may move before a new sample is asked for, m. */
 export const PROBE_REFRESH_M = 15;
 /** A sample is only an answer within this distance of where it was taken, m. */
 export const PROBE_VALID_M = 60;
-/** The globe's height is believed when within this of the probe's, m: the most
- *  the readout can then be off by. Measured, the globe was 4 m out with the
- *  camera at 20 km and 7 m out at 200 km, against clearance bands at 30 and
- *  100 m. */
+/** The globe's height is believed when within this of the probe's, m. Measured: the globe was 4 m out with the camera at 20 km and
+ *  7 m out at 200 km, against clearance bands at 30 and 100 m. */
 export const PROBE_AGREE_M = 10;
 /** At most one request per this interval, ms. */
 export const PROBE_MIN_INTERVAL_MS = 1000;
@@ -44,16 +22,11 @@ function nearM(lat1: number, lon1: number, lat2: number, lon2: number): number {
 }
 
 export interface TerrainProbe {
-	/** Terrain height at this position, m, or null when it is not known.
-	 *  `globeM` is the globe's own (camera-dependent) answer, if it has one. */
+	/** Terrain height here, m, or null when unknown. `globeM` is the globe's own (camera-dependent) answer, if any. */
 	heightAt(latDeg: number, lonDeg: number, globeM: number | null): number | null;
 }
 
-/**
- * `fetchHeight` asks the terrain provider; null means there is no provider to
- * ask (offline, flat ellipsoid), and the globe's answer is passed through as it
- * always was.
- */
+/** `fetchHeight` asks the terrain provider; null means there is none (offline), and the globe's answer is passed through. */
 export function createTerrainProbe(
 	fetchHeight: HeightFetch | null,
 	now: () => number = () => Date.now(),

@@ -5,10 +5,7 @@ import { useState } from "react";
 import { layoutTimeline, timelineTicks, type BarState } from "@/lib/faultTimeline";
 import { tPlus, type FaultEvent, type PlannedFault } from "@/lib/ops";
 
-// Five minutes of the session on one strip: a minute behind, four ahead. It
-// scrolls with the clock, so what is about to happen slides in from the
-// right toward the "now" line. The wheel looks further ahead or back; "now"
-// snaps it back to following the clock.
+// Five minutes of the session on one strip (a minute behind, four ahead), scrolling with the clock.
 const SPAN_S = 300;
 const BEHIND_S = 60;
 const LANE_PX = 18;

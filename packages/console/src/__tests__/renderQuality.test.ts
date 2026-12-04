@@ -5,10 +5,7 @@ import {
 	type DaylightTarget, type QualityTarget,
 } from "@/lib/renderQuality";
 
-// These settings were Cesium defaults nobody chose. Pinning them matters because
-// a default can change under a dependency bump and quietly put two full-screen
-// antialiasing passes, or 871 KB of star field, back on a machine already
-// sharing its cores with a flight simulator.
+// Cesium defaults nobody chose, pinned so a dependency bump cannot put two antialiasing passes or 871 KB of stars back.
 
 function fakeViewer(): QualityTarget {
 	return {
@@ -35,17 +32,13 @@ describe("render quality", () => {
 	});
 
 	it("leaves terrain refinement at Cesium's default", () => {
-		// Raising it was measured at 0.40 ms per frame and 38 KB out of 7.3 MB,
-		// both inside noise, so it was reverted rather than kept for the look of
-		// an optimisation. This test is what stops it drifting back in.
+		// Raising it measured 0.40 ms per frame and 38 KB out of 7.3 MB, inside noise, so it was reverted.
 		expect(QUALITY.maximumScreenSpaceError).toBe(2);
 		expect(applyQuality(fakeViewer()).scene.globe.maximumScreenSpaceError).toBe(2);
 	});
 
 	it("removes the eager skybox object rather than just hiding it", () => {
-		// `show = false` would still leave the six cube faces fetched: Cesium
-		// requests them when the skybox is constructed. Dropping the object is
-		// what saves the 871 KB on a day session; the stars come at night.
+		// `show = false` still fetches the six cube faces; dropping the object saves the 871 KB by day.
 		expect(QUALITY.skyBox).toBe("night");
 		expect(applyQuality(fakeViewer()).scene.skyBox).toBeUndefined();
 	});

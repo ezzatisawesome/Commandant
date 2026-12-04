@@ -10,15 +10,9 @@ import { $viewerStore } from "@/stores/cesium.store";
 import { $aircraftEntityStore, $aircraftStore } from "@/stores/aircraft.store";
 import { NAV_LIGHTS, STROBES, navLightAlpha, strobeOn } from "@/lib/navLights";
 
-// The nav lights and strobes on the aircraft (lib/navLights). They ride on the
-// model entity's own pose, so they stay on the wingtips through every bank and
-// ease. Their world positions are worked out once per drawn frame, from one
-// model matrix, and read by the points from there; they ask for no frames.
-// Lit, not dimmed at night like the overlays: they are the light.
+// The nav lights and strobes (lib/navLights), riding on the model entity's pose, placed once per drawn frame. Not dimmed at night: they are the light.
 
-/** Cesium turns a glTF's Y-up, Z-forward axes into its own Z-up, X-forward
- *  ones before the entity's pose (its Axis.Y_UP_TO_Z_UP then Z_UP_TO_X_UP,
- *  which it does not export); the model frame of NAV_LIGHTS is the glTF's. */
+/** Cesium turns the glTF's Y-up, Z-forward axes into Z-up, X-forward before the entity's pose; NAV_LIGHTS is in the glTF's frame. */
 const GLTF_TO_CESIUM = Matrix4.fromRotation(
 	Matrix3.multiply(Matrix3.fromRotationX(Math.PI / 2), Matrix3.fromRotationY(Math.PI / 2), new Matrix3()));
 

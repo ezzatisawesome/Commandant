@@ -9,9 +9,7 @@ import {
 } from "@/stores/viewControls.store";
 import { $aircraftEntityStore } from "@/stores/aircraft.store";
 
-// Scene-inspection controls (right rail, under the Telemetry panel). Toggles the
-// debug overlays; state lives in viewControls.store so the Aircraft component can
-// drive the Cesium entities.
+// Scene-inspection toggles; state lives in viewControls.store so Aircraft can drive the Cesium entities.
 export default function ViewControls() {
 	const showTriad = useStore($showTriad);
 	const showHorizPlane = useStore($showHorizPlane);
@@ -19,8 +17,7 @@ export default function ViewControls() {
 	const showWind = useStore($showWind);
 	const showSun = useStore($showSun);
 	const showFence = useStore($showFence);
-	// Follow (chase camera): a toggle on $followAircraft, applied by Aircraft.tsx
-	// so it outlives this panel (which closes on any press on the globe).
+	// Follow is applied by Aircraft.tsx so it outlives this panel (which closes on any press on the globe).
 	const entity = useStore($aircraftEntityStore);
 	const follow = useStore($followAircraft);
 	const exaggerate = useStore($exaggerateSurfaces);
@@ -73,10 +70,7 @@ export default function ViewControls() {
 					{photoreal && photorealState === "unavailable" ? <span className="text-amber-300">needs internet</span> : null}
 				</label>
 
-				{/* Situation overlays. Each is opt-in because the globe has a finite
-				    budget of attention, and each uses shape or the vertical axis
-				    rather than a new colour — cyan/orange/white/yellow/green/red are
-				    already spoken for by the track, plan and fence. */}
+				{/* Situation overlays: opt-in, and drawn with shape or the vertical axis, not a new colour. */}
 				<div className="mt-1 border-t border-white/10 pt-1 text-[10px] uppercase tracking-wide text-white/40">
 					Situation
 				</div>

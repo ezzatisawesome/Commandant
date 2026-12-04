@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-import { FakeWS } from "./helpers/fakeWs";
-(globalThis as { WebSocket?: unknown }).WebSocket = FakeWS;
+import { installWs, ws } from "./helpers/fakeWs";
 
 import {
 	EMPTY_PLAN, apparentArcmin, debriefMarkdown, fromOpsFile, lineOfSight, lookAngles, missionPath,
@@ -78,9 +77,7 @@ describe("seeing it", () => {
 		const fovy = rad(60);
 		// Low aircraft: aim at it (the horizon is in frame anyway).
 		expect(deg(eyePitchRad(rad(5), fovy))).toBeCloseTo(5);
-		// 35 degrees up, the case that showed an empty black sky: the aircraft
-		// stays clear of the heading tape and the horizon stays in frame, above
-		// the telemetry strip (bottom 15 %).
+		// 35 degrees up showed an empty black sky: the horizon must stay in frame above the strip (bottom 15 %).
 		const p = deg(eyePitchRad(rad(35), fovy));
 		expect(35 - p).toBeLessThanOrEqual(60 * (0.5 - 0.18) + 1e-9);
 		const horizonFromBottom = (30 - p) / 60;   // the frame spans p-30..p+30 degrees
@@ -207,10 +204,9 @@ describe("stores", () => {
 
 describe("the client", () => {
 	let client: TelemetryClient;
-	const ws = () => FakeWS.instances[FakeWS.instances.length - 1];
 	beforeEach(() => {
 		vi.useFakeTimers();
-		FakeWS.instances = [];
+		installWs();
 		$opsDraft.set(EMPTY_PLAN);
 		client = new TelemetryClient("ws://test:8790");
 		client.connect();

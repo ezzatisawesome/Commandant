@@ -8,23 +8,7 @@ vi.mock("@/lib/envs", () => ({
 	default: { MAVLINK_WS_ENDPOINT: "ws://relay.test/watch", CESIUM_KEY: "", PROD: false },
 }));
 
-class FakeWS {
-	static instances: FakeWS[] = [];
-	static OPEN = 1; static CLOSED = 3;
-	readyState = 1;
-	sent: string[] = [];
-	onopen: (() => void) | null = null;
-	onmessage: ((e: { data: unknown }) => void) | null = null;
-	onclose: (() => void) | null = null;
-	onerror: (() => void) | null = null;
-	constructor(public url: string) { FakeWS.instances.push(this); }
-	send(s: string) { this.sent.push(s); }
-	close() { this.readyState = FakeWS.CLOSED; this.onclose?.(); }
-	open() { this.onopen?.(); }
-	recv(o: unknown) { this.onmessage?.({ data: JSON.stringify(o) }); }
-}
-(globalThis as { WebSocket?: unknown }).WebSocket = FakeWS;
-
+import { installWs, ws } from "./helpers/fakeWs";
 import { TelemetryClient } from "@/services/telemetry";
 import { $aircraftStore } from "@/stores/aircraft.store";
 import { $commander } from "@/stores/link.store";
@@ -32,11 +16,10 @@ import { $commander } from "@/stores/link.store";
 let client: TelemetryClient;
 beforeEach(() => {
 	vi.useFakeTimers();
-	FakeWS.instances = [];
+	installWs();
 	client = new TelemetryClient("ws://relay.test/watch");
 });
 afterEach(() => { client.disconnect(); vi.useRealTimers(); });
-const ws = () => FakeWS.instances[FakeWS.instances.length - 1];
 
 describe("view mode is read-only by construction", () => {
 	it("sends nothing on connect — not even a claim", () => {
@@ -58,20 +41,15 @@ describe("view mode is read-only by construction", () => {
 			client.pushFence([]),
 			client.pushRally([]),
 			client.takeCommand(),
-			// A stream rate change is a command now, so it settles like one
-			// rather than silently going nowhere: it is authority-gated and the
-			// rate may be clamped, so the caller is told what happened.
+			// A stream rate change is a command now, so it settles like one.
 			client.setStream(30, 10),
 		];
 		client.refreshParams();
 		client.pullMission();
 		client.setCurrentMissionItem(2);
 		expect(ws().sent).toEqual([]);
-		// The promise-returning ones must settle IMMEDIATELY, not hang until a
-		// timeout. send() drops the frame in view mode, so a push that waits for
-		// an ack that can never come left the caller on a spinner for the full
-		// 20 s mission timeout and then reported "timeout" — which is not what
-		// happened, and is the wrong thing to show an operator.
+		// They must settle IMMEDIATELY: send() drops the frame in view mode, and a push awaiting an ack
+		// that cannot come sat on a spinner for the 20 s mission timeout, then reported "timeout".
 		const settled = await Promise.allSettled(attempts);
 		expect(settled.every((s) => s.status === "rejected")).toBe(true);
 		for (const s of settled) {

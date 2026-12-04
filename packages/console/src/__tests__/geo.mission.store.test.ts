@@ -13,6 +13,7 @@ import {
 	$planRead, markPlanRead, clearPlanRead, $missionEdit,
 	setMissionItems, setVehicleMission, missionMatchesVehicle,
 } from "@/stores/mission.store";
+import { squareFence } from "./helpers/fixtures";
 
 describe("fence push shaping", () => {
 	beforeEach(() => clearFence());
@@ -100,10 +101,7 @@ describe("a fence that is not a fence is refused at authoring time (gs fault H13
 });
 
 describe("an empty plan panel must not claim the vehicle has no plan", () => {
-	// It meant two different things and said neither: "the aircraft has no
-	// mission" and "nobody has asked the aircraft". On a fresh page load, or
-	// after a reconnect where the daemon may have restarted, it is always the
-	// second — and the panel read as the first.
+	// An empty panel read as "the aircraft has no mission" when it meant "nobody has asked".
 	beforeEach(() => clearPlanRead());
 
 	it("starts as not-read, because nothing has been asked yet", () => {
@@ -132,14 +130,15 @@ describe("an empty plan panel must not claim the vehicle has no plan", () => {
 });
 
 describe("the draft and what the vehicle is flying are different things", () => {
-	// $missionItems is the operator's EDITABLE draft, and every add/remove/
-	// reorder runs it through resequence(), which renumbers items 0..n-1.
-	// Mission execution state arrives from PX4 as a seq into the mission the
-	// VEHICLE holds. Apply one to the other and the globe highlights whichever
-	// draft item now carries that number — the operator watches the aircraft
-	// fly toward a point it is not flying toward.
+	// Edits renumber the draft 0..n-1, while PX4's current seq indexes the VEHICLE's mission:
+	// applied to a diverged draft, the globe highlights a point the aircraft is not flying toward.
 	const wp = (seq: number, lat: number) =>
 		({ seq, kind: "waypoint" as const, lat, lon: -122.1, alt: 80 });
+	/** A draft the vehicle was just read back as holding. */
+	const readBack = (read = [wp(0, 37.40), wp(1, 37.41)]) => {
+		setMissionItems(read);
+		setVehicleMission(read);
+	};
 
 	beforeEach(() => { clearMission(); setVehicleMission(null); });
 
@@ -149,18 +148,13 @@ describe("the draft and what the vehicle is flying are different things", () => 
 	});
 
 	it("a readback makes the draft match", () => {
-		const read = [wp(0, 37.40), wp(1, 37.41)];
-		setMissionItems(read);
-		setVehicleMission(read);
+		readBack();
 		expect(missionMatchesVehicle()).toBe(true);
 	});
 
 	it("inserting a waypoint renumbers the draft and breaks the match", () => {
-		// The exact failure: PX4 says it is flying toward seq 1. Before the
-		// insert that is 37.41; after it, draft seq 1 IS 37.40.
-		const read = [wp(0, 37.40), wp(1, 37.41)];
-		setMissionItems(read);
-		setVehicleMission(read);
+		// The exact failure: PX4 flies toward seq 1, which is 37.41 before the insert and 37.40 after.
+		readBack();
 		addWaypoint(37.39, -122.1, 80);
 		setMissionItems([$missionItems.get()[2], ...$missionItems.get().slice(0, 2)]);
 		expect($missionItems.get()[1].lat).toBe(37.40);   // was 37.41 on the vehicle
@@ -168,9 +162,7 @@ describe("the draft and what the vehicle is flying are different things", () => 
 	});
 
 	it("dragging a waypoint breaks the match, since that is where it will go", () => {
-		const read = [wp(0, 37.40), wp(1, 37.41)];
-		setMissionItems(read);
-		setVehicleMission(read);
+		readBack();
 		updateItem(1, { lat: 37.60 });
 		expect(missionMatchesVehicle()).toBe(false);
 	});
@@ -183,19 +175,14 @@ describe("the draft and what the vehicle is flying are different things", () => 
 	});
 
 	it("a deletion breaks the match", () => {
-		const read = [wp(0, 37.40), wp(1, 37.41), wp(2, 37.42)];
-		setMissionItems(read);
-		setVehicleMission(read);
+		readBack([wp(0, 37.40), wp(1, 37.41), wp(2, 37.42)]);
 		removeItem(1);
 		expect(missionMatchesVehicle()).toBe(false);
 	});
 });
 
 describe("the drawn fence and the enforced fence", () => {
-	const square = (d: number): FenceItem[] =>
-		[[-d, -d], [-d, d], [d, d], [d, -d]].map(([dy, dx], i) => ({
-			seq: i, kind: "fence_inclusion" as const, lat: 37.4 + dy, lon: -122.15 + dx,
-		}));
+	const square = (d: number) => squareFence(37.4, -122.15, d);
 
 	beforeEach(() => { clearFence(); setVehicleFence(null); });
 
@@ -233,16 +220,8 @@ describe("the drawn fence and the enforced fence", () => {
 });
 
 describe("one globe, one click, one placing target", () => {
-	// $missionEdit and $geoEdit were independent, and the layers guard only on
-	// their own: MissionLayer checks $missionEdit, GeoLayer checks $geoEdit,
-	// neither excludes the other. With both on, ONE click on the globe added a
-	// waypoint AND a fence vertex — and both toggles are labelled "Edit map", in
-	// two tabs of the same panel, so turning the second on without noticing the
-	// first is the normal way to use it.
-	//
-	// Found by a browser end-to-end test, where a mission that had been uploaded
-	// and read back went on to diverge from the vehicle while the operator was
-	// drawing a fence, because every fence click was also appending a waypoint.
+	// Found by a browser end-to-end test: with both "Edit map" toggles on, every fence click
+	// also appended a waypoint, so an uploaded mission diverged from the vehicle.
 	it("turning on fence placing turns off mission placing", () => {
 		setPlacingTarget("mission");
 		expect($missionEdit.get()).toBe(true);
@@ -277,8 +256,7 @@ describe("one globe, one click, one placing target", () => {
 describe("a plan read back with commands this console has no kind for", () => {
 	it("does not place them on the globe", async () => {
 		const { kindHasPosition, isKnownKind } = await import("@/stores/mission.store");
-		// gs reports DO_CHANGE_SPEED as cmd_178 with lat = lon = 0: plotted, it
-		// drew a marker at 0 N 0 E and ran the route through it.
+		// gs reports DO_CHANGE_SPEED as cmd_178 with lat = lon = 0: plotted, the route ran through 0 N 0 E.
 		expect(kindHasPosition("cmd_178")).toBe(false);
 		expect(isKnownKind("cmd_178")).toBe(false);
 		expect(kindHasPosition("rtl")).toBe(false);

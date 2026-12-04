@@ -21,9 +21,9 @@ creating an internet-reachable path to an aircraft.
 
 Read-only is structural, not configuration:
 
-1. A **viewer socket is never read.** The handler sends the current state, then
-   waits for close. Nothing in the relay ever interprets or acts on a viewer's
-   inbound bytes.
+1. A **viewer's bytes are never interpreted.** The handler sends the current
+   state, then hangs up (close 1003) on the first data frame a viewer sends,
+   without looking at it.
 
    This once said those bytes were "discarded by the transport", which was
    wrong in a way worth recording: websockets parses them into frames and
@@ -42,6 +42,30 @@ Read-only is structural, not configuration:
 Any one of the three would be sufficient. `tests/test_relay.py` pins (1) and (2)
 by firing arm, disarm, param_set and mission_push at the relay as a viewer and
 asserting the publisher receives nothing.
+
+## Limits
+
+Each number in `server.py` has a measured failure behind it:
+
+- **`SLOW_VIEWER_BYTES` (256 KiB).** `websockets.broadcast` has no backpressure:
+  frames pile up in a slow viewer's write buffer inside this process. A viewer
+  past the limit is closed (1013) and counted in `/healthz` `viewers_dropped`;
+  it reconnects to the retained state, not a backlog. The close is not awaited.
+- **`MAX_FRAME_BYTES` (256 KiB), `MAX_QUEUED_FRAMES` (1).** Applied to every
+  connection, so above the hub's largest frame: a retained `mission` measured at
+  ~115 B per waypoint (1000 items = 114 KiB; a 64 KiB cap closed the uplink).
+- **Pings every 10 s, 10 s timeout.** A stalled socket is reclaimed only when its
+  ping times out; at 20 s each it buffered 40 s of a 5 Hz stream.
+- **`STALE_AFTER_S` (10 s).** A hub holding its socket open but silent is told to
+  viewers as `link: lost` and its telemetry is no longer replayed; `alive` is
+  announced when it resumes, because the hub sends `link` only when its own
+  (PX4 to hub) state changes. A new hub connection starts this clock afresh.
+- **One publisher.** A second connection with the token supersedes the first at
+  once (close 4000, not awaited: a half-open socket takes 10 s to close) and the
+  old socket's late frames are dropped. When the publisher leaves, all retained
+  state is cleared: a later viewer must not see the last flight's final frame.
+- **The token** is compared in constant time, as bytes, and an unset token
+  refuses every publish.
 
 ## Run it
 

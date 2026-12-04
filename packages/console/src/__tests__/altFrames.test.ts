@@ -2,16 +2,8 @@ import { describe, it, expect } from "vitest";
 
 import { authoringAltM, drawHeightM, homeAltM, toRelativeM } from "@/lib/altFrames";
 
-// The bug these pin, measured on a live flight: the aircraft reported alt 206.9 m
-// MSL and relativeAlt 97.8 m. The console seeded a clicked waypoint with 206.9,
-// and PX4 flew it as 206.9 ABOVE HOME — because mission items upload as
-// GLOBAL_RELATIVE_ALT_INT. Home is at 109 m here, so every authored waypoint was
-// 109 m TOO HIGH, and a "landing" taken from the aircraft's altitude sat well
-// above the ground.
-//
-// Both numbers are metres and both were about 200, which is why nothing looked
-// wrong. So the conversions are pinned numerically, including the unknown-home
-// case, where silently assuming sea level would put the error straight back.
+// Measured on a live flight: a clicked waypoint was seeded with alt 206.9 m MSL and PX4 flew it as
+// 206.9 ABOVE HOME (items upload as GLOBAL_RELATIVE_ALT_INT), 109 m too high. Pinned numerically.
 
 // A frame as the vehicle actually reported it.
 const LIVE = { alt: 206.907, relativeAlt: 97.825 };   // home therefore 109.082 m MSL

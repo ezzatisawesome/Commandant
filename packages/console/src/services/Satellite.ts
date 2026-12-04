@@ -23,7 +23,6 @@ export class Satellite {
 		this.sensorRadius = sensorRadius;
 	}
 
-	// Async initialization method.
 	async init() {
 		await this.propagate();
 		await this.propagate(false, true);

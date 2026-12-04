@@ -1,11 +1,5 @@
-"""PX4's EVENT messages, decoded against the firmware's metadata.
-
-The two frames below are REAL: recorded on the live JSBSim rig the moment PX4
-refused AUTO.MISSION. The first is the reason, which PX4 dropped as a
-STATUSTEXT and gs therefore never showed; the second is the "not possible"
-headline that did arrive as text. Decoding is PX4's own libevents parser,
-vendored; the fixture is a three-event slice of the real all_events.json.
-"""
+"""PX4's EVENT messages, decoded against the firmware's metadata. Both frames are REAL,
+recorded on the JSBSim rig when PX4 refused AUTO.MISSION (the reason never came as STATUSTEXT)."""
 
 from __future__ import annotations
 
@@ -28,8 +22,7 @@ def test_the_dropped_rejection_reason_is_readable_from_the_event():
 
 
 def test_an_enum_argument_is_rendered_as_its_name():
-    """'{2}' is a px4::navigation_mode_t; the raw byte is 3. The operator
-    should read the mode, not the number."""
+    """'{2}' is a px4::navigation_mode_t (raw byte 3): the operator reads the mode."""
     d = EventDecoder(FIX).decode(FRAME_NOT_POSSIBLE)
     assert d is not None
     assert "Mission" in d["text"], d["text"]
@@ -74,21 +67,14 @@ def test_metadata_discovery_prefers_an_explicit_path(monkeypatch, tmp_path):
 
 
 def test_a_corrupted_length_field_does_not_crash_the_decoder():
-    """`bytes(_PAYLOAD_LEN - len(payload))` raised "ValueError: negative count"
-    for any length field above the 53-byte cap, and from_frame was called from
-    outside decode()'s try, so it reached the bridge's receive loop unguarded.
-    Reachable rather than theoretical: msgid 410 is absent from this pymavlink's
-    mavlink_map, so EVENTs arrive as unknown messages and an unknown msgid gets
-    no CRC validation -- one corrupted radio byte, or one damaged record in a
-    recovered log, is enough."""
+    """A length field above the 53-byte cap raised in the bridge's receive loop; EVENT (410)
+    is unknown to pymavlink so gets no CRC check: one corrupted radio byte was enough."""
     dec = EventDecoder(FIX)
     for length in (54, 60, 0xFF):
         f = bytearray(FRAME_REFUSAL)
         f[1] = length
         assert EventDecoder.from_frame(bytes(f)) is None, length
         assert dec.decode(bytes(f)) is None, length
-    # A truncated frame (the payload shorter than its own length field says)
-    # must be refused the same way, not sliced into nonsense.
+    # A truncated frame is refused the same way, not sliced into nonsense.
     assert dec.decode(FRAME_REFUSAL[:12]) is None
-    # And the good frame still decodes after all that.
     assert dec.decode(FRAME_REFUSAL)["event"] == "navigator_mis_land_missing"

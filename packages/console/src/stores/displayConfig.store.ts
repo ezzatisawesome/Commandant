@@ -2,38 +2,16 @@ import { persistentAtom } from "@nanostores/persistent";
 
 import type { TelemetryFrame } from "@/types/app";
 
-// Phase 5 — configurable display. The HUD's numeric readout is driven by this
-// catalog + per-viewer config (which fields show, in what order, and which are
-// charted), persisted in localStorage so a viewer's layout survives reloads.
-// `kind` controls how the value renders: a number, a text string, or a
-// bidirectional control-surface bar.
+// The strip's field catalog plus the per-viewer layout (which fields, their order, which are charted), in localStorage.
 export type FieldKind = "num" | "text" | "control";
 
 export interface FieldDef {
 	key: keyof TelemetryFrame;
 	label: string;
-	/**
-	 * Dotted channel id, `<subsystem>.<signal>` — `bus.voltage`, `nav.alt`.
-	 * The storage key stays the MAVLink-ish field name so saved layouts keep
-	 * working; this is the name the operator picks by, because "Voltage" alone
-	 * does not say whether it is the bus, a cell, or the motor controller.
-	 */
+	/** Dotted channel id, `<subsystem>.<signal>` (`bus.voltage`): what the operator picks by; `key` stays the storage key. */
 	channel: string;
-	/**
-	 * Which MAVLink message group this reading comes from, matching the keys in
-	 * the frame's `ages` map (gs's _AGE_GROUPS).
-	 *
-	 * The frame being fresh does not make every field in it fresh: these arrive
-	 * on different messages at different rates, and three of them are messages
-	 * gs had to ASK for, which a rebooted autopilot stops sending. When one
-	 * stops, its last value is re-broadcast in every frame from then on,
-	 * indistinguishable from a live reading — so the panel has to know which
-	 * stream each cell depends on in order to say when that cell has gone cold.
-	 *
-	 * Absent for fields with no MAVLink carrier (the solar/power model, which
-	 * comes from the sim's JSON feed) and for `mode`/`armed`, whose freshness
-	 * is the link's own and already shown by the link indicator.
-	 */
+	/** The MAVLink message group in the frame's `ages` map (gs's _AGE_GROUPS), so a cell knows when its
+	 *  stream has gone cold. Absent for fields with no MAVLink carrier and for `mode`/`armed`. */
 	group?: string;
 	unit?: string;
 	digits?: number;
@@ -55,10 +33,7 @@ export const CHANNEL_GROUPS: Array<{ ns: string; title: string }> = [
 	{ ns: "derived", title: "Derived" },
 ];
 
-// The Packet Digital MPPTs, as PX4 heard them on DroneCAN (gs MPPT_FIELDS). A
-// slot is the MPPT's place in gs's declared list (--mppts), the same on every
-// run whichever speaks first, and each slot is its own age group,
-// so one MPPT going quiet turns its own cells cold while the other's stay live.
+// The MPPTs as PX4 heard them on DroneCAN (gs MPPT_FIELDS). A slot is its place in gs's --mppts list and its own age group.
 export const MPPT_SLOTS = 4;
 function mpptFields(): FieldDef[] {
 	const signals: Array<[string, string, string, string | undefined, number, string?]> = [
@@ -80,8 +55,7 @@ function mpptFields(): FieldDef[] {
 		})));
 }
 
-// Every telemetry field a viewer can choose to show / chart. Numeric fields are
-// chartable; text (mode/armed) and control bars are not.
+// Every telemetry field a viewer can show; only numeric ones are chartable.
 export const FIELD_CATALOG: FieldDef[] = [
 	{ key: "mode", label: "Mode", channel: "fc.mode", kind: "text" },
 	{ key: "armed", label: "Armed", channel: "fc.armed", kind: "text" },
@@ -108,10 +82,7 @@ export const FIELD_CATALOG: FieldDef[] = [
 	...mpptFields(),
 ];
 
-// Derived fields are not on the MAVLink wire; they are computed in
-// stores/derived.store.ts (terrain clearance, wind, sun, geofence). They are in
-// the same catalog so the strip is configured from ONE list rather than having a
-// hardcoded "situation" section the operator cannot rearrange.
+// Derived fields (stores/derived.store.ts) share the catalog so the strip is configured from one list.
 export const DERIVED_KEYS = ["aglFt", "wind", "drift", "sunEl", "fenceDist", "targetDist", "wingBend", "loadEnv"] as const;
 export type DerivedKey = (typeof DERIVED_KEYS)[number];
 
@@ -170,7 +141,6 @@ export const FIELD_BY_KEY: Record<string, FieldDef> = Object.fromEntries(
 	FIELD_CATALOG.map((d) => [d.key as string, d]),
 );
 
-// Defaults mirror the original hardcoded HUD so first-run looks unchanged.
 export const DEFAULT_VISIBLE: string[] = [
 	"mode", "armed", "airspeed", "alt", "heading", "throttle",
 	"elevator", "aileron", "rudder", "batteryRemaining", "voltage", "current",
@@ -193,19 +163,12 @@ const json = {
 	},
 };
 
-// Visible fields, in render order; and which of them draw a sparkline. Persisted
-// per viewer (localStorage); @nanostores/persistent no-ops safely without storage.
+// Visible fields in render order, and which of them draw a sparkline, persisted per viewer.
 export const $visibleFields = persistentAtom<string[]>("cmdt:visibleFields", DEFAULT_VISIBLE, json);
 export const $chartedFields = persistentAtom<string[]>("cmdt:chartedFields", DEFAULT_CHARTED, json);
 
 // --- strip layout: rows of cells ---------------------------------------------
-//
-// The bottom strip is a GRID the operator edits in place: click a cell to swap
-// or remove it, use the + to add one, and add or drop whole rows. Stored as rows
-// of keys so the layout round-trips through localStorage exactly as arranged.
-//
-// $visibleFields stays as row 0 for backward compatibility with the saved config
-// of anyone who used the old right-hand rail; extra rows live alongside it.
+// $visibleFields stays as row 0 so saved layouts keep working; extra rows live alongside it.
 const DEFAULT_EXTRA_ROWS: string[][] = [
 	["aglFt", "wind", "drift", "sunEl", "fenceDist", "targetDist"],
 ];
@@ -292,7 +255,3 @@ export function toggleCharted(key: string) {
 	const cur = $chartedFields.get();
 	$chartedFields.set(cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key]);
 }
-
-// toggleVisible / moveField used to drive the Instruments panel's field list.
-// That list is gone — the strip is edited in place through setCell/moveCell —
-// and a second path into the same state is how two editors drift apart.

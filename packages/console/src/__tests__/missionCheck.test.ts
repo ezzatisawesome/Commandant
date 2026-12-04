@@ -7,7 +7,6 @@ import {
 	TKO_LAND_REQ_PARAM,
 	landingGeometry,
 	lookupFrom,
-	metresBetween,
 	minLegalRunM,
 	blockersForSeq,
 	missionBlockers,
@@ -18,18 +17,12 @@ import {
 	runNeededM,
 	type ParamLookup,
 } from "@/lib/missionCheck";
+import { distanceM as metresBetween } from "@/lib/flightGeometry";
 import type { FenceItem, MissionItem } from "@/types/app";
+import { squareFence as square } from "./helpers/fixtures";
 
-// Both failures here were measured against a live PX4, not imagined:
-//
-//   1. MIS_TKO_LAND_REQ = 2 with a plan of bare waypoints. Upload acked
-//      "accepted"; AUTO.MISSION was refused; nothing on screen said why.
-//   2. Adding a landing item did not fix it. FW_LND_ANG = 5 deg, and the plan
-//      asked for 24.6 deg — 160 m of descent in 349 m.
-//
-// (2) is the reason these tests exist at all. "Add a landing" was correct advice
-// that still left the mission unflyable, so a check that only counts item kinds
-// would have cheerfully called the plan ready.
+// Measured on a live PX4: MIS_TKO_LAND_REQ = 2 refused AUTO.MISSION for bare waypoints, and adding
+// a landing did not fix it (FW_LND_ANG = 5 deg; the plan asked for 24.6 deg, 160 m in 349 m).
 
 const wp = (seq: number, lat: number, lon: number, alt: number): MissionItem =>
 	({ seq, kind: "waypoint", lat, lon, alt });
@@ -84,8 +77,7 @@ describe("required items", () => {
 		const found = missionBlockers(BARE, params({ [TKO_LAND_REQ_PARAM]: 2 }));
 		expect(found).toHaveLength(1);
 		expect(found[0].code).toBe("needs-landing");
-		// Two words for the chip, the parameter named in the detail so it can be
-		// verified rather than believed.
+		// Two words for the chip; the detail names the parameter so it can be verified.
 		expect(found[0].short).toBe("needs a landing");
 		expect(found[0].detail).toContain(TKO_LAND_REQ_PARAM);
 		expect(found[0].detail).toContain("= 2");
@@ -111,22 +103,14 @@ describe("required items", () => {
 		expect(missionBlockers([takeoffItem, ...BARE], params({ [TKO_LAND_REQ_PARAM]: 4 }))).toEqual([]);
 	});
 
-	it("says nothing when PX4 imposes no requirement", () => {
-		expect(missionBlockers(BARE, params({ [TKO_LAND_REQ_PARAM]: 0 }))).toEqual([]);
-	});
-
-	it("stays silent rather than guessing when the params are unknown", () => {
-		// A warning that is confidently wrong sends the operator to fix the wrong
-		// thing, so an unread parameter list produces no claims at all.
-		expect(missionBlockers(BARE, NOTHING_KNOWN)).toEqual([]);
-	});
-
-	it("stays silent on a requirement value it does not recognise", () => {
-		expect(missionBlockers(BARE, params({ [TKO_LAND_REQ_PARAM]: 7 }))).toEqual([]);
-	});
-
-	it("says nothing at all about an empty plan", () => {
-		expect(missionBlockers([], params({ [TKO_LAND_REQ_PARAM]: 3 }))).toEqual([]);
+	// Unknown params make no claims: a confidently wrong warning sends the operator to fix the wrong thing.
+	it.each<[string, MissionItem[], ParamLookup]>([
+		["says nothing when PX4 imposes no requirement", BARE, params({ [TKO_LAND_REQ_PARAM]: 0 })],
+		["stays silent rather than guessing when the params are unknown", BARE, NOTHING_KNOWN],
+		["stays silent on a requirement value it does not recognise", BARE, params({ [TKO_LAND_REQ_PARAM]: 7 })],
+		["says nothing at all about an empty plan", [], params({ [TKO_LAND_REQ_PARAM]: 3 })],
+	])("%s", (_name, plan, look) => {
+		expect(missionBlockers(plan, look)).toEqual([]);
 	});
 });
 
@@ -243,16 +227,12 @@ describe("minLegalRunM — the ring the globe draws", () => {
 describe("missionLooksRunnable", () => {
 	const live = params({ [TKO_LAND_REQ_PARAM]: 2, [LND_ANG_PARAM]: 5 });
 
-	it("is false for the plan that would not run", () => {
-		expect(missionLooksRunnable(MEASURED, live)).toBe(false);
-	});
-
-	it("is false for an empty plan: there is nothing to run", () => {
-		expect(missionLooksRunnable([], live)).toBe(false);
-	});
-
-	it("is true when nothing is known against it", () => {
-		expect(missionLooksRunnable(BARE, NOTHING_KNOWN)).toBe(true);
+	it.each<[string, MissionItem[], ParamLookup, boolean]>([
+		["is false for the plan that would not run", MEASURED, live, false],
+		["is false for an empty plan: there is nothing to run", [], live, false],
+		["is true when nothing is known against it", BARE, NOTHING_KNOWN, true],
+	])("%s", (_name, plan, look, runnable) => {
+		expect(missionLooksRunnable(plan, look)).toBe(runnable);
 	});
 });
 
@@ -265,17 +245,7 @@ describe("lookupFrom", () => {
 });
 
 describe("a plan that leaves its own geofence is a blocker, not a paragraph", () => {
-	// PX4 enforces the fence in FLIGHT, not at upload: the plan transfers
-	// cleanly, acks "accepted", and then breaches mid-mission. GF_ACTION
-	// defaults to 2 (Hold) per the bundled PX4 metadata, so the aircraft stops
-	// and loiters out there for a reason that surfaces only as a STATUSTEXT.
-	//
-	// Reported per item, like the landing findings, so the offending waypoint
-	// gets a row flag and can be dragged into compliance.
-	const square = (lat: number, lon: number, d: number): FenceItem[] =>
-		[[-d, -d], [-d, d], [d, d], [d, -d]].map(([dy, dx], i) => ({
-			seq: i, kind: "fence_inclusion" as const, lat: lat + dy, lon: lon + dx,
-		}));
+	// PX4 enforces the fence in FLIGHT, not at upload: an "accepted" plan breaches mid-mission and holds.
 	const wp = (seq: number, lat: number, lon: number) =>
 		({ seq, kind: "waypoint" as const, lat, lon, alt: 80 });
 	const noParams: ParamLookup = () => undefined;
@@ -297,9 +267,7 @@ describe("a plan that leaves its own geofence is a blocker, not a paragraph", ()
 	});
 
 	it("catches an exclusion circle the inclusion fence allows", () => {
-		// Why this cannot use fenceProximity: the waypoint is well inside the
-		// inclusion polygon, so the NEAREST shape is the compliant one and the
-		// violation is invisible to a nearest-shape answer.
+		// Not fenceProximity: the NEAREST shape is the compliant inclusion polygon, hiding the violation.
 		const fence: FenceItem[] = [
 			...square(37.4, -122.15, 0.02),
 			{ seq: 4, kind: "fence_circle_exclusion", lat: 37.4, lon: -122.15, params: { radius: 500 } },
@@ -334,13 +302,7 @@ describe("a plan that leaves its own geofence is a blocker, not a paragraph", ()
 });
 
 describe("the MISSION button must reason about the plan the VEHICLE holds", () => {
-	// Pressing MISSION switches PX4 to AUTO.MISSION, which flies what the
-	// autopilot has. Checking the draft instead inverted the warning in the case
-	// that matters: read back a plan PX4 will refuse, fix the draft without
-	// uploading, and the amber went away while the autopilot still held the bad
-	// one — the warning disappeared exactly when it was most needed.
-	//
-	// This pins the decision as data, the way the bar computes it.
+	// Checking the draft cleared the warning once the draft was fixed, while PX4 still held the bad plan.
 	const needsLandingParam: ParamLookup = (n) => (n === TKO_LAND_REQ_PARAM ? 2 : undefined);
 	const wp = (seq: number, lat: number) =>
 		({ seq, kind: "waypoint" as const, lat, lon: -122.1, alt: 80 });
@@ -367,46 +329,30 @@ describe("the MISSION button must reason about the plan the VEHICLE holds", () =
 	});
 
 	it("an unknown vehicle mission yields no blockers, so the bar must say so itself", () => {
-		// missionBlockers([]) is empty by design — "nothing to say about an empty
-		// plan". That is why the bar treats null as its own case rather than
-		// letting an empty result read as approval.
+		// missionBlockers([]) is empty by design, so the bar treats null as its own case, not approval.
 		expect(missionBlockers([], needsLandingParam)).toEqual([]);
 	});
 });
 
 describe("a draft on screen with the vehicle's plan unknown", () => {
-	// After a reconnect, $vehicleMission is null — gs cannot report what it did
-	// not witness. The empty-state message cannot say so, because there IS a
-	// draft to show, so the operator saw their waypoints with nothing hinting
-	// that the aircraft may hold something else entirely.
-	//
-	// Pinned as the condition the panel renders on.
+	// After a reconnect the operator saw their draft with no hint the aircraft may hold something else.
 	const wp = (seq: number) => ({ seq, kind: "waypoint" as const, lat: 37.4, lon: -122.1, alt: 80 });
 	const unknownClaim = (items: unknown[], vehicle: unknown | null) =>
 		items.length > 0 && vehicle === null;
 
-	it("is announced when there is a draft and no known vehicle plan", () => {
-		expect(unknownClaim([wp(0)], null)).toBe(true);
-	});
-
-	it("is not announced when the vehicle's plan IS known", () => {
-		// Then the divergence check does the talking instead, which is a
-		// different and more specific message.
-		expect(unknownClaim([wp(0)], [wp(0)])).toBe(false);
-	});
-
-	it("is not announced for an empty draft, which has its own message", () => {
-		expect(unknownClaim([], null)).toBe(false);
+	// With the vehicle's plan known, the more specific divergence check does the talking instead.
+	it.each<[string, unknown[], unknown | null, boolean]>([
+		["is announced when there is a draft and no known vehicle plan", [wp(0)], null, true],
+		["is not announced when the vehicle's plan IS known", [wp(0)], [wp(0)], false],
+		["is not announced for an empty draft, which has its own message", [], null, false],
+	])("%s", (_name, items, vehicle, announced) => {
+		expect(unknownClaim(items, vehicle)).toBe(announced);
 	});
 });
 
 describe("the readiness chip does not say ready for a rule it never read", () => {
-	// missionBlockers stays silent when MIS_TKO_LAND_REQ is unknown, on
-	// purpose (see above). The chip then rendered that silence as a green
-	// "ready to fly". MEASURED on the live JSBSim rig: bare waypoints read as
-	// ready, uploaded, and PX4 refused AUTO.MISSION for want of a landing —
-	// the one rule the console checks, on the one occasion the parameter that
-	// enables the check had not been read.
+	// MEASURED on the live JSBSim rig: with MIS_TKO_LAND_REQ unread, bare waypoints read as
+	// "ready to fly", uploaded, and PX4 refused AUTO.MISSION for want of a landing.
 	it("is unchecked, not ready, while the rule is unknown", () => {
 		expect(readinessState([], false)).toBe("unchecked");
 	});

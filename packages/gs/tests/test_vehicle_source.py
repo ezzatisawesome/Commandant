@@ -1,17 +1,12 @@
-"""What the vehicle is, is declared: `--vehicle mavlink` or `--vehicle feed`.
-
-A flight-dynamics-only rig has no autopilot, so its flight state and battery
-come on the simulator's JSON feed. gs used to work that out for itself (the
-feed owned them "until a vehicle was seen"); HEAD then gave them to MAVLink
-always, which left such a rig with a blank console. Now the operator says
-which, there is no default, the frame carries it and the session records it.
-"""
+"""What the vehicle is, is declared: `--vehicle mavlink` or `--vehicle feed`, no default.
+A flight-dynamics-only rig has no autopilot; guessed ownership left it a blank console."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -99,18 +94,16 @@ def test_the_feed_owns_flight_state_and_battery_only_when_it_is_the_vehicle():
     assert b.latest.get("genW") == 50.0 and not FEED_VEHICLE_KEYS & set(b.latest)
 
 
-def test_every_frame_and_the_status_say_who_the_vehicle_is():
-    for vehicle, kw in (("feed", {}), ("mavlink", {"mavlink_endpoint": "udpin:127.0.0.1:1"})):
-        b = Bridge(vehicle=vehicle, json_port=0, ws_port=0, **kw)
-        sent = []
-        b._clients = {object()}
-        real = bridgemod.websockets.broadcast
-        bridgemod.websockets.broadcast = lambda clients, payload: sent.append(json.loads(payload))
-        try:
-            b._broadcast_tick()
-        finally:
-            bridgemod.websockets.broadcast = real
-        assert sent[0]["vehicleSource"] == vehicle and b.status()["vehicleSource"] == vehicle
+@pytest.mark.parametrize("vehicle,kw", [
+    ("feed", {}), ("mavlink", {"mavlink_endpoint": "udpin:127.0.0.1:1"})])
+def test_every_frame_and_the_status_say_who_the_vehicle_is(monkeypatch, vehicle, kw):
+    b = Bridge(vehicle=vehicle, json_port=0, ws_port=0, **kw)
+    sent = []
+    b._clients = {object()}
+    monkeypatch.setattr(bridgemod.websockets, "broadcast",
+                        lambda clients, payload: sent.append(json.loads(payload)))
+    b._broadcast_tick()
+    assert sent[0]["vehicleSource"] == vehicle and b.status()["vehicleSource"] == vehicle
 
 
 def test_a_feed_session_refuses_command_in_words():
@@ -157,7 +150,6 @@ def test_a_replay_is_read_the_way_it_was_flown(monkeypatch, tmp_path, capsys):
 
 
 def test_the_start_script_and_the_docs_declare_the_vehicle():
-    from pathlib import Path
     root = Path(__file__).parents[3]
     script = (root / "start-gs-relay.sh").read_text()
     assert script.count('--vehicle "$GS_VEHICLE"') == 2 and "GS_VEHICLE is not set" in script

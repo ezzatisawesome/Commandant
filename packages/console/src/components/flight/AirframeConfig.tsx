@@ -5,10 +5,7 @@ import { useEffect, useState } from "react";
 
 type Airframe = { name: string; path: string; content: string };
 
-// Render one line of the PX4 airframe init script, lightly styled: comments and
-// shell directives dimmed; `param set-default NAME VALUE` picks out the param
-// name and value so the operating envelope (airspeeds, control allocation) is
-// scannable at a glance.
+// One line of the PX4 airframe init script: comments dimmed, `param set-default NAME VALUE` picked out so the envelope is scannable.
 function ConfigLine({ line }: { line: string }) {
 	const t = line.replace(/\s+$/, "");
 	const trimmed = t.trim();
@@ -29,10 +26,7 @@ function ConfigLine({ line }: { line: string }) {
 	return <div className="text-white/80">{t || " "}</div>;
 }
 
-// The PX4 airframe config that PX4 boots the aircraft
-// with — the flight-side counterpart to the physical airframe model. Fetched
-// live from /api/airframe (the committed source of truth), so what you read here
-// is what actually gets installed into PX4.
+// The PX4 airframe config, fetched live from /api/airframe (the committed source of truth), so this is what gets installed into PX4.
 export default function AirframeConfig() {
 	const [data, setData] = useState<Airframe | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -50,8 +44,7 @@ export default function AirframeConfig() {
 	}, [data]);
 
 	return (
-		// Drawn directly: the dock owns opening, closing and the frame. This still
-		// had its own show/hide button, so the tab opened onto one button.
+		// Drawn directly: the dock owns opening, closing and the frame.
 		<div className="flex max-h-[70vh] w-[30rem] max-w-[calc(100vw-5rem)] flex-col">
 					<div className="flex items-center justify-between border-b border-white/10 pb-2">
 						<span className="text-xs font-semibold text-white">

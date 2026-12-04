@@ -9,17 +9,7 @@ import { pushStatus } from "@/stores/statustext.store";
 import { IS_VIEW } from "@/lib/envs";
 import { CommandBar } from "./CommandBar";
 
-// The command surface: arm/disarm, mode changes, takeoff and RTL, plus the
-// stream rates those commands depend on.
-//
-// This was "Instruments", and it held three unrelated things. The health chips
-// moved to the telemetry strip, where they are always visible — a dock panel
-// costs a click, and "is it safe to fly" is not a question you should have to
-// click to answer. The field show/hide/reorder list is gone outright: the strip
-// is edited in place now (the pencil), so that list was a second, worse editor
-// for the same state, and two editors for one setting is how they drift apart.
-//
-// What remains is commanding, which is why the icon says so.
+// The command surface: arm/disarm, mode changes, takeoff and RTL, plus stream rates.
 
 const STREAMS: Array<{ id: number; label: string }> = [
 	{ id: 30, label: "ATTITUDE" },
@@ -38,13 +28,8 @@ export default function CommandsPanel() {
 	const [streamBusy, setStreamBusy] = useState(false);
 	const [streamStatus, setStreamStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
-	// A rate change is a command now, so it can be refused — by PX4, or by gs
-	// when another console holds authority — and it changes what the VEHICLE
-	// sends, for everyone, out of a finite link budget, so gs may also clamp it.
-	// Name the reason the button is dead rather than just greying it out:
-	// `commander === false` is a console that has been told it does not hold
-	// command, while `null` is an older gs that never answered, which the rest
-	// of the UI treats optimistically and lets the ack settle.
+	// A rate change is a command and can be refused, so the reason the button is dead is named. `null` (an
+	// older gs that never answered) is treated optimistically.
 	const streamBlocked = linkState !== "alive" ? "no link to the vehicle"
 		: commander === false ? "another console holds command"
 		: null;
@@ -58,9 +43,7 @@ export default function CommandsPanel() {
 			const ack = await telemetryClient.setStream(streamId, streamHz);
 			const text = ack.text || (ack.ok ? "accepted" : "rejected");
 			setStreamStatus({ ok: ack.ok, text });
-			// Into the log, beside the autopilot's own words: a rate change is
-			// something you want to find later when the strip looks wrong, and
-			// severity carries whether it took (6 = info, 4 = warning).
+			// Logged so a rate change can be found later; severity says whether it took (6 = info, 4 = warning).
 			pushStatus(ack.ok ? 6 : 4, `stream ${label} → ${asked}: ${text}`);
 		} catch (err) {
 			const text = err instanceof Error ? err.message : "failed";
@@ -85,8 +68,7 @@ export default function CommandsPanel() {
 				<>
 					<CommandBar />
 
-					{/* Stream rates are a command too: they decide what the strip and the
-					    HUD are even able to show. */}
+					{/* Stream rates decide what the strip and the HUD can show. */}
 					<div className="mt-3 border-t border-white/10 pt-2 text-[10px]">
 						<div className="mb-1 uppercase tracking-wide text-white/40">Stream control</div>
 						<div className="flex items-center gap-1">

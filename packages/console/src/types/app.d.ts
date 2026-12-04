@@ -13,14 +13,10 @@ export interface Satellite extends ClassicalOrbitalElements {
     sensorRadius?: number,
 }
 
-// One decoded telemetry frame emitted by the MAVLink->WS bridge (server/bridge.ts).
-// Fields are the latest-known value for each MAVLink source message; any may be
-// undefined until its first message arrives.
 // The Packet Digital MPPTs PX4 hears on DroneCAN (gs MPPT_FIELDS), slot 1..4 in
-// the order gs was told (`--mppts 124,125`: slot 1 is node 124, on every run):
-// `mppt1OutW`, `mppt2InV`, ... `Node` is the DroneCAN node id,
-// `Faults` a bitmask (1 over-voltage, 2 under-voltage, 4 over-current, 8
-// over-temperature), In* the array side, Out* the bus side.
+// the order gs was told (`--mppts 124,125`: slot 1 is node 124, on every run).
+// `Faults` is a bitmask (1 over-voltage, 2 under-voltage, 4 over-current, 8
+// over-temperature); In* is the array side, Out* the bus side.
 type MpptFrame = {
     [K in `mppt${1 | 2 | 3 | 4}${"Node" | "Faults" | "TempC" | "InV" | "InA" | "InW" | "OutV" | "OutA" | "OutW"}`]?: number
 };
@@ -36,14 +32,14 @@ type PackFrame =
     & { [K in `pack${PackUnit}Faults`]?: string[] }             // by name: "OV", "SC", ...
     & { [K in `pack${PackUnit}TempsC`]?: (number | null)[] };   // null = thermistor not fitted
 
+// One telemetry frame from gs (docs/ws-contract.md): the latest-known value of
+// each field; any may be undefined until its first message arrives.
 export interface TelemetryFrame extends MpptFrame, PackFrame {
     t: number,              // bridge timestamp (ms epoch)
     lat?: number,           // deg   (GLOBAL_POSITION_INT)
     lon?: number,           // deg
     alt?: number,           // m MSL
-    // Height above HOME. Not the same number as `alt`, and the one the mission
-    // protocol speaks: items upload as GLOBAL_RELATIVE_ALT_INT. Authoring from
-    // `alt` instead meant the altitude you set was not the altitude flown.
+    // Height above HOME, the one the mission protocol speaks (not `alt`).
     relativeAlt?: number,   // m above home
     roll?: number,          // rad   (ATTITUDE)
     pitch?: number,         // rad
@@ -58,17 +54,12 @@ export interface TelemetryFrame extends MpptFrame, PackFrame {
     voltage?: number | null,   // V     (BATTERY_STATUS)
     current?: number | null,   // A     NET pack current after solar: + charging, - discharging
     batteryRemaining?: number | null, // %
-    /** Which battery the three above are: the real packs; PX4's battery
-     *  instance 0, which is not a pack (a simulator's model, or a power
-     *  module: gs cannot tell which); or the simulator's feed when that is the
-     *  vehicle. One source, never switched on a timer. With "packs" and no pack
-     *  measuring, the three are null: never the last value, never another battery. */
+    /** Which battery the three above are (one source, never switched on a
+     *  timer). With "packs" and no pack measuring, the three are null. */
     batterySource?: "packs" | "px4_instance0" | "feed",
-    /** What the vehicle is this session, as gs was told (`--vehicle`): an
-     *  autopilot on MAVLink, or the simulator's feed with no autopilot. */
+    /** What the vehicle is this session, as gs was told (`--vehicle`). */
     vehicleSource?: "mavlink" | "feed",
-    // Power decomposition (sim `flightlink` JSON path): solar vs load vs the
-    // gross propulsion draw, so a near-zero net current in daylight is legible.
+    // Power decomposition (the sim's JSON feed): solar vs load vs propulsion.
     genW?: number,          // W     solar array output
     loadW?: number,         // W     total electrical load
     propW?: number,         // W     propulsion demand
@@ -86,38 +77,25 @@ export interface TelemetryFrame extends MpptFrame, PackFrame {
     cloudCover?: number,    // 0..1  how much of the sun cloud hides
     armed?: boolean,        // HEARTBEAT
     mode?: string,          // flight mode string
-    // Autopilot's commanded position setpoint (POSITION_TARGET_GLOBAL_INT) — the
-    // "what it wants to do" path, overlaid against the actual track.
+    // Autopilot's commanded position setpoint (POSITION_TARGET_GLOBAL_INT).
     targetLat?: number,     // deg
     targetLon?: number,     // deg
     targetAlt?: number,     // m, measured from `targetAltFrame`
-    targetAltFrame?: "amsl" | "home" | "terrain", // absent when the source does not say (the sim's feed)
+    targetAltFrame?: "amsl" | "home" | "terrain",
     connected: boolean,     // bridge <-> MAVLink link alive
     linkState?: LinkState,
-    // Age of the newest VEHICLE data in ms (null before any arrives). A live
-    // frame with a large dataAgeMs means gs is re-serving a stale fix, which is
-    // what a frozen simulator or a dead autopilot looks like from here.
+    // Age of the newest VEHICLE data, ms: large on a live frame means gs is
+    // re-serving a stale fix (a frozen simulator, a dead autopilot).
     dataAgeMs?: number | null,
-    // Monotonic ms since the gs daemon started. THIS is the clock to difference
-    // for anything rate-related; `t` is a wall-clock timestamp for display and
-    // the field hub is a Pi with no RTC, so `t` can step backward by an hour
-    // the moment NTP lands. Absent from frames served by an older daemon.
+    // Monotonic ms since gs started: THE clock to difference. `t` is wall-clock
+    // and the hub is a Pi with no RTC, so it steps when NTP lands.
     upMs?: number,
-    // Age in ms of each MESSAGE GROUP behind this frame, keyed by group
-    // ("position", "attitude", "airdata", "wind", "gps", "battery",
-    // "actuators", "health", "ekf"). `dataAgeMs` says whether the aircraft is
-    // still talking; this says whether a particular NUMBER is still true,
-    // which is not the same question: the fields arrive on different messages
-    // at different rates, and three of them are messages gs had to ask for and
-    // which a rebooted autopilot stops sending. A stopped stream's last value
-    // keeps being re-broadcast, so without this it is indistinguishable from a
-    // live one. A group that has never been seen is ABSENT rather than 0 —
-    // "no estimate yet" and "an estimate from four minutes ago" differ.
+    // Age in ms of each MESSAGE GROUP behind this frame ("position", "attitude",
+    // "airdata", "wind", "gps", "battery", "actuators", "health", "ekf"): whether
+    // a particular NUMBER is still true. A group never seen is ABSENT, not 0.
     ages?: Record<string, number>,
 
-    // --- straight from the autopilot's estimator, not reconstructed here -----
-    // EKF velocity in NED (m/s), from GLOBAL_POSITION_INT vx/vy/vz. Doppler
-    // derived, so far more accurate than differencing positions.
+    // EKF velocity in NED (m/s), from GLOBAL_POSITION_INT vx/vy/vz.
     vn?: number,
     ve?: number,
     vd?: number,
@@ -125,8 +103,7 @@ export interface TelemetryFrame extends MpptFrame, PackFrame {
     trackDeg?: number,
     /** Climb rate, m/s positive up. */
     climb?: number,
-    // PX4 EKF2's own wind estimate (WIND_COV). Absent until the estimator has
-    // one, which needs an airspeed sensor and some flight time.
+    // PX4 EKF2's own wind estimate (WIND_COV); absent until it has one.
     /** Wind speed, m/s. */
     windSpeed?: number,
     /** Direction the wind blows FROM, deg true. */
@@ -134,14 +111,11 @@ export interface TelemetryFrame extends MpptFrame, PackFrame {
     /** Vertical wind component, m/s. */
     windDown?: number,
     /** 1-sigma horizontal uncertainty of the wind estimate, m/s. */
-    windSigma?: number,  // richer link state (connected == linkState === "alive")
-    /** Present and true only when gs is serving a RECORDED flight (--replay).
-     *  Carried on every frame rather than announced once, so a console that
+    windSigma?: number,
+    /** True on every frame of a RECORDED flight (--replay), so a console that
      *  joins mid-replay cannot mistake it for a live aircraft. */
     replay?: boolean,
-    /** Present and true when gs was started with --practice: a practice session
-     *  may inject faults into what this frame describes. On every frame, as
-     *  `replay` is. */
+    /** True on every frame when gs was started with --practice. */
     practice?: boolean,
     // Health / status (see docs/ws-contract.md), merged into the frame by gs.
     ekfOk?: boolean,        // EKF_STATUS_REPORT flags nominal
@@ -150,8 +124,7 @@ export interface TelemetryFrame extends MpptFrame, PackFrame {
     failsafe?: boolean,     // vehicle in a failsafe
     sysHealthy?: boolean,   // SYS_STATUS: all enabled sensors healthy
     batteryWarning?: string | null, // e.g. "LOW" / "CRITICAL", else null
-    // EXTENDED_SYS_STATE: what PX4 believes about being airborne. Not derived
-    // from altitude here: an EKF drifting on the ground reads as a climb.
+    // EXTENDED_SYS_STATE: what PX4 believes about being airborne.
     landedState?: LandedState,
     // HOME_POSITION: where RTL returns to. Absent until PX4 has set one.
     homeLat?: number,       // deg
@@ -165,38 +138,19 @@ export type LandedState = "on_ground" | "in_air" | "takeoff" | "landing";
 // Link health as reported by the gs daemon's link manager.
 export type LinkState = "connecting" | "alive" | "stale" | "lost";
 
-// Commands the UI can issue. args shapes mirror AircraftSim/src/px4/mavlink_io.py.
+// Commands the UI can issue.
 export type CommandName =
     | "arm" | "disarm" | "set_mode"
     | "takeoff" | "land" | "rtl" | "hold" | "reposition"
-    // Stream control. A rate change is a command, not a preference: it is
-    // acked, retried and timed out like any other, so the console can say
-    // whether PX4 took the rate. args: { msgId, hz } — hz 0 stops the stream.
+    // Stream control: args { msgId, hz }, hz 0 stops the stream.
     | "set_message_interval";
 
-// console -> gs
-export interface CommandMessage {
-    type: "command",
-    id: string,             // uuid; echoed back in the matching AckMessage
-    name: CommandName,
-    args: Record<string, unknown>,
-}
-// Bid to be the single commander. When `id` is set, gs replies with an AckMessage
-// (text "commander" | "not commander") so the UI can confirm it holds authority.
-/** Bid for command authority. `force` is an explicit takeover — the operator
- *  pressed "Take command". Without it gs grants only if authority is free, so a
- *  page merely loading can never pull it away from whoever is flying. */
-export interface ClaimMessage { type: "claim", id?: string, force?: boolean }
-/** gs telling a console whether it holds command authority. Sent unprompted to
- *  the console that just LOST it to a takeover, so its UI can grey out instead
- *  of leaving the operator to discover it from every action being rejected. */
+// The console -> gs messages are built in services/telemetry.ts; their shapes
+// are docs/ws-contract.md's.
+/** Whether this console holds command authority; sent unprompted to the one
+ *  that just LOST it to a takeover. */
 export interface CommanderMessage { type: "commander", held: boolean, text?: string }
-/** Ask the daemon what it currently believes: `{ type: "status" }` in, this
- *  back. Read-only, open to any client, and it allocates nothing — every field
- *  is state gs already keeps. Exists for the field: when commands time out or a
- *  stream is missing during a day-in-the-life run, the question is "what did gs
- *  doing?": the endpoint it was told, the budget that follows, the vehicle it
- *  locked onto. */
+/** What the daemon currently believes, in reply to `{ type: "status" }`. */
 export interface StatusMessage {
     type: "status",
     endpoint: string,              // the declared link; gs opens no other
@@ -214,38 +168,11 @@ export interface StatusMessage {
     pendingParamSets: number,
     paramRefresh: { received: number, count: number } | null,
     missionOp: { op: string, plane: string } | null,
-    /** Both survivable by design, which is why they are worth seeing: a daemon
-     *  that reopened the link forty times is working, and is also telling you
-     *  something. */
     linkReopens: number,
     handlerErrors: number,
     upMs: number,
     version: string,
     relay: { connected: boolean, sent: number, dropped: number } | null,
-}
-export interface StatusRequestMessage { type: "status" }
-export interface ParamRefreshMessage { type: "param_refresh" } // request the full param list
-export interface ParamSetMessage {
-    type: "param_set",
-    id: string,             // uuid; echoed back in the matching ParamAckMessage
-    name: string,
-    value: number,
-    ptype?: number,         // MAV_PARAM_TYPE; gs infers if omitted
-}
-/**
- * Legacy unacked stream control (Phase 5). gs still honours it, but nothing in
- * the console sends it any more: a rate change goes out as a
- * `set_message_interval` command, which comes back with a result. Kept so a
- * client written against the old contract keeps working.
- */
-export interface StreamMessage {
-    type: "stream",
-    /** Optional; when present gs replies with an `ack` under it. The request
-     *  is authority-gated and the rate may be clamped to the link budget, so a
-     *  client that wants to know what happened should send one. */
-    id?: string,
-    msgId: number,          // MAVLink message id to (de)activate
-    hz: number,             // rate; 0 disables the stream
 }
 
 // --- missions (Phase 4), see docs/ws-contract.md -----------------------------
@@ -264,18 +191,10 @@ export interface MissionItem {
     // radius, headingRequired, exitXtrack
     params?: Record<string, number>,
 }
-export interface MissionPushMessage {
-    type: "mission_push",
-    id: string,             // uuid; echoed back in the matching MissionAckMessage
-    items: MissionItem[],
-}
-export interface MissionPullMessage { type: "mission_pull" }
-export interface MissionSetCurrentMessage { type: "mission_set_current", seq: number }
 
-// --- geofence + rally (Phase 4 extension), see docs/ws-contract.md ------------
-// Same handshake as missions, generalized by mission_type. Fence polygons are a
-// run of consecutive same-kind vertex items sharing a vertexCount; circles and
-// rally points are single items.
+// --- geofence + rally, see docs/ws-contract.md --------------------------------
+// A fence polygon is a run of consecutive same-kind vertex items sharing a
+// vertexCount; circles and rally points are single items.
 export type FenceKind =
     | "fence_inclusion" | "fence_exclusion"            // polygon vertices
     | "fence_circle_inclusion" | "fence_circle_exclusion"; // single-point circles
@@ -295,32 +214,20 @@ export interface RallyItem {
     lon: number,            // deg
     alt?: number,           // m (relative-to-home)
 }
-export interface FencePushMessage { type: "fence_push", id: string, items: FenceItem[] }
-export interface FencePullMessage { type: "fence_pull" }
-export interface RallyPushMessage { type: "rally_push", id: string, items: RallyItem[] }
-export interface RallyPullMessage { type: "rally_pull" }
-
-export type ClientMessage =
-    | CommandMessage | ClaimMessage | ParamRefreshMessage | ParamSetMessage | StreamMessage
-    | MissionPushMessage | MissionPullMessage | MissionSetCurrentMessage
-    | FencePushMessage | FencePullMessage | RallyPushMessage | RallyPullMessage
-    | StatusRequestMessage;
-
 // gs -> console
 export interface TelemetryMessage extends TelemetryFrame { type: "telemetry" }
 export interface AckMessage {
     // false = interim MAV_RESULT_IN_PROGRESS notice; the final ack follows (≤15 s).
     final?: boolean,
     type: "ack",
-    id: string,             // matches the CommandMessage.id
+    id: string,             // the command's id
     ok: boolean,            // convenience: result === 0 (ACCEPTED) or a local accept
     result: number,         // MAV_RESULT when from a COMMAND_ACK, else -1
     text: string,           // human-readable ("accepted" | "timeout" | "not commander" | …)
 }
 export interface LinkMessage { type: "link", state: LinkState, lastMsgMs: number }
-/** The autopilot restarted: its uptime clock jumped backward. Not a lost link —
- *  telemetry keeps flowing — but anything the vehicle did not persist is gone,
- *  so a cached param value can no longer be vouched for. */
+/** The autopilot restarted (its uptime jumped backward): anything it did not
+ *  persist is gone, so a cached param value can no longer be vouched for. */
 export interface VehicleRebootMessage {
     type: "vehicle_reboot",
     bootMs: number,         // the vehicle's uptime after the restart
@@ -362,7 +269,7 @@ export interface ParamProgressMessage {
 }
 export interface ParamAckMessage {
     type: "param_ack",
-    id: string,             // matches the ParamSetMessage.id
+    id: string,             // the param_set's id
     name: string,
     value: number,          // the value gs read back after the set
     ok: boolean,
@@ -381,7 +288,7 @@ export interface MissionProgressMessage {
 }
 export interface MissionAckMessage {
     type: "mission_ack",
-    id: string,             // matches MissionPushMessage.id ("" for pull-side acks)
+    id: string,             // the mission_push's id ("" for pull-side acks)
     ok: boolean,
     result: number,         // MAV_MISSION_RESULT (0 = ACCEPTED)
     text: string,

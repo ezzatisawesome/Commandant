@@ -58,19 +58,10 @@ function fenceColor(kind: FenceItem["kind"]): Color {
 	return kind.includes("exclusion") ? EXCLUSION : INCLUSION;
 }
 
-// Geofence + rally authoring/rendering on the globe, mirroring MissionLayer. Draws
-// inclusion/exclusion polygons (filled translucent), circle fences (ellipses), and
-// rally markers; in geo-edit mode a left-click places the selected kind and any
-// vertex/rally marker can be dragged. Kept separate from the mission + aircraft
-// layers so each overlay owns its own entities/handlers.
-// A geofence has no altitude on the MAVLink wire — PX4 fences are lateral, with
-// the ceiling held in a parameter. So the curtain is drawn from the terrain up to
-// a height that keeps it meaningful next to the aircraft: tall enough to be a
-// barrier, not so tall it fills the sky.
+// Geofence and rally authoring and rendering on the globe, mirroring MissionLayer.
+// A fence has no altitude on the MAVLink wire (PX4 fences are lateral), so the wall stands from the terrain to a height just above the aircraft.
 const FENCE_BASE_M = 0;
-// A fence, not a curtain: 300 m with 150 m of headroom over a 120 m loiter
-// filled the sky from inside the field. It now stands a little above the
-// aircraft, which is all it needs to read as the barrier it flies inside.
+// 300 m with 150 m of headroom over a 120 m loiter filled the sky from inside the field.
 const FENCE_MIN_TOP_M = 120;
 const FENCE_HEADROOM_M = 40;
 
@@ -81,9 +72,7 @@ function fenceCeilingM(): number {
 		: FENCE_MIN_TOP_M;
 }
 
-// The ceiling in steps, so a static wall is rebuilt when the aircraft climbs
-// past its top rather than on every metre of altitude (the step is part of the
-// layer's structural signature).
+// The ceiling in steps, so a static wall is rebuilt when the aircraft climbs past its top, not on every metre.
 const FENCE_CEILING_STEP_M = 50;
 function fenceCeilingStepM(): number {
 	return Math.ceil(fenceCeilingM() / FENCE_CEILING_STEP_M) * FENCE_CEILING_STEP_M;
@@ -92,9 +81,7 @@ function fenceCeilingStepM(): number {
 // Spacing of the wall's points along the ground (see the wall's positions).
 const FENCE_SAMPLE_M = 10;
 
-/** The closed ring through `pts`, with points every `stepM` along each edge
- *  and the first point repeated at the end. Straight lines in ECEF: over a few
- *  hundred metres the chord sags below the ellipsoid by millimetres. */
+/** The closed ring through `pts`, a point every `stepM` and the first repeated at the end; ECEF chords sag only millimetres over these distances. */
 function resampleRing(pts: Cartesian3[], stepM: number): Cartesian3[] {
 	const out: Cartesian3[] = [];
 	for (let k = 0; k < pts.length; k++) {
@@ -118,17 +105,11 @@ export default function GeoLayer() {
 
 	useEffect(() => {
 		if (!$viewer) return;
-		// Grabbers are an authoring affordance: hidden outside geo-edit mode so a
-		// monitoring console is not peppered with handles, and never in the
-		// read-only build.
+		// Grabbers show only in geo-edit mode and never in the read-only build.
 		const editing = () => !IS_VIEW && $geoEdit.get();
 
-		// Geo entities are rebuilt only when either set changes STRUCTURALLY
-		// (count/kind/order). Positions and radii are read live through callback
-		// properties so a marker drag never tears everything down per mouse-move.
-		// Where on its rim a circle fence's radius grabber rides: radians CCW from
-		// east. Due east until dragged, then it follows the pointer's bearing so
-		// it stays under the mouse (as the mission layer's loiter rim does).
+		// Entities are rebuilt only on a STRUCTURAL change; positions and radii are read live through callback properties.
+		// Where on its rim a circle fence's radius grabber rides, radians CCW from east: it follows the pointer while dragged.
 		const rimBearing = new Map<number, number>();
 		const bearingOf = (seq: number) => rimBearing.get(seq) ?? 0;
 		const centreOf = (seq: number): Cartesian3 | undefined => {
@@ -147,8 +128,7 @@ export default function GeoLayer() {
 		const rebuild = () => {
 			const sig = $fenceItems.get().map((it) => `${it.seq}:${it.kind}`).join(",")
 				+ "|" + $rallyItems.get().map((it) => it.seq).join(",")
-				// Toggling edit mode adds/removes every grabber, so it is structural;
-				// so is hiding the fence.
+				// Edit mode and fence visibility are structural: they add or remove entities.
 				+ `|${editing() ? 1 : 0}|${$showFence.get() ? 1 : 0}`
 				// A static wall is drawn to the ceiling it was built with.
 				+ `|${fenceCeilingStepM()}`;
@@ -156,8 +136,7 @@ export default function GeoLayer() {
 			structure = sig;
 			ents.forEach((e) => $viewer.entities.remove(e));
 			ents = [];
-			// Hidden from the View panel, nothing of the fence is drawn -- except
-			// while editing it, when a boundary you cannot see cannot be shaped.
+			// A hidden fence draws nothing, except while editing it.
 			const fence = $showFence.get() || editing() ? $fenceItems.get() : [];
 			// Live polygon vertices for the run [i, j) of the same kind.
 			const ringPoints = (kind: FenceItem["kind"], i: number, j: number) => {
@@ -183,44 +162,25 @@ export default function GeoLayer() {
 					let j = i;
 					while (j < fence.length && fence[j].kind === it.kind) j++;
 					const group = fence.slice(i, j);
-					// The run's bounds, fixed now: the callbacks below are evaluated by
-					// Cesium every frame, long after this loop has moved `i` on to the
-					// fence's end -- reading `i`/`j` there gave every one an empty
-					// slice, and the wall was never drawn at all.
+					// The run's bounds, fixed now: the callbacks run every frame after the loop has moved `i` on, and reading `i`/`j` there gave an empty slice and no wall.
 					const i0 = i, j0 = j;
 					if (group.length >= 3) {
 						const col = fenceColor(it.kind);
 						const exclusion = it.kind.includes("exclusion");
-						// Static unless the fence is being edited. A CallbackProperty
-						// geometry is rebuilt by Cesium on EVERY frame, and the wall,
-						// rails, posts and floor were all callbacks, so a fence nobody
-						// was touching was re-tessellated 60 times a second. Outside
-						// edit mode its corners cannot move, so it is built once (and
-						// rebuilt only on a structural change, see `sig`).
+						// Static unless editing: a CallbackProperty geometry is rebuilt every frame, so an untouched fence was re-tessellated 60 times a second.
 						const live = editing();
 						const prop = <T,>(f: () => T): T | CallbackProperty =>
 							live ? new CallbackProperty(f, false) : f();
 						const corners = () => ringPoints(it.kind, i0, j0);
 						const dense = () => resampleRing(corners(), FENCE_SAMPLE_M);
-						// A fence is a VOLUME the aircraft may not cross, so draw it as
-						// one: a vertical curtain standing on the terrain. A flat ground
-						// outline reads as a drawing on a map; a wall reads as a barrier,
-						// and at a shallow camera angle it is the only form you can
-						// actually see from the cockpit view.
+						// A fence is a VOLUME, so it is drawn as a wall on the terrain: a ground outline is invisible at a shallow camera angle.
 						ents.push($viewer.entities.add({
 							wall: {
-								// Evenly spaced points, not the corners: Cesium spreads a
-								// wall's texture by vertex, so a 300 m edge and a 5 m one
-								// got the same share and the mesh stretched on one and
-								// crushed on the other.
+								// Evenly spaced points, not the corners: Cesium spreads a wall's texture by vertex, so a 300 m edge and a 5 m one got the same share.
 								positions: prop(() => (corners().length >= 3 ? dense() : undefined)) as never,
-								// Stand the wall from the ground up to the fence ceiling.
 								minimumHeights: prop(() => new Array(dense().length).fill(FENCE_BASE_M)) as never,
 								maximumHeights: prop(() => new Array(dense().length).fill(fenceCeilingStepM())) as never,
-								// A chain-link mesh with a cutaway toward the aircraft while
-								// the camera follows it (lib/fenceMaterial). Exclusion reads
-								// as "keep out", so its cells are less open than those of an
-								// inclusion boundary you fly inside.
+								// Chain-link mesh with a cutaway toward the followed aircraft (lib/fenceMaterial); exclusion cells are less open.
 								material: new FenceMaterialProperty({
 									color: col,
 									cellAlpha: exclusion ? 0.12 : 0.04,
@@ -232,16 +192,11 @@ export default function GeoLayer() {
 									},
 									viewMatrix: () => $viewer.camera.viewMatrix,
 								}),
-								// No outline: it is drawn at every one of the wall's points
-								// (one per FENCE_SAMPLE_M) and along its top, uncut by the
-								// cutaway -- a picket of vertical lines across the view.
+								// No outline: it draws a vertical line at every sample point, uncut by the cutaway.
 								outline: false,
 							},
 						}));
-						// Where the wall meets the ground: a line traced on the terrain. The
-						// top rail is drawn by the wall's material (lib/fenceMaterial), so
-						// the cutaway removes it with the mesh; corner posts were separate
-						// lines the cutaway could not cut, and are gone for that reason.
+						// Ground line where the wall meets the terrain; the top rail is drawn by the wall's material so the cutaway removes it too.
 						ents.push($viewer.entities.add({
 							polyline: {
 								positions: prop(() => {
@@ -281,8 +236,7 @@ export default function GeoLayer() {
 				const radius = new CallbackProperty(radiusOf, false);
 				const centre = () => $fenceItems.get().find((x) => x.seq === seq);
 
-				// A cylinder, for the same reason polygons became walls: a circle
-				// fence is a volume, and a flat disc does not read as one.
+				// A cylinder: a circle fence is a volume, and a flat disc does not read as one.
 				ents.push($viewer.entities.add({
 					position: new CallbackPositionProperty(() => {
 						const cur = centre();
@@ -318,10 +272,7 @@ export default function GeoLayer() {
 				}));
 			}
 
-			// Draggable, numbered markers for every fence point. They sit ON THE
-			// GROUND, where the boundary itself is: they used to be drawn at the
-			// AIRCRAFT's altitude, so the handle for a fence corner floated
-			// hundreds of metres above the corner it moved.
+			// Draggable, numbered markers for every fence point, ON THE GROUND where the boundary is (not at the aircraft's altitude).
 			for (const it of fence) {
 				const seq = it.seq;
 				const circle = isCircleKind(it.kind);
@@ -336,9 +287,7 @@ export default function GeoLayer() {
 						color: fenceColor(it.kind),
 						outlineColor: Color.BLACK,
 						outlineWidth: 1,
-						// A corner handle must stay grabbable even when its own wall is
-						// between it and the camera; without this the marker is hidden by
-						// the very volume it defines.
+						// Stays grabbable when its own wall is between it and the camera.
 						disableDepthTestDistance: Number.POSITIVE_INFINITY,
 					},
 					label: {
@@ -349,9 +298,7 @@ export default function GeoLayer() {
 					},
 				}));
 
-				// A circle fence's size is a number you can only reach in the table
-				// otherwise. Give it the same rim grabber the mission layer gives a
-				// loiter radius: drag the edge of the circle to the size you want.
+				// A rim grabber for a circle fence's radius, as the mission layer gives a loiter.
 				if (circle && editing()) {
 					const radiusOf = () =>
 						clampRadius($fenceItems.get().find((x) => x.seq === seq)?.params?.radius ?? 100);
@@ -373,11 +320,7 @@ export default function GeoLayer() {
 				}
 			}
 
-			// Midpoint handles, one per polygon EDGE, in edit mode. Dragging a
-			// corner can only move the corners you already have; reshaping a
-			// boundary means adding one, and appending a vertex puts it at the end
-			// of the ring rather than on the edge you grabbed. Pulling a midpoint
-			// splits that edge in place, which is how every map editor behaves.
+			// Midpoint handles, one per polygon EDGE, in edit mode: pulling one splits that edge in place.
 			if (editing()) {
 				let a = 0;
 				while (a < fence.length) {
@@ -388,8 +331,7 @@ export default function GeoLayer() {
 					const run = fence.slice(a, b);
 					if (run.length >= 2) {
 						for (let k = 0; k < run.length; k++) {
-							// The closing edge (last -> first) gets a handle too, so every
-							// side of the ring is reshapeable.
+							// The closing edge (last to first) gets a handle too.
 							const from = run[k];
 							const to = run[(k + 1) % run.length];
 							if (run.length === 2 && k === 1) break; // a 2-point run has one edge
@@ -416,12 +358,10 @@ export default function GeoLayer() {
 				}
 			}
 
-			// …and every rally point. A rally point DOES carry an altitude on the
-			// wire, so it is drawn at its own, on a stem, like a waypoint.
+			// Rally points DO carry an altitude on the wire, so each is drawn at its own, on a stem.
 			for (const it of $rallyItems.get()) {
 				const seq = it.seq;
-				// Stored above home (RallyItem.alt is relative-to-home, like a
-				// mission item); drawn at MSL.
+				// Stored above home, drawn at MSL.
 				const rallyRelAlt = () => {
 					const cur = $rallyItems.get().find((x) => x.seq === seq);
 					return cur && Number.isFinite(cur.alt) ? (cur.alt as number) : 0;
@@ -466,9 +406,7 @@ export default function GeoLayer() {
 							const cur = $rallyItems.get().find((x) => x.seq === seq);
 							return cur ? Cartesian3.fromDegrees(cur.lon, cur.lat, rallyAlt()) : undefined;
 						}, false),
-						// A billboard, not a point: only a billboard takes a pixel offset,
-						// which is what keeps the handle the same reachable distance from
-						// its marker at every zoom level instead of merging with it.
+						// A billboard, not a point: only a billboard takes a pixel offset, which keeps the handle clear of its marker at every zoom.
 						billboard: {
 							image: ALT_HANDLE_RALLY,
 							width: ALT_HANDLE_PX,
@@ -533,21 +471,14 @@ export default function GeoLayer() {
 			const at = ground(m.position);
 			if (!at) return;
 			const kind = $geoPlaceKind.get();
-			// A rally point takes the aircraft's current altitude to start from and
-			// is then dragged vertically like a waypoint.
+			// A rally point starts at the aircraft's current altitude.
 			if (kind === "rally") addRallyPoint(at.lat, at.lon, clampAlt(authoringAltM($aircraftStore.get()).alt));
 			else addFencePoint(kind, at.lat, at.lon);
 		}, ScreenSpaceEventType.LEFT_CLICK);
 
 		handler.setInputAction((m: { position: Cartesian2 }) => {
 			if (IS_VIEW) return;  // read-only: nothing is draggable
-			// drillPick, not pick: fences are drawn as walls and cylinders OVER
-			// their own vertex markers, so the topmost primitive under the cursor is
-			// the volume, not the handle. scene.pick returned that wall, its entity
-			// carried no tagged id, and the drag never armed — which is precisely
-			// why a boundary could not be adjusted. Depth order still decides
-			// between handles; they are offset clear of one another so they do not
-			// contend for the same pixel.
+			// drillPick, not pick: walls and cylinders are drawn OVER their own vertex markers, so scene.pick returned the untagged wall and the drag never armed.
 			const id = firstTaggedId(
 				$viewer.scene.drillPick(m.position, 12),
 				["geo-circle-r-", "geo-rally-alt-", "geo-mid-", "geo-rally-", "geo-fence-"],
@@ -570,10 +501,7 @@ export default function GeoLayer() {
 					from: m.position.clone(),
 				};
 			} else if (midSeq !== null) {
-				// Grabbing a midpoint splits that edge: insert a real vertex at the
-				// cursor, then drag it as an ordinary corner from here on. The new
-				// point's seq is the edge's first vertex + 1 (see the store), so the
-				// ring's winding order survives the insertion.
+				// Grabbing a midpoint inserts a real vertex at the cursor (seq = edge's first vertex + 1, keeping winding order) and drags it as a corner.
 				const at = ground(m.position);
 				if (!at) return;
 				insertFencePointAfter(midSeq, at.lat, at.lon);
@@ -590,12 +518,10 @@ export default function GeoLayer() {
 			setHandleDrag(dragTag(drag), dragLabel(drag));
 		}, ScreenSpaceEventType.LEFT_DOWN);
 
-		// One mouse-move of an armed drag: write the new position/altitude/radius.
 		const applyDrag = (d: Drag, m: { endPosition: Cartesian2 }) => {
 
 			if (d.what === "radius") {
-				// Radius is the ground distance from the circle's centre to the
-				// cursor: drag the rim out to the size you want.
+				// Radius is the ground distance from the circle's centre to the cursor.
 				const cur = $fenceItems.get().find((x) => x.seq === d.seq);
 				if (!cur) return;
 				const at = ground(m.endPosition);
@@ -616,13 +542,11 @@ export default function GeoLayer() {
 			}
 
 			if (d.what === "rally-alt") {
-				// Same screen-space vertical projection as a waypoint's altitude
-				// grabber, so the gesture behaves identically at any camera tilt.
+				// Same screen-space vertical projection as a waypoint's altitude grabber.
 				const cur = $rallyItems.get().find((x) => x.seq === d.seq);
 				if (!cur) return;
 				const here = Number.isFinite(cur.alt) ? (cur.alt as number) : 0;
-				// Project at the MSL height it is drawn at; apply the result to the
-				// stored above-home value.
+				// Project at the MSL draw height; apply the result to the stored above-home value.
 				const drawn = drawHeightM(here, homeAltM($aircraftStore.get()));
 				const base = Cartesian3.fromDegrees(cur.lon, cur.lat, drawn);
 				const higher = Cartesian3.fromDegrees(cur.lon, cur.lat, drawn + ALT_SAMPLE_M);
@@ -675,8 +599,7 @@ export default function GeoLayer() {
 				drag = null;
 				endHandleDrag();
 				$viewer.scene.screenSpaceCameraController.enableInputs = true;
-				// A press on a handle is never also a click on the ground: the
-				// trailing LEFT_CLICK must not add a fence point, moved or not.
+				// A press on a handle is never also a ground click: suppress the trailing LEFT_CLICK.
 				didDrag = true;
 				setTimeout(() => { didDrag = false; }, 0);
 			}

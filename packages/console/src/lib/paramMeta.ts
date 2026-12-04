@@ -1,9 +1,5 @@
-// PX4 parameter metadata (units / range / help), bundled from the firmware build.
-//
-// MAVLink carries only a param's name/value/type on the wire — not its units,
-// min/max, or description. PX4 generates all of that into a parameters.json at
-// build time; we ship a copy at public/px4-params.json and match it to live
-// params by name. See public/px4-params.README.md for provenance.
+// PX4 parameter metadata (units, range, help), which MAVLink does not carry: a copy of the firmware
+// build's parameters.json at public/px4-params.json, matched to live params by name.
 
 export interface ParamMeta {
 	name: string;
@@ -20,8 +16,7 @@ export interface ParamMeta {
 let cache: Record<string, ParamMeta> | null = null;
 let loading: Promise<Record<string, ParamMeta>> | null = null;
 
-// Load + index the metadata once (idempotent). Resolves to {} if the asset is
-// missing, so the editor degrades to value-only rather than failing.
+// Load and index the metadata once; resolves to {} if the asset is missing, so the editor degrades to value-only.
 export function loadParamMeta(): Promise<Record<string, ParamMeta>> {
 	if (cache) return Promise.resolve(cache);
 	if (loading) return loading;
@@ -42,8 +37,7 @@ export function loadParamMeta(): Promise<Record<string, ParamMeta>> {
 	return loading;
 }
 
-// Look a param up by exact name, falling back to the upper-cased name (PX4 core
-// params are upper-case; some bundled vendor params are lower-case).
+// Exact name first, then upper-cased: PX4 core params are upper-case, some vendor params are not.
 export function lookupMeta(meta: Record<string, ParamMeta>, name: string): ParamMeta | undefined {
 	return meta[name] ?? meta[name.toUpperCase()];
 }
@@ -60,10 +54,7 @@ export function parseParamInput(raw: string): number {
 	return t === "" ? NaN : Number(t);
 }
 
-// Validate a candidate value against the metadata's range/type. Returns an error
-// string if invalid, or null if acceptable (or if there's no metadata to check).
-// `ptype` (from the wire) decides integer-ness even for params missing from the
-// bundled metadata.
+// An error string if the value breaks the metadata's range or type, else null. The wire `ptype` decides integer-ness.
 export function validateParam(meta: ParamMeta | undefined, value: number, ptype?: number): string | null {
 	if (!Number.isFinite(value)) return "not a number";
 	const intByType = meta?.type === "Int32" || meta?.type === "Int16" || meta?.type === "Int8";

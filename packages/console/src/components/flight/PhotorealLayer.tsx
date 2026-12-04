@@ -11,15 +11,8 @@ import { $showPhotoreal, $photorealState } from "@/stores/viewControls.store";
 import { $aircraftStore } from "@/stores/aircraft.store";
 import { groundLight } from "@/lib/renderQuality";
 
-// Google's photorealistic 3D tiles: the buildings and trees of Google Earth, in
-// place of the terrain and imagery while the View panel's toggle is on. They
-// stream from Google through the Cesium Ion account, so they need internet (the
-// field hub usually has none; the toggle then says so and the map stays as it
-// was) and each load is a billed session. Google's terms require its
-// attribution on screen, so the credits Globe hides are shown while they are.
-// Their daylight is baked into the photographs, so the scene's lighting does
-// not reach them: a small shader dims and greys them with the sim's daylight,
-// as the imagery is (renderQuality groundLight), or night would be noon.
+// Google's photorealistic 3D tiles in place of terrain and imagery. They need internet and each load is a billed session; Google's terms
+// require its attribution on screen. Their daylight is baked in, so a shader dims them with the sim's daylight (renderQuality groundLight).
 export default function PhotorealLayer() {
 	const viewer = useStore($viewerStore);
 	const on = useStore($showPhotoreal);
@@ -28,9 +21,7 @@ export default function PhotorealLayer() {
 		if (!viewer || !on) return;
 		let tileset: Cesium3DTileset | null = null;
 		let cancelled = false;
-		// The credits sit at the foot of the globe, where the telemetry strip
-		// covers them; Google's attribution has to be seen, so it rides above
-		// the strip, however tall the strip grows.
+		// Google's attribution has to be seen, so the credits ride above the telemetry strip, however tall it grows.
 		const bottom = viewer.bottomContainer as HTMLElement;
 		const strip = document.querySelector<HTMLElement>("[data-telemetry-strip]");
 		const liftCredits = () => {
@@ -68,8 +59,7 @@ export default function PhotorealLayer() {
 			ts.customShader = night;
 			follow();
 			tileset = viewer.scene.primitives.add(ts) as Cesium3DTileset;
-			// The tiles carry their own ground; the globe under them would show
-			// through wherever the two disagree.
+			// The tiles carry their own ground; the globe under them would show through where the two disagree.
 			viewer.scene.globe.show = false;
 			viewer.creditDisplay.container.style.display = "";
 			liftCredits();

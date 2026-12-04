@@ -5,39 +5,19 @@ import { useStore } from "@nanostores/react";
 
 import { $globeAuthoring, shouldDismissOnOutsideClick } from "@/stores/authoring.store";
 
-// The dock: a slim column of icons on the right edge, with at most one panel
-// open at a time.
-//
-// It replaces a rail that stacked seven always-open panels down the right side
-// of the screen. That rail cost roughly a quarter of the viewport permanently,
-// and the viewport is the instrument — the 3D world is what the operator is
-// actually reading. Everything that is not needed continuously is now one click
-// away and closes on the next click, on Escape, or when another is opened — the
-// exception being the two authoring panels while their map-edit mode is on,
-// since there every globe click is work being done through the open panel.
-//
-// Rules this enforces structurally rather than by convention:
-//
-//  1. One panel at a time. Two open panels is a rail again.
-//  2. Nothing is pinned to the left edge. The globe's horizon and the bottom
-//     telemetry strip own that space.
-//  3. The dock is narrow enough (36 px) to read as a gutter, not a sidebar.
+// The dock: a slim icon column on the right edge with at most one panel open, so the globe keeps the viewport.
+// A panel closes on the next click, Escape or another icon, except while its map-edit mode is on.
 
 export interface DockItem {
 	key: string;
 	label: string;
 	icon: ReactNode;
 	panel: ReactNode;
-	/** Something behind this icon wants a look: an amber dot on it, with this
-	 *  sentence as its tooltip. It never opens the panel or takes focus. */
+	/** An amber dot on the icon with this sentence as its tooltip; it never opens the panel. */
 	notice?: string | null;
 }
 
-/** Which panel is open after clicking `clicked`, given `current`.
- *
- *  Pulled out as a pure function so rule 1 is testable without mounting Cesium:
- *  clicking a new icon replaces the open panel rather than adding to it, and
- *  clicking the open one closes it. */
+/** Which panel is open after clicking `clicked`: a new icon replaces the open panel, the open one closes. */
 export function nextOpen(current: string | null, clicked: string): string | null {
 	return current === clicked ? null : clicked;
 }
@@ -45,13 +25,9 @@ export function nextOpen(current: string | null, clicked: string): string | null
 export function Dock({ items }: { items: DockItem[] }) {
 	const [open, setOpen] = useState<string | null>(null);
 	const wrap = useRef<HTMLDivElement>(null);
-	// While the operator is authoring on the globe, a click on the globe is work,
-	// not a dismissal — see the store.
 	const authoring = useStore($globeAuthoring);
 
-	// Escape closes, and so does a click outside — except while the operator is
-	// authoring on the globe, when that click IS the panel being used. A panel
-	// that needs an explicit close button is a panel that stays open by accident.
+	// Escape closes, and so does a click outside, except while authoring on the globe, when that click is work.
 	useEffect(() => {
 		if (!open) return;
 		const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(null); };
@@ -70,28 +46,14 @@ export function Dock({ items }: { items: DockItem[] }) {
 
 	const active = items.find((i) => i.key === open) ?? null;
 
-	// The rail is the only thing in flow, and it is what gets centred. The panel
-	// is taken OUT of flow (absolute, hung off the rail's inboard edge), because
-	// while it shared the flex row the group's height changed when a panel
-	// opened — and `-translate-y-1/2` centres whatever height the group happens
-	// to have, so every click jumped the icons vertically. A control that moves
-	// when you press it is a control you cannot press twice, which is exactly
-	// what closing a panel requires. Now the icon stays under the cursor.
+	// The panel is absolute, out of flow: in the flex row it changed the centred group's height and every click jumped the icons.
 	return (
 		<div ref={wrap} className="cmd-inset-right fixed right-3 top-1/2 z-50 -translate-y-1/2">
 			{active ? (
 				<div
 					role="dialog"
 					aria-label={active.label}
-					// Opens inboard, centred on the rail independently of its own
-					// height, and capped so it cannot reach the telemetry strip along
-					// the bottom edge or the heading tape across the top.
-					// `dvh` rather than `vh`, so the cap follows a mobile browser's own
-					// toolbars instead of assuming they are hidden — otherwise a panel
-					// on a phone is capped to a height taller than the screen and its
-					// bottom rows are simply unreachable. `cmd-scroll` gives the
-					// overflow to this element rather than to the document, which is
-					// what stops a flick inside a panel rubber-banding the whole page.
+					// Capped clear of the strip and the heading tape, in `dvh` so a phone's toolbars cannot hide its bottom rows.
 					className="cmd-scroll absolute right-full top-1/2 mr-2 max-h-[calc(100dvh-13rem)]
 						w-max max-w-[calc(100vw-4.5rem)] -translate-y-1/2 overflow-y-auto rounded-md
 						border border-white/10 bg-black/70 p-3 backdrop-blur"
@@ -100,9 +62,7 @@ export function Dock({ items }: { items: DockItem[] }) {
 				</div>
 			) : null}
 
-			{/* 36 px is a gutter you aim a mouse at. A thumb needs 44, so the rail
-			    widens below `sm` — on a phone the dock is the only way into any
-			    panel, and a missed icon there opens the wrong one. */}
+			{/* 36 px suits a mouse; a thumb needs 44, so the rail widens below `sm`. */}
 			<div className="flex w-11 flex-col gap-1 rounded-md border border-white/10 bg-black/50 p-1
 				backdrop-blur sm:w-9">
 				{items.map((i) => (

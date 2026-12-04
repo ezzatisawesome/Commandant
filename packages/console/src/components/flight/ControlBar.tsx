@@ -1,9 +1,6 @@
 "use client";
 
-// Bipolar control-deflection indicator. A fixed horizontal track with a centre
-// detent (zero); a vertical bar slides right for a positive command and left for
-// a negative one, with the fill growing from centre so the magnitude reads at a
-// glance. Value is a percent of full deflection (-100..100); undefined => centred.
+// Bipolar control-deflection bar, filled from the centre. Value is percent of full deflection (-100..100); undefined is centred.
 export function ControlBar({
 	value,
 	width = 60,
@@ -22,7 +19,6 @@ export function ControlBar({
 	const x = cx + (clamped / 100) * half;
 	const barW = 2;
 
-	// fill spans from centre to the current position (either side)
 	const fillX = Math.min(cx, x);
 	const fillW = Math.abs(x - cx);
 

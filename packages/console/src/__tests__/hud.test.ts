@@ -10,10 +10,7 @@ import {
 import { FIELD_CATALOG } from "@/stores/displayConfig.store";
 import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
 
-// An instrument that is wrong is worse than no instrument: the operator reads it
-// instead of thinking. So the symbology is pinned numerically — sign conventions
-// above all, because an inverted horizon looks plausible in a screenshot and is
-// lethal in use.
+// Symbology is pinned numerically, sign conventions above all: an inverted horizon looks plausible.
 
 const BALL_R = 46;
 const BALL_PX = 1.2;
@@ -78,8 +75,7 @@ describe("heading tape", () => {
 
 describe("attitude ball", () => {
 	it("puts the horizon at the aircraft reference in level flight", () => {
-		// Pitch 0 -> the horizon sits at offset 0, which is where the fixed
-		// aircraft reference is drawn. Anything else reads as a standing climb.
+		// Anything but offset 0 for the horizon reads as a standing climb.
 		const marks = ballPitchMarks(0, BALL_R, BALL_PX);
 		expect(marks.some((m) => m.deg === 0)).toBe(false);   // horizon is its own line
 		// The +10 mark is one scale step ABOVE the reference...
@@ -89,8 +85,7 @@ describe("attitude ball", () => {
 	});
 
 	it("moves the scale DOWN as the nose comes up", () => {
-		// The sign convention that matters most. At 10 degrees nose up, the mark
-		// for 10 degrees is at the aircraft reference, not off near the rim.
+		// The sign convention that matters most: at 10 degrees nose up, the 10 mark is at the reference.
 		expect(ballPitchMarks(10, BALL_R, BALL_PX).find((m) => m.deg === 10)!.offsetPx)
 			.toBe(0);
 		// And the horizon-adjacent marks have all shifted downward.
@@ -116,9 +111,7 @@ describe("attitude ball", () => {
 	});
 
 	it("actually fits three marks either side at level flight", () => {
-		// The scale and the cull margin have to be chosen together. At 1.7 px/deg
-		// the 20 degree marks fell outside the disc, so the ball showed a horizon
-		// and two anonymous ticks and no countable scale at all. This is that bug.
+		// Measured: at 1.7 px/deg the 20 degree marks fell outside the disc, leaving no countable scale.
 		const degs = ballPitchMarks(0, BALL_R, BALL_PX).map((m) => m.deg).sort((a, b) => a - b);
 		expect(degs).toEqual([-30, -20, -10, 10, 20, 30]);
 		expect(ballPitchMarks(0, BALL_R, BALL_PX).filter((m) => m.major)).toHaveLength(2);
@@ -206,8 +199,7 @@ describe("vertical tapes", () => {
 		tapeTicks(v, s.step, s.labelEvery, s.pxPerUnit, s.halfPx, s.min);
 
 	it("never draws the speed tape below zero", () => {
-		// Seen on a parked aircraft: the airspeed tape labelled "-5" under a
-		// readout of 0.0, because the window reaches ten units below the pointer.
+		// Seen on a parked aircraft: the airspeed tape labelled "-5" under a readout of 0.0.
 		for (const v of [0, 0.2, 2.4, 5, 9.8]) {
 			const ticks = drawn(v, SPEED_TAPE);
 			expect(ticks.filter((t) => t.value < 0), `at ${v}`).toEqual([]);
@@ -239,12 +231,10 @@ describe("vertical tapes", () => {
 	});
 
 	it("draws no scale label under the readout box", () => {
-		// 15.0 m/s on the speed tape (9 px per m/s, labelled every 5): the "15"
-		// label sits exactly behind the boxed "15.0" and showed through it.
+		// At 15.0 m/s the "15" label sat exactly behind the boxed "15.0" and showed through it.
 		const at15 = tapeTicks(15, 1, 5, 9, 92).filter((t) => t.label && tapeLabelClear(t.offsetPx));
 		expect(at15.map((t) => t.label)).toEqual(["5", "10", "20", "25"]);
-		// Half a glyph of overlap is still overlap: a 12 px label is 6 px tall
-		// either side of its own centre.
+		// Half a glyph of overlap is still overlap: a 12 px label reaches 6 px from its centre.
 		expect(tapeLabelClear(TAPE_READOUT_HALF_PX + 5)).toBe(false);
 		expect(tapeLabelClear(-(TAPE_READOUT_HALF_PX + 5))).toBe(false);
 		expect(tapeLabelClear(TAPE_READOUT_HALF_PX + 6)).toBe(true);
@@ -274,14 +264,10 @@ describe("vertical tapes", () => {
 });
 
 describe("input quantisation", () => {
-	// This is a performance primitive, not cosmetic rounding: it exists so React
-	// memo comparisons can succeed on a 10 Hz float feed. A quantiser that
-	// returns a value differing in its last bits would defeat its own purpose, so
-	// the identity below is the point of the whole function.
+	// A performance primitive: React memo comparisons must succeed on a 10 Hz float feed.
 
 	it("returns a value that compares equal across repeated calls", () => {
-		// The failure this guards: 0.1 + 0.2 arithmetic producing
-		// 0.30000000000000004 and making every frame look like a change.
+		// Guards 0.1 + 0.2 = 0.30000000000000004 making every frame look like a change.
 		const a = quantize(13.37, 0.2);
 		const b = quantize(13.38, 0.2);
 		expect(a).toBe(b);
@@ -289,8 +275,7 @@ describe("input quantisation", () => {
 	});
 
 	it("holds steady while the input jitters below the step", () => {
-		// A real airspeed trace wobbling inside sensor noise must produce one
-		// value, or the tape redraws for nothing.
+		// Sensor noise must produce one value, or the tape redraws for nothing.
 		const jitter = [13.40, 13.42, 13.38, 13.45, 13.36, 13.41];
 		const out = new Set(jitter.map((v) => quantize(v, HUD_STEP.speedMps)));
 		expect(out.size).toBe(1);
@@ -307,8 +292,7 @@ describe("input quantisation", () => {
 	});
 
 	it("passes through null for anything that is not a finite number", () => {
-		// gs sends null for non-finite floats, and an instrument must show a dash
-		// rather than a confident zero.
+		// gs sends null for non-finite floats; the instrument shows a dash, not a confident zero.
 		expect(quantize(null, 0.5)).toBeNull();
 		expect(quantize(undefined, 0.5)).toBeNull();
 		expect(quantize(NaN, 0.5)).toBeNull();
@@ -331,11 +315,7 @@ describe("input quantisation", () => {
 });
 
 describe("every cell knows which stream it depends on (gs fault H19, completed)", () => {
-	// gs reports an age per message GROUP, and only the wind readout was using
-	// it. The rest of the panel went on showing the last value it received as
-	// though it were live — and three of these streams are ones gs had to ASK
-	// for, so a rebooted or reconfigured autopilot stops them while the frame
-	// stays fresh.
+	// Only the wind readout used gs's per-group age; every other cell showed a stopped stream as live.
 	it("maps the fields that come from a MAVLink stream to that stream", () => {
 		const byKey = Object.fromEntries(FIELD_CATALOG.map((d) => [d.key, d]));
 		expect(byKey["airspeed"].group).toBe("airdata");
@@ -350,14 +330,12 @@ describe("every cell knows which stream it depends on (gs fault H19, completed)"
 	});
 
 	it("leaves fields with no MAVLink carrier ungrouped", () => {
-		// The solar/power model comes from the sim's JSON feed, which has no
-		// per-group age. Claiming one would be inventing a stream.
+		// The sim's JSON feed has no per-group age; claiming one would invent a stream.
 		const byKey = Object.fromEntries(FIELD_CATALOG.map((d) => [d.key, d]));
 		for (const k of ["genW", "loadW", "propW", "motorCurrent", "irradiance"]) {
 			expect(byKey[k].group).toBeUndefined();
 		}
-		// mode/armed ride the heartbeat; their freshness IS the link's, which the
-		// link indicator already shows.
+		// mode/armed ride the heartbeat: their freshness IS the link's.
 		expect(byKey["mode"].group).toBeUndefined();
 		expect(byKey["armed"].group).toBeUndefined();
 	});
@@ -376,11 +354,7 @@ describe("every cell knows which stream it depends on (gs fault H19, completed)"
 });
 
 describe("the attitude ball blanks when ATTITUDE stops, not only when the link does", () => {
-	// Hud.tsx already says "a HUD frozen at the last attitude is a lie" and
-	// blanks the ball for a dead link. The same lie is available with the link
-	// alive: the frame keeps arriving at 25 Hz carrying the last roll and pitch,
-	// so linkState stays `alive` and the ball shows a confident attitude that is
-	// minutes old. Pinned as the decision the component makes.
+	// With the link alive, frames keep carrying the last roll and pitch: a confident ball minutes old.
 	const ballBlanked = (linkState: string, connected: boolean,
 		ages: Record<string, number> | undefined) => {
 		const age = groupAgeMs(ages, "attitude");
@@ -388,33 +362,19 @@ describe("the attitude ball blanks when ATTITUDE stops, not only when the link d
 		return linkState !== "alive" || !connected || cold;
 	};
 
-	it("blanks for a dead link, as it always did", () => {
-		expect(ballBlanked("lost", false, { attitude: 40 })).toBe(true);
-	});
-
-	it("blanks when only the attitude stream has stopped", () => {
-		// The link is fine — position is 40 ms old — and the attitude is four
-		// minutes stale. This is the case that used to draw a confident ball.
-		expect(ballBlanked("alive", true, { position: 40, attitude: 240_000 })).toBe(true);
-	});
-
-	it("draws normally when the attitude stream is live", () => {
-		expect(ballBlanked("alive", true, { position: 40, attitude: 45 })).toBe(false);
-	});
-
-	it("draws normally when the daemon reports no ages (an older gs)", () => {
-		expect(ballBlanked("alive", true, undefined)).toBe(false);
+	// Row two used to draw a confident ball: position 40 ms old, attitude four minutes stale.
+	it.each<[string, string, boolean, Record<string, number> | undefined, boolean]>([
+		["blanks for a dead link, as it always did", "lost", false, { attitude: 40 }, true],
+		["blanks when only the attitude stream has stopped", "alive", true, { position: 40, attitude: 240_000 }, true],
+		["draws normally when the attitude stream is live", "alive", true, { position: 40, attitude: 45 }, false],
+		["draws normally when the daemon reports no ages (an older gs)", "alive", true, undefined, false],
+	])("%s", (_name, linkState, connected, ages, blanked) => {
+		expect(ballBlanked(linkState, connected, ages)).toBe(blanked);
 	});
 });
 
 describe("what the instruments are allowed to show", () => {
-	// `dead` used to be one boolean — link down OR vehicle leg down OR the
-	// ATTITUDE stream gone cold — and every instrument blanked on it. The third
-	// is a different situation from the first two: it is the window after a
-	// vehicle reboot where gs must re-request the extra streams, ATTITUDE has not
-	// come back, and GLOBAL_POSITION_INT and VFR_HUD are arriving at full rate.
-	// Altitude and airspeed are valid there, and they are the two numbers an
-	// operator most needs when the aircraft has just rebooted mid-flight.
+	// One `dead` boolean blanked altitude and airspeed while only ATTITUDE was cold, after a reboot.
 	const alive = { linkState: "alive", connected: true };
 
 	it("blanks nothing while the link is alive and every stream is current", () => {
@@ -446,10 +406,7 @@ describe("what the instruments are allowed to show", () => {
 	});
 
 	it("uses the same staleness threshold as every other cold-stream readout", () => {
-		// Two names for one number: lib/hud.ts is import-free on purpose. If they
-		// ever diverge the HUD and the telemetry strip disagree about whether a
-		// stream has stopped, which is the sort of thing nobody notices until a
-		// screenshot of two readouts contradicts itself.
+		// Two names for one number (lib/hud.ts is import-free): the HUD and the strip must agree.
 		expect(HUD_GROUP_STALE_MS).toBe(GROUP_STALE_MS);
 	});
 
@@ -466,11 +423,7 @@ describe("what the instruments are allowed to show", () => {
 });
 
 describe("the above-ground caption under the altitude tape", () => {
-	// Tape renders `sub` unconditionally — it never looks at `value`. So on a
-	// link loss the operator saw MSL as "---" with a confident, colour-coded
-	// clearance figure directly beneath it, from before the outage, which (the
-	// derived store having no clearing path on a socket drop) would never change
-	// and never go away.
+	// Measured: on a link loss MSL read "---" over a confident clearance figure from before the outage.
 	it("is drawn with a figure while telemetry is arriving", () => {
 		expect(altSub(false, 122.4)).toBe("122 AGL");
 	});

@@ -4,13 +4,7 @@ import { useStore } from "@nanostores/react";
 
 import { $mapImagery, $mapTerrain } from "@/stores/map.store";
 
-// The hub runs an isolated WiFi network on a flight line, so the map's imagery
-// (ArcGIS) and terrain (Cesium Ion) -- both fetched over the internet -- simply
-// do not load there. Before this they failed silently and the operator got a
-// blank sphere, which reads as a broken console rather than an unreachable map.
-//
-// Everything Commandant itself draws comes from telemetry in geographic
-// coordinates and is unaffected, which is the part worth saying out loud.
+// On the hub's isolated WiFi the imagery (ArcGIS) and terrain (Cesium Ion) cannot load; say so instead of a blank sphere.
 export default function MapStatus() {
 	const imagery = useStore($mapImagery);
 	const terrain = useStore($mapTerrain);

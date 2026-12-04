@@ -1,9 +1,5 @@
-"""The hub staying up on its own (2026-11-11).
-
-A gs that hangs, a Pixhawk that re-enumerates, a Pi on a weak supply, and a
-fresh install that could not open a serial port at all. Every test here except
-the host-health ones fails on the code before the fix.
-"""
+"""The hub staying up on its own (2026-11-11): a gs that hangs, a Pixhawk that re-enumerates,
+a Pi on a weak supply, and a fresh install that could not open a serial port at all."""
 
 from __future__ import annotations
 
@@ -15,15 +11,35 @@ import threading
 import time
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from gs import bridge as bridgemod
+from gs import endpoint, flightlog, watchdog
 from gs import host as hostmod
 from gs.bridge import Bridge, link_budget_bps, open_connection, stable_device_path
 from gs.watchdog import Watchdog, notify, watchdog_interval_s
 
-from test_robustness import FakeConn
+from _helpers import RecordingConn as FakeConn, spawn
 
 GS_ROOT = Path(__file__).resolve().parents[1]
+GB = 1024 ** 3
+
+
+def _looping_bridge(conns: list) -> Bridge:
+    """A bridge with no flight log whose mav loop opens `conns` in turn."""
+    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:0")
+    b.flight_log = None
+
+    def open_next():
+        conn = conns.pop(0)
+        b._write_failures = 0   # as the real _open_with_retry does
+        b._record_sends(conn)
+        return conn
+
+    b._open_with_retry = open_next
+    return b
 
 
 # --- a serial link at all ---------------------------------------------------
@@ -38,10 +54,10 @@ def test_pyserial_is_a_declared_dependency():
     import serial  # noqa: F401  -- installed, not just declared
 
 
-def test_a_serial_peer_that_stops_reading_does_not_freeze_gs():
-    """MEASURED: on a pty nobody reads, pymavlink's write blocked for good after
-    15 heartbeats -- the mav thread, its GCS heartbeat to PX4, and every reopen
-    with it. A write must give up and say so."""
+def test_a_serial_peer_that_stops_reading_does_not_freeze_gs(monkeypatch):
+    """MEASURED: on a pty nobody reads, pymavlink's write blocked for good after 15 heartbeats --
+    the mav thread, its GCS heartbeat and every reopen with it. A write must give up and say so."""
+    monkeypatch.setattr(bridgemod, "SERIAL_WRITE_TIMEOUT_S", 0.2)   # applied when the port opens
     master, slave = os.openpty()
     try:
         conn = open_connection(f"serial:{os.ttyname(slave)}:115200")
@@ -51,8 +67,7 @@ def test_a_serial_peer_that_stops_reading_does_not_freeze_gs():
             while not results or results[-1] != -1:
                 results.append(conn.write(b"\xfd" + b"\0" * 279))
 
-        t = threading.Thread(target=spam, daemon=True)
-        t.start()
+        t = spawn(spam)
         t.join(bridgemod.SERIAL_WRITE_TIMEOUT_S * 3 + 5)
         assert not t.is_alive(), "write blocked with no timeout"
         assert results[-1] == -1
@@ -63,9 +78,6 @@ def test_a_serial_peer_that_stops_reading_does_not_freeze_gs():
 
 
 def test_writes_that_keep_failing_reopen_the_link():
-    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:0")
-    b.flight_log = None
-
     class StuckConn(FakeConn):
         def recv_match(self, blocking=True, timeout=0.5):
             self.write(b"x")            # gs transmits every turn of the loop
@@ -74,17 +86,10 @@ def test_writes_that_keep_failing_reopen_the_link():
         def write(self, buf):
             return -1           # what pymavlink's serial write returns on timeout
 
-    stuck, fresh = StuckConn(), FakeConn()
-    opened = [stuck, fresh]
-
-    def open_next():
-        conn = opened.pop(0)
-        b._write_failures = 0   # as the real _open_with_retry does
-        b._record_sends(conn)
-        return conn
-
-    b._open_with_retry = open_next
-    threading.Thread(target=b._mav_loop, daemon=True).start()
+    stuck = StuckConn()
+    opened = [stuck, FakeConn()]
+    b = _looping_bridge(opened)
+    spawn(b._mav_loop)
     deadline = time.monotonic() + 3
     while not stuck.closed and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -95,58 +100,44 @@ def test_writes_that_keep_failing_reopen_the_link():
 
 # --- the device's own name --------------------------------------------------
 
-def _fake_dev_tree():
-    root = Path(tempfile.mkdtemp(prefix="gsdev"))
-    (root / "by-id").mkdir()
-    acm = root / "ttyACM1"
+@pytest.fixture
+def dev_tree(tmp_path):
+    """A /dev with one ACM port and its by-id link."""
+    (tmp_path / "by-id").mkdir()
+    acm = tmp_path / "ttyACM1"
     acm.touch()
-    link = root / "by-id" / "usb-Holybro_Pixhawk6X_1C0032-if00"
+    link = tmp_path / "by-id" / "usb-Holybro_Pixhawk6X_1C0032-if00"
     link.symlink_to(acm)
-    return root, acm, link
+    return tmp_path, acm, link
 
 
-def test_a_device_is_named_by_its_usb_serial_number():
-    """After a USB reset the Pixhawk comes back as ttyACM1: the name to declare
-    is the one made from its USB serial number."""
-    root, acm, link = _fake_dev_tree()
-    try:
-        assert stable_device_path(str(acm), str(root / "by-id")) == str(link)
-        other = root / "ttyUSB0"
-        other.touch()
-        assert stable_device_path(str(other), str(root / "by-id")) == str(other)
-        assert stable_device_path(str(acm), str(root / "missing")) == str(acm)
-    finally:
-        shutil.rmtree(root)
+def test_a_device_is_named_by_its_usb_serial_number(dev_tree):
+    """After a USB reset the Pixhawk comes back as ttyACM1: the name to declare is the one made
+    from its USB serial number."""
+    root, acm, link = dev_tree
+    assert stable_device_path(str(acm), str(root / "by-id")) == str(link)
+    other = root / "ttyUSB0"
+    other.touch()
+    assert stable_device_path(str(other), str(root / "by-id")) == str(other)
+    assert stable_device_path(str(acm), str(root / "missing")) == str(acm)
 
 
-def test_a_pixhawk_named_by_id_keeps_its_usb_budget():
-    """`usb-Holybro_Pixhawk6X_...` hints at no device class, so a Pixhawk
-    pinned by its stable name got a 57600 radio's budget."""
-    root, acm, link = _fake_dev_tree()
-    try:
-        assert link_budget_bps(f"serial:{link}:115200") == bridgemod.NET_BUDGET_BPS
-    finally:
-        shutil.rmtree(root)
+def test_a_pixhawk_named_by_id_keeps_its_usb_budget(dev_tree):
+    """`usb-Holybro_Pixhawk6X_...` hints at no device class, so a Pixhawk pinned by its stable
+    name got a 57600 radio's budget."""
+    assert link_budget_bps(f"serial:{dev_tree[2]}:115200") == bridgemod.NET_BUDGET_BPS
 
 
 # --- the watchdog -----------------------------------------------------------
 
-class Clock:
-    def __init__(self):
-        self.t = 100.0
-
-    def __call__(self):
-        return self.t
-
-
 def test_watchdog_pings_only_while_every_loop_turns(capsys):
-    clock, sent = Clock(), []
-    w = Watchdog(stall_s=10, clock=clock, send=lambda s: sent.append(s) or True)
+    now, sent = [100.0], []
+    w = Watchdog(stall_s=10, clock=lambda: now[0], send=lambda s: sent.append(s) or True)
     assert w.check() is False                  # nothing registered: never ping blind
     w.beat("mav")
     w.beat("ws")
     assert w.check() is True and sent == ["WATCHDOG=1"]
-    clock.t += 11
+    now[0] += 11
     w.beat("ws")                               # the asyncio loop is fine...
     assert w.check() is False                  # ...but the mav thread is stuck
     assert w.check() is False
@@ -159,10 +150,6 @@ def test_watchdog_pings_only_while_every_loop_turns(capsys):
 
 def test_a_hung_mav_thread_stops_the_pings():
     """The failure Restart=always cannot see: the process lives, the loop does not."""
-    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:0")
-    b.flight_log = None
-    sent: list[str] = []
-    b.watchdog = Watchdog(stall_s=0.3, send=lambda s: sent.append(s) or True)
     release = threading.Event()
 
     class HangingConn(FakeConn):
@@ -170,8 +157,12 @@ def test_a_hung_mav_thread_stops_the_pings():
             release.wait()              # a read that never returns
             return None
 
+    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:0")
+    b.flight_log = None
+    sent: list[str] = []
+    b.watchdog = Watchdog(stall_s=0.3, send=lambda s: sent.append(s) or True)
     b._open_with_retry = lambda: HangingConn()
-    threading.Thread(target=b._mav_loop, daemon=True).start()
+    spawn(b._mav_loop)
     time.sleep(0.05)
     assert b.watchdog.check() is True
     time.sleep(0.5)
@@ -204,9 +195,7 @@ def test_watchdog_interval_is_for_this_process_only():
 
 
 def test_stall_window_outlasts_every_legitimate_block():
-    from gs import watchdog
     assert watchdog.STALL_S > bridgemod.LINK_REOPEN_MAX_S
-    from gs import endpoint
     assert watchdog.STALL_S > endpoint.LSOF_TIMEOUT_S * 2
     assert watchdog.STALL_S > bridgemod.SERIAL_WRITE_TIMEOUT_S * bridgemod.LINK_WRITE_FAILURES_BEFORE_REOPEN
 
@@ -269,8 +258,6 @@ def test_host_onset_reaches_the_consoles(monkeypatch):
 # --- logs that last a multi-day run -----------------------------------------
 
 def _fake_clock_log(tmp_path, monkeypatch, **kw):
-    from types import SimpleNamespace
-    from gs import flightlog
     log = flightlog.FlightLog(tmp_path, **kw)
     clock = {"t": 1000.0}
     monkeypatch.setattr(flightlog, "time",
@@ -278,9 +265,14 @@ def _fake_clock_log(tmp_path, monkeypatch, **kw):
     return log, clock
 
 
+def _fake_disk(monkeypatch, disk: dict):
+    monkeypatch.setattr(flightlog.shutil, "disk_usage",
+                        lambda p: SimpleNamespace(total=disk["total"], free=disk["free"], used=0))
+
+
 def test_hitl_actuator_frames_are_thinned_to_10_hz(tmp_path, monkeypatch):
-    """MEASURED on thror: HIL_ACTUATOR_CONTROLS at 190 Hz, over half of HITL's
-    log bytes, which is what made 512 MiB last 4.6 h."""
+    """MEASURED on thror: HIL_ACTUATOR_CONTROLS at 190 Hz, over half of HITL's log bytes, which
+    is what made 512 MiB last 4.6 h."""
     log, clock = _fake_clock_log(tmp_path, monkeypatch)
     for _ in range(190):                # one second of HITL
         log.write(b"x" * 90, 93)
@@ -300,13 +292,9 @@ def test_full_rate_keeps_every_frame(tmp_path, monkeypatch):
 
 
 def test_log_budget_follows_the_disk(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from gs import flightlog
-    GB = 1024 ** 3
     log = flightlog.FlightLog(tmp_path)
     disk = {"total": 32 * GB, "free": 20 * GB}
-    monkeypatch.setattr(flightlog.shutil, "disk_usage",
-                        lambda p: SimpleNamespace(total=disk["total"], free=disk["free"], used=0))
+    _fake_disk(monkeypatch, disk)
     # A roomy card: half the disk, far past the old 512 MiB.
     assert log.budget(1 * GB) == 16 * GB
     # A nearly full card: never past leaving the reserve free.
@@ -319,8 +307,6 @@ def test_log_budget_follows_the_disk(tmp_path, monkeypatch):
 
 
 def test_prune_uses_the_disk_budget(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from gs import flightlog
     for i in range(4):
         p = tmp_path / f"commandant-2026010{i}-000000.tlog"
         p.write_bytes(b"\0" * 1000)
@@ -328,8 +314,7 @@ def test_prune_uses_the_disk_budget(tmp_path, monkeypatch):
     log = flightlog.FlightLog(tmp_path)
     # Logs hold 4000 B; the reserve leaves room for 2500 of them.
     monkeypatch.setattr(flightlog, "DISK_RESERVE_BYTES", 500)
-    monkeypatch.setattr(flightlog.shutil, "disk_usage",
-                        lambda p: SimpleNamespace(total=10**9, free=-1000, used=0))
+    _fake_disk(monkeypatch, {"total": 10**9, "free": -1000})
     log._prune()
     left = sorted(p.name for p in tmp_path.glob("*.tlog"))
     assert left == ["commandant-20260102-000000.tlog", "commandant-20260103-000000.tlog"]

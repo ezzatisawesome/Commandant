@@ -1,8 +1,6 @@
 import { FAULT_KINDS, type FaultEvent, type PlannedFault } from "@/lib/ops";
 
-// The Run tab's timeline: what is due when, and what has happened, on one
-// strip that scrolls with the session clock. Time is T+ seconds from the arm,
-// the clock time triggers count from (gs practice.py).
+// The Run tab's timeline. Time is T+ seconds from the arm, the clock time triggers count from (gs practice.py).
 
 /** How long a fault lasts once fired, s, or null for "until cleared". */
 export function faultDurationS(f: PlannedFault): number | null {
@@ -38,12 +36,7 @@ export function faultLabel(f: PlannedFault): string {
 	return f.label || FAULT_KINDS[f.kind].label.replace(/ \(.*\)$/, "");
 }
 
-/**
- * Lay the plan and the session out in time. A fault that has fired is drawn
- * where it really happened (fired by hand, early or late, it moves); one
- * still to come where its trigger puts it. By-hand faults that have not fired
- * have no place in time and are left to the buttons.
- */
+/** Lay the plan and session out in time: fired faults where they happened, pending ones at their trigger, unfired by-hand ones left out. */
 export function layoutTimeline(faults: PlannedFault[], events: FaultEvent[], nowS: number): Timeline {
 	const byId = new Map(events.map((e) => [e.faultId, e]));
 	const bars: Omit<TimelineBar, "lane">[] = [];
@@ -82,7 +75,7 @@ export function layoutTimeline(faults: PlannedFault[], events: FaultEvent[], now
 	return { bars: laid, atWaypoint, next, lanes: Math.max(1, laneEnds.length) };
 }
 
-/** Tick marks for a window: every 30 s, labelled each minute. */
+/** Ticks every 30 s, labelled each minute. */
 export function timelineTicks(fromS: number, toS: number): { s: number; label: string | null }[] {
 	const out: { s: number; label: string | null }[] = [];
 	for (let s = Math.ceil(fromS / 30) * 30; s <= toS; s += 30) {

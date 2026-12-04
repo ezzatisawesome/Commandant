@@ -7,32 +7,17 @@ import { AlertTriangle, X } from "lucide-react";
 import { $statusTexts } from "@/stores/statustext.store";
 import { selectAlerts, dwellMs, SEV_ERROR } from "@/lib/alerts";
 
-// Transient alerts, top centre, over everything.
-//
-// Moving the status log behind the dock opened a safety hole: PX4 announces a
-// failsafe, a geofence breach or a refused mode change through STATUSTEXT, and a
-// message that only lands in a closed panel is one the operator learns about
-// from the aircraft's behaviour instead. The log is still the record. This is
-// what interrupts.
-//
-// Warnings and worse only, and errors do not auto-dismiss — see lib/alerts.ts
-// for why the line sits there. The policy is tested; this just draws it.
+// Transient alerts, top centre: PX4's warnings and errors (STATUSTEXT) must interrupt, not sit in a log.
+// The policy is lib/alerts.ts; this draws it.
 
 export default function Alerts() {
 	const entries = useStore($statusTexts);
 	const [dismissed, setDismissed] = useState<ReadonlySet<number>>(new Set());
-	// How many older alerting entries were retired without ever being shown.
-	// Reported as a count, never replayed as toasts — see lib/alerts.ts.
+	// Older alerting entries retired without being shown: reported as a count, never replayed.
 	const [suppressed, setSuppressed] = useState(0);
 	const { visible: alerts, overflow } = selectAlerts(entries, dismissed);
 
-	// An entry that is already behind the visible window is never promoted to a
-	// toast later. It is retired here, on sight, and counted.
-	//
-	// Without this, a burst was shown three at a time and every dwell timeout
-	// pushed the next three OLDER entries on screen as fresh alerts, walking the
-	// operator backwards through the flight; errors are sticky, so a cascade of
-	// them queued behind one another with no end at all.
+	// Overflow is retired on sight and counted; promoted later, it replayed older alerts as if new.
 	const overflowKey = overflow.map((a) => a.id).join(",");
 	useEffect(() => {
 		if (overflow.length === 0) return;
@@ -46,14 +31,8 @@ export default function Alerts() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [overflowKey]);
 
-	// Non-sticky alerts time out. ONE timer per alert, armed the first time that
-	// alert becomes visible and never re-armed — which is what the old comment
-	// here claimed and the old code did the opposite of: its cleanup cleared
-	// every timer on each change of the visible set, so any new arrival handed
-	// every alert already on screen a fresh full dwell. Under a steady trickle of
-	// warnings a toast from the start of the flight stayed up for the whole
-	// flight. The clock belongs to the alert, so it lives in a ref keyed by id
-	// rather than in the effect's cleanup.
+	// One timer per non-sticky alert, in a ref keyed by id and never re-armed: cleared in the effect's
+	// cleanup, every new arrival gave each alert on screen a fresh dwell.
 	const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 	const visibleKey = alerts.map((a) => a.id).join(",");
 	useEffect(() => {
@@ -73,9 +52,7 @@ export default function Alerts() {
 		timers.current.clear();
 	}, []);
 
-	// The count is a pointer at the status log, not a running total for the
-	// session: once nothing is being interrupted with, there is nothing for it to
-	// qualify.
+	// The count resets once no alert is on screen: it is not a session total.
 	useEffect(() => {
 		if (alerts.length === 0 && suppressed !== 0) setSuppressed(0);
 	}, [alerts.length, suppressed]);

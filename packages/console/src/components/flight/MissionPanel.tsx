@@ -38,30 +38,20 @@ import { TKO_LAND_REQ_PARAM, blockersForSeq, lookupFrom, missionBlockers } from 
 import { MissionReadiness, RowFlag } from "@/components/flight/MissionReadiness";
 import type { MissionKind } from "@/types/app";
 
-// loiter_turns is not offered: PX4 v1.16 has no mission support for it and
-// refuses the upload. A plan that already holds one still shows it (kindsFor).
+// loiter_turns is not offered: PX4 v1.16 refuses it on upload. A plan that already holds one still shows it (kindsFor).
 const KINDS: MissionKind[] = [
 	"takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_to_alt",
 	"change_speed", "rtl", "land",
 ];
 const kindsFor = (kind: MissionKind): MissionKind[] => (KINDS.includes(kind) ? KINDS : [...KINDS, kind]);
 
-/** The speed a new change_speed starts at: the airspeed PX4 is trimmed to hold
- *  when the parameters have been read, else unset (0), which the panel flags
- *  and refuses to upload. Never a number made up here. */
+/** The speed a new change_speed starts at: FW_AIRSPD_TRIM once read, else 0 (unset), which the panel flags and refuses to upload. */
 export function defaultChangeSpeed(param: (name: string) => number | undefined): number {
 	const trim = param("FW_AIRSPD_TRIM");
 	return typeof trim === "number" && Number.isFinite(trim) && trim > 0 ? +trim.toFixed(1) : 0;
 }
 
-// Which extra param each kind exposes in the table (beyond lat/lon/alt). The
-// radius column mirrors exactly what the globe's radial grabber edits, so the
-// number and the ring are always the same quantity.
-//
-// A timed or counted loiter has TWO numbers, and the table used to show only the
-// second: the seconds or the turns took the one extra column, so the radius of a
-// loiter_time or loiter_turns could be neither read nor typed here. A plan of
-// stacked circles is exactly a list of those.
+// The extra params each kind shows in the table: the radius the globe's grabber edits, and a timed or counted loiter's hold.
 function radiusParam(kind: MissionKind): { key: string; label: string } | null {
 	const key = radiusParamKey(kind);
 	if (!key) return null;
@@ -78,14 +68,7 @@ function holdParam(kind: MissionKind): { key: string; label: string } | null {
 	return null;
 }
 
-/**
- * Why Upload cannot be attempted right now, or null when it can.
- *
- * Pulled out as a pure function because a disabled button with no explanation is
- * indistinguishable from a broken one — which is how this panel read when gs
- * silently refused every upload from a non-commander. Each case names the thing
- * the operator has to change.
- */
+/** Why Upload cannot be attempted right now (naming what the operator must change), or null when it can. */
 export function uploadBlockedReason(
 	opts: { live: boolean; commander: boolean | null; count: number; unknownKinds?: string[];
 		itemProblem?: string | null },
@@ -93,28 +76,18 @@ export function uploadBlockedReason(
 	if (opts.count === 0) return "nothing to upload — add waypoints first";
 	// An item gs would refuse (a speed change with no speed): name the row.
 	if (opts.itemProblem) return opts.itemProblem;
-	// gs refuses a kind it cannot pack, so say which before the round trip. The
-	// alternative, dropping the item, would upload a different mission.
+	// gs refuses a kind it cannot pack; dropping the item instead would upload a different mission.
 	if (opts.unknownKinds?.length) {
 		return `this plan holds ${[...new Set(opts.unknownKinds)].join(", ")}, which this console cannot `
 			+ "author — delete those rows to upload from here, or upload the plan with the tool that made it";
 	}
 	if (!opts.live) return "no link to the vehicle";
-	// null = an older gs that never answered the claim; treat it optimistically
-	// and let the ack be the authority, as the rest of the UI does.
+	// null = an older gs that never answered the claim: treat it optimistically and let the ack decide.
 	if (opts.commander === false) return "another console holds command";
 	return null;
 }
 
-/**
- * Why "set current" cannot be sent, or null when it can.
- *
- * The button sends a row's seq, and PX4 reads that as an index into the mission
- * IT holds. The draft renumbers itself on every add, remove and reorder, so once
- * the two differ, "jump to row 3" sends the aircraft to whatever the vehicle has
- * at 3 — a different point from the one the operator clicked. The globe already
- * refuses to draw execution state on a diverged draft for the same reason.
- */
+/** Why "set current" cannot be sent, or null. PX4 reads the seq as an index into ITS mission, so on a diverged draft it would jump to a different item. */
 export function setCurrentBlockedReason(
 	opts: { live: boolean; vehicleKnown: boolean; matches: boolean },
 ): string | null {
@@ -124,15 +97,7 @@ export function setCurrentBlockedReason(
 	return null;
 }
 
-// Phase-4 mission planner: author a route (globe clicks in edit mode, or the table
-// here), upload it to PX4, read the active one back, and watch execution. Upload is
-// the MISSION_COUNT/REQUEST/ITEM/ACK handshake handled in gs; this just sends the
-// item list and surfaces the ack. Re-uploading mid-flight is just another upload.
-//
-// The panel lives in the dock, which owns opening and closing it, so it draws its
-// contents directly. It used to carry its own show/hide button — a leftover from
-// the right-hand rail it predates — which meant reaching the mission table took
-// two clicks and the first one looked like it had done nothing.
+// Mission planner: author a route, upload it to PX4 (gs runs the handshake), read the active one back and watch execution. The dock owns opening and closing.
 export default function MissionPanel() {
 	const items = useStore($missionItems);
 	const current = useStore($missionCurrent);
@@ -151,25 +116,18 @@ export default function MissionPanel() {
 		unknownKinds: items.filter((it) => !isKnownKind(it.kind)).map((it) => it.kind),
 		itemProblem: missionItemProblem(items),
 	});
-	// Will PX4 actually fly this once uploaded? It validates at the mode change,
-	// not the upload, so without this the operator gets a green tick here and a
-	// silent refusal later. Returns structured findings, so the chip can be two
-	// words, the offending row can carry a flag, and the globe can draw the
-	// constraint — rather than all three being one paragraph of amber text.
+	// Will PX4 fly this once uploaded? It validates at the mode change, not the upload, so check here and return structured findings.
 	const planRead = useStore($planRead);
 	const vehicleMission = useStore($vehicleMission);
-	// Does the draft still describe what the aircraft is flying? Recomputed from
-	// both stores so a drag or a reorder updates it immediately.
+	// Does the draft still describe what the aircraft is flying?
 	const matches = missionMatchesVehicle(items, vehicleMission);
 	const jumpBlocked = setCurrentBlockedReason({ live, vehicleKnown: vehicleMission !== null, matches });
 	const fence = useStore($fenceItems);
 	const blockers = missionBlockers(items, lookupFrom(params), fence);
-	// Whether the takeoff/landing rule could be checked at all. Unread is not
-	// the same as "no rule", and the chip must not say "ready" for it.
+	// Whether the takeoff/landing rule could be checked at all: unread is not "no rule", so the chip must not say "ready".
 	const ruleKnown = lookupFrom(params)(TKO_LAND_REQ_PARAM) !== undefined;
 
-	// .plan files (PX4 / QGroundControl's mission format): the plan as a file that
-	// QGC, a real aircraft and AircraftSim all read. See lib/planFile.ts.
+	// .plan files (PX4 / QGroundControl's mission format), see lib/planFile.ts.
 	const planRef = useRef<HTMLInputElement>(null);
 	const rally = useStore($rallyItems);
 	function savePlan() {
@@ -213,10 +171,7 @@ export default function MissionPanel() {
 		}
 	}
 
-	// Ask gs for authority again. gs grants it to the first claimer and holds it
-	// until that socket drops, so a second tab (or a reload that raced the old
-	// socket) leaves this client unable to upload with no way out but hunting
-	// down the other window.
+	// Ask gs for authority again: it holds command for the first claimer until that socket drops, which locks out a second tab or a raced reload.
 	async function takeCommand() {
 		setStatus(null);
 		try {
@@ -260,8 +215,7 @@ export default function MissionPanel() {
 				</div>
 			</div>
 
-			{/* Why Upload is greyed out, and what to do about it. A disabled control
-			    that explains nothing is the hardest kind of bug to report. */}
+			{/* Why Upload is greyed out, and what to do about it. */}
 			{blocked ? (
 				<div className="flex items-center justify-between gap-2 pt-2 text-[10px] text-amber-300/80">
 					<span>{blocked}</span>
@@ -275,9 +229,7 @@ export default function MissionPanel() {
 				</div>
 			) : null}
 
-			{/* Readiness, in two words. The detail is in the tooltip and behind
-			    one click; the offending row carries a flag; and the globe draws
-			    the approach. Three short signals beat one long one. */}
+			{/* Readiness in two words; detail is in the tooltip, the row flag and the globe. */}
 			<MissionReadiness blockers={blockers} count={items.length} ruleKnown={ruleKnown} />
 
 			{/* Upload/download progress. */}
@@ -307,16 +259,8 @@ export default function MissionPanel() {
 			) : null}
 
 			<div className="mt-2 overflow-auto font-mono text-[11px]">
-				{/* The draft has diverged from the vehicle, so the route drawn on
-				    the globe is not what the aircraft will fly and its execution
-				    highlight has been dropped (it indexes the vehicle's mission,
-				    which is a different list now). */}
-				{/* The draft is on screen and what the vehicle holds is UNKNOWN —
-				    nothing read back or uploaded this session, or a reconnect
-				    since. The empty-state message below cannot say it, because
-				    there is a plan to show; without this the operator sees their
-				    waypoints and nothing hints that the aircraft may hold
-				    something else entirely. */}
+				{/* A diverged draft is not what the aircraft will fly, so its execution highlight is dropped. */}
+				{/* The vehicle's plan is UNKNOWN (nothing read back or uploaded this session): say the draft may not be what it holds. */}
 				{items.length > 0 && vehicleMission === null ? (
 					<div className="px-1 pb-1 text-[10px] text-white/45">
 						▲ the vehicle&apos;s plan is not known — this is your draft. Download to
@@ -344,9 +288,7 @@ export default function MissionPanel() {
 							: "not read from the vehicle yet — Download to see what it is flying, or turn on “Edit map” to author one"}
 					</div>
 				) : (<>
-					{/* Header row. Four unlabelled numeric columns is a guessing
-					    game: the altitude and radius boxes are indistinguishable
-					    once the kind column changes width. */}
+					{/* Header row: unlabelled numeric columns are a guessing game. */}
 					<div className="flex items-center gap-1 border-b border-white/10 pb-1 text-[9px] uppercase tracking-wide text-white/40">
 						<span className="w-4" title="Sequence — the order PX4 flies them">#</span>
 						<span className="w-[7.5rem]">Type</span>
@@ -364,17 +306,14 @@ export default function MissionPanel() {
 						const known = isKnownKind(it.kind);
 						const radius = known ? radiusParam(it.kind) : null;
 						const hold = known ? holdParam(it.kind) : null;
-						// Execution state indexes the VEHICLE's mission, so it is only
-						// drawn on a draft known to be the same list (as on the globe).
+						// Execution state indexes the VEHICLE's mission, so it is drawn only on a matching draft.
 						const isCurrent = matches && current === it.seq;
 						return (
 							<div key={it.seq}
 								className={`flex items-center gap-1 border-b border-white/5 py-1 ${isCurrent ? "bg-yellow-400/10" : ""}`}>
 								<span className="w-4 text-white/40">{it.seq}</span>
 								{!known ? (
-									// A command the vehicle holds and this console has no kind
-									// for. Shown as what it is: inside the <select> it matched
-									// no option, so the browser displayed "takeoff".
+									// A command this console has no kind for, shown as text: inside the <select> it matched no option and displayed "takeoff".
 									<span className="h-6 w-[7.5rem] truncate px-1 leading-6 text-white/60"
 										title={`MAV_CMD ${String(it.kind).replace("cmd_", "")}: read from the vehicle, not editable here`}>
 										{it.kind}
@@ -385,8 +324,7 @@ export default function MissionPanel() {
 									onChange={(e) => {
 										const kind = e.target.value as MissionKind;
 										if (kind === "change_speed") {
-											// A command, not a place: its numbers are a speed
-											// and a type, and none of the waypoint's carry over.
+											// A command, not a place: none of the waypoint's numbers carry over.
 											updateItem(it.seq, { kind, params: {
 												speedType: SPEED_TYPE_AIRSPEED,
 												speed: defaultChangeSpeed(lookupFrom(params)),
@@ -397,11 +335,7 @@ export default function MissionPanel() {
 											updateItem(it.seq, { kind, params: {} });
 											return;
 										}
-										// A landing is where the aircraft touches DOWN, so it
-										// belongs at ground level. Inheriting the cruise
-										// altitude of the waypoint it was converted from is
-										// what put a "landing" 50 m in the air and made PX4
-										// reject the approach as impossibly steep.
+										// A landing belongs at ground level: inheriting the waypoint's cruise altitude put a "landing" 50 m up and PX4 rejected the approach as too steep.
 										updateItem(it.seq, kind === "land" && (it.alt ?? 0) > 0
 											? { kind, alt: 0 }
 											: { kind });
@@ -412,8 +346,7 @@ export default function MissionPanel() {
 								</select>
 								)}
 								{it.kind === "change_speed" ? (
-									// Speed and what it is measured against, in the
-									// space the three position columns take.
+									// Speed and its type, in the space the three position columns take.
 									<span className="flex w-[10.5rem] items-center gap-1">
 										<input
 											type="number" min={0} step={0.5}
@@ -464,14 +397,12 @@ export default function MissionPanel() {
 										title={hold.label}
 									/>
 								) : <span className="w-12" />}
-								{/* The speed this item is flown TO at, set by the change_speed
-								    above it: the same note the globe writes on its marker. */}
+								{/* The speed this item is flown TO at, set by the change_speed above it. */}
 								<span className="min-w-0 flex-1 truncate pl-1 text-[9px] text-sky-300/80"
 									title={speedNote(items, it.seq) ? `flown to at ${speedNote(items, it.seq)}` : undefined}>
 									{kindHasPosition(it.kind) ? speedNote(items, it.seq).replace("airspeed", "IAS").replace("groundspeed", "GS") : ""}
 								</span>
-								{/* The flag puts the problem ON the item, so "approach too
-								    steep" points at the landing rather than at the plan. */}
+								{/* The flag puts the problem ON the item it points at. */}
 								<RowFlag blockers={blockersForSeq(blockers, it.seq)} />
 								<button onClick={() => reorderItem(it.seq, -1)} className="px-1 text-white/50 hover:text-white" title="up">↑</button>
 								<button onClick={() => reorderItem(it.seq, 1)} className="px-1 text-white/50 hover:text-white" title="down">↓</button>

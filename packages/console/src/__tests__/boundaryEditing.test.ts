@@ -10,10 +10,7 @@ import {
 } from "@/stores/geo.store";
 import type { FenceItem } from "@/types/app";
 
-// Reshaping a boundary, not merely nudging its existing corners. Dragging a
-// corner can only move the corners you already have; adding one used to mean
-// appending, which lands the new vertex at the END of the ring and puts a spur
-// across the polygon instead of a bend in the edge you grabbed.
+// Adding a corner used to append it at the END of the ring: a spur across the polygon, not a bend in the grabbed edge.
 
 const poly = (kind: FenceItem["kind"], pts: Array<[number, number]>): FenceItem[] =>
 	pts.map(([lat, lon], seq) => ({ seq, kind, lat, lon }));

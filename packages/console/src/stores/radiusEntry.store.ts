@@ -1,12 +1,6 @@
 import { atom } from "nanostores";
 
-// A ring's size typed in, rather than dragged.
-//
-// Clicking a radius grabber without moving it (a loiter's orbit, a circle
-// fence) opens a small box at the handle asking for the DIAMETER — the number
-// people think of a circle by — and the layer that owns the ring applies it as
-// a radius. The layer passes its own `apply`, so the box (RadiusEntry) knows
-// nothing about missions or fences.
+// A ring's size typed in as a DIAMETER; the owning layer passes `apply`, so the box knows nothing of missions or fences.
 
 export interface RadiusEntry {
 	/** Canvas-relative pixel position of the handle. */

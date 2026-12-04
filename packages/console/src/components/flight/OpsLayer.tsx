@@ -45,24 +45,12 @@ import { easedPose } from "@/lib/poseEase";
 import { firstTaggedId } from "@/lib/pickTag";
 import { IS_VIEW } from "@/lib/envs";
 
-// The ops plan on the globe: where each person stands, the ring a pilot or
-// observer has to keep the aircraft inside, and a sight line from each of them
-// to the aircraft that says whether they can actually see it.
-//
-// And the ground eye view: the camera stands at a station, at eye height, and
-// keeps the aircraft in frame -- or, once dragged, looks wherever the person
-// turns their head, and the wheel zooms like a field glass. The model is drawn at its real
-// size, so from 800 m it is the speck it will be on the day -- which is the
-// point. In that view the marker dot and the 15 m body axes are hidden, since
-// both make the aircraft look far larger than it is.
+// The ops plan on the globe (stations, VLOS rings, sight lines) and the ground eye view from a station,
+// with the aircraft at its real size and the marker dot and 15 m body axes hidden.
 
-// The naked-eye frame is fixed TALL, not wide (EYE_FOVY_DEG): Cesium's fov is
-// the wider dimension, and 60 degrees across a laptop screen is only 36
-// degrees tall -- too short to hold the horizon and an aircraft 35 degrees up
-// in one frame, so the ground view was empty sky.
+// The naked-eye frame is fixed tall (EYE_FOVY_DEG): 60 degrees across a laptop is only 36 tall, too short for horizon plus aircraft.
 const NATURAL_FOV_DEG = 60;     // the view put back on leaving, if Cesium had none
-// Past this the view is a glass, aimed straight at the aircraft and with no
-// look-here ring, which it no longer needs.
+// Past this the view is a glass: aimed straight at the aircraft, no look-here ring.
 const GLASS_ZOOM = 3;
 const SIGHT_COLOR = {
 	clear: Color.WHITE.withAlpha(0.55),
@@ -75,12 +63,9 @@ export default function OpsLayer() {
 	const $viewer = useStore($viewerStore);
 	const plan = useStore($opsShown);
 
-	// gs holds whatever this console is planning, with no Share step. Here
-	// rather than in the panel, because a station dragged with the panel
-	// closed is a plan change too.
+	// Here, not in the panel: a station dragged with the panel closed is a plan change too.
 	useEffect(() => autoShare((p) => telemetryClient.pushOps(p)), []);
 
-	// Terrain under any point, from tiles already in memory.
 	useEffect(() => {
 		if (!$viewer) return;
 		const heightAt: HeightAt = (lat, lon) => {
@@ -91,9 +76,7 @@ export default function OpsLayer() {
 		return () => $terrain.set(null);
 	}, [$viewer]);
 
-	// Stations, their VLOS rings and their sight lines. Rebuilt on any plan
-	// change: there are a few dozen at most, and a rebuild cannot leave a ring
-	// behind for a station that moved.
+	// Rebuilt on any plan change, so a moved station cannot leave a ring behind.
 	useEffect(() => {
 		if (!$viewer) return;
 		const ents: Entity[] = [];
@@ -121,7 +104,6 @@ export default function OpsLayer() {
 			});
 			if (!role.holdsVlos) continue;
 
-			// The VLOS ring, on the ground.
 			const ring: Cartesian3[] = [];
 			const N = 96;
 			for (let k = 0; k <= N; k++) {
@@ -132,8 +114,7 @@ export default function OpsLayer() {
 			}
 			add({ polyline: { positions: ring, width: 1.5, material: color.withAlpha(0.5), clampToGround: true } });
 
-			// The sight line to the aircraft, coloured by what it meets. Judged
-			// twice a second, not per frame: 64 terrain reads per station.
+			// The sight line, judged twice a second, not per frame: 64 terrain reads per station.
 			let state: keyof typeof SIGHT_COLOR = "unknown";
 			let judgedAt = 0;
 			const eyeOf = () => {
@@ -173,9 +154,7 @@ export default function OpsLayer() {
 		};
 	}, [$viewer, plan]);
 
-	// Placing: a click on the ground drops the role being placed; a click on a
-	// station picks it up, and the next click on the ground puts it down there.
-	// And at any time, a station can be dragged across the ground.
+	// Placing: a ground click drops the role or the picked-up station; a station can also be dragged.
 	useEffect(() => {
 		if (!$viewer || IS_VIEW) return;
 		const scene = $viewer.scene;
@@ -205,16 +184,13 @@ export default function OpsLayer() {
 			if (!at) return;
 			const { lat, lon } = at;
 			const placing = $opsPlacing.get();
-			// One click, one station: the panel's role and Move buttons start
-			// each placing, so a stray click afterwards adds nothing.
+			// One click, one station, so a stray click afterwards adds nothing.
 			if (placing.mode === "move") updateStation(placing.id, { lat, lon });
 			else addStation(placing.role, lat, lon);
 			setPlacingTarget(null);
 		}, ScreenSpaceEventType.LEFT_CLICK);
 
-		// Dragging. The globe's own pan is off for the drag, or the map would
-		// slide out from under the person being moved. Each move is saved, so
-		// the ring and the sight line follow and the panel re-checks.
+		// The globe's pan is off for the drag, or the map would slide out from under the station.
 		let dragging: { id: string; inputs: boolean } | null = null;
 		let hoverAt = 0;
 		const setCursor = (c: string) => { if (canvas.style.cursor !== c) canvas.style.cursor = c; };
@@ -233,8 +209,7 @@ export default function OpsLayer() {
 				if (at) updateStation(dragging.id, at);
 				return;
 			}
-			// A grab hand over a station says it can be moved. Picking is
-			// not free, so a few times a second is enough for a cursor.
+			// Picking is not free: the hover cursor is checked a few times a second.
 			const now = performance.now();
 			if (now - hoverAt < 100 || $eyeStation.get()) return;
 			hoverAt = now;
@@ -256,20 +231,16 @@ export default function OpsLayer() {
 		};
 	}, [$viewer]);
 
-	// The ground eye view.
 	useEffect(() => {
 		if (!$viewer) return;
 		const scene = $viewer.scene;
 		const camera = $viewer.camera;
-		// What entering the view changed, put back on leaving it.
 		let saved: {
 			follow: boolean; triad: boolean; plane: boolean; clearance: boolean; fov: number;
 			position: Cartesian3; direction: Cartesian3; up: Cartesian3;
 			clock: JulianDate | null;
 		} | null = null;
-		// The ground under the current station. getHeight first (instant, from
-		// loaded tiles), then the terrain provider's own answer, which is right
-		// even where the tiles have not streamed in yet.
+		// Ground under the station: getHeight first (instant), then the terrain provider's exact answer.
 		let ground: { id: string; h: number; exact: boolean } | null = null;
 
 		const station = (): Station | undefined =>
@@ -299,8 +270,6 @@ export default function OpsLayer() {
 			if (saved) {
 				$showTriad.set(on ? false : saved.triad);
 				$showHorizPlane.set(on ? false : saved.plane);
-				// The plumb line to the terrain is not something anyone on the
-				// ground can see either.
 				$showClearance.set(on ? false : saved.clearance);
 			}
 		};
@@ -311,17 +280,12 @@ export default function OpsLayer() {
 				follow: $followAircraft.get(), triad: $showTriad.get(), plane: $showHorizPlane.get(),
 				clearance: $showClearance.get(),
 				fov: frustum.fov ?? CesiumMath.toRadians(NATURAL_FOV_DEG),
-				// World frame. While the chase camera tracks the aircraft,
-				// camera.position is relative to the aircraft, and restoring
-				// that as a world position put the camera near the earth's
-				// centre: "back to map" showed a blank blue screen.
+				// World frame: camera.position is aircraft-relative while tracking, and restoring it showed a blank blue screen.
 				position: Cartesian3.clone(camera.positionWC), direction: Cartesian3.clone(camera.directionWC),
 				up: Cartesian3.clone(camera.upWC),
 				clock: null,
 			};
-			// Without the sim's time of day the clock is this computer's, and
-			// at night the sky is black and the aircraft is a speck on nothing.
-			// Show midday at the station instead, and say so (EyeView).
+			// No sim time of day: show midday at the station, not this computer's night, and say so (EyeView).
 			const st = station();
 			if (st && $aircraftStore.get()?.sunEpochMs === undefined) {
 				saved.clock = JulianDate.clone($viewer.clock.currentTime);
@@ -331,9 +295,7 @@ export default function OpsLayer() {
 			$followAircraft.set(false);
 			$viewer.trackedEntity = undefined;
 			$eyeTracking.set(true);
-			// The person stands still: the globe's own pan, tilt and zoom
-			// would walk the camera away from the station. A drag turns the
-			// head and the wheel zooms instead (below).
+			// The globe's own pan, tilt and zoom would walk the camera away from the station.
 			scene.screenSpaceCameraController.enableInputs = false;
 			realism($eyeRealistic.get());
 		};
@@ -343,7 +305,6 @@ export default function OpsLayer() {
 			const s = saved;
 			realism(false);
 			saved = null;
-			// Give the clock back, unless the sim has started driving it since.
 			if (s.clock && $aircraftStore.get()?.sunEpochMs === undefined) $viewer.clock.currentTime = s.clock;
 			$eyeMidday.set(false);
 			scene.screenSpaceCameraController.enableInputs = true;
@@ -371,9 +332,7 @@ export default function OpsLayer() {
 			const enu = Transforms.eastNorthUpToFixedFrame(eye);
 			let { heading, pitch } = $eyeHead.get();
 			if ($eyeTracking.get()) {
-				// The target in this person's own east-north-up frame: its
-				// bearing and its elevation above their horizon. No aircraft:
-				// the horizon to the north, so the view still shows the field.
+				// The target in the station's ENU frame; with no aircraft, the horizon to the north.
 				const target = p ? Cartesian3.fromDegrees(p.lon, p.lat, p.alt)
 					: Cartesian3.fromDegrees(st.lon, st.lat + 0.01, groundOf(st) + st.eyeM);
 				const local = Matrix4.multiplyByPoint(Matrix4.inverseTransformation(enu, new Matrix4()), target, new Cartesian3());
@@ -391,12 +350,8 @@ export default function OpsLayer() {
 			});
 		};
 
-		// A ring around the aircraft in the naked-eye view. The aircraft stays
-		// at its true size, but a screen resolves about 4x worse than an eye (a
-		// pixel here is ~4 arcmin; an eye picks out ~1), so a glider seen side-on
-		// from 600 m -- a fuselage half a pixel tall -- is simply not drawn, where
-		// the person standing there would see it. The ring says where to look;
-		// the binoculars do not need it.
+		// A look-here ring in the naked-eye view: a pixel is ~4 arcmin against an eye's ~1, so a glider
+		// side-on at 600 m (half a pixel tall) is not drawn where a person would see it.
 		const ring = $viewer.entities.add({
 			position: new CallbackPositionProperty(() => {
 				const p = easedPose();
@@ -409,8 +364,7 @@ export default function OpsLayer() {
 			},
 		});
 
-		// Looking around. A drag turns the head (and lets go of the aircraft);
-		// the wheel zooms, finer at higher power, as a zoom glass would.
+		// A drag turns the head and lets go of the aircraft; the wheel zooms.
 		const input = new ScreenSpaceEventHandler(scene.canvas);
 		let dragging = false;
 		input.setInputAction(() => { if (saved) dragging = true; }, ScreenSpaceEventType.LEFT_DOWN);

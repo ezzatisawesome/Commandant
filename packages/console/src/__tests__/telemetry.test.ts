@@ -1,29 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-// A controllable stand-in for the browser WebSocket.
-class FakeWS {
-	static instances: FakeWS[] = [];
-	static throwOnConstruct = false;
-	static OPEN = 1; static CLOSED = 3; static CONNECTING = 0;
-	readyState = 0;
-	sent: string[] = [];
-	onopen: (() => void) | null = null;
-	onmessage: ((e: { data: unknown }) => void) | null = null;
-	onclose: (() => void) | null = null;
-	onerror: (() => void) | null = null;
-	constructor(public url: string) {
-		if (FakeWS.throwOnConstruct) throw new Error("SecurityError");
-		FakeWS.instances.push(this);
-	}
-	send(s: string) { this.sent.push(s); }
-	close() { this.readyState = FakeWS.CLOSED; this.onclose?.(); }
-	// test helpers
-	open() { this.readyState = FakeWS.OPEN; this.onopen?.(); }
-	recv(obj: unknown) { this.onmessage?.({ data: typeof obj === "string" ? obj : JSON.stringify(obj) }); }
-	lastSent() { return JSON.parse(this.sent[this.sent.length - 1]); }
-}
-(globalThis as { WebSocket?: unknown }).WebSocket = FakeWS;
-
+import { ColdWS, FakeWS, installWs, ws } from "./helpers/fakeWs";
 import { TelemetryClient } from "@/services/telemetry";
 import { $aircraftStore, $trailStore, $historyStore, pushFrame } from "@/stores/aircraft.store";
 import { $derived, EMPTY_DERIVED } from "@/stores/derived.store";
@@ -36,8 +13,7 @@ import { $statusTexts, clearStatus } from "@/stores/statustext.store";
 let client: TelemetryClient;
 beforeEach(() => {
 	vi.useFakeTimers();
-	FakeWS.instances = [];
-	FakeWS.throwOnConstruct = false;
+	installWs(ColdWS);
 	$aircraftStore.set(null); $trailStore.set([]); $params.set({});
 	$historyStore.set([]); $derived.set(EMPTY_DERIVED);
 	$missionCurrent.set(null); $missionReached.set(null); $missionProgress.set(null);
@@ -46,7 +22,12 @@ beforeEach(() => {
 });
 afterEach(() => { client.disconnect(); vi.useRealTimers(); });
 
-const ws = () => FakeWS.instances[FakeWS.instances.length - 1];
+/** The link drops, the backoff fires and the socket reopens. */
+const reconnect = () => {
+	ws().close();
+	vi.advanceTimersByTime(5000);
+	ws().open();
+};
 
 describe("message routing", () => {
 	it("routes telemetry (typed and legacy untyped) to the store, and claims on open", () => {
@@ -61,8 +42,7 @@ describe("message routing", () => {
 		expect($aircraftStore.get()?.lat).toBe(5);
 	});
 	it("says whether gs itself is reachable, apart from whether a vehicle is", () => {
-		// "connecting" is both a console dialling a daemon that is not running
-		// and a healthy daemon with no vehicle; the empty state tells them apart.
+		// "connecting" is also a healthy daemon with no vehicle; the empty state tells them apart.
 		client.connect();
 		expect($gsReachable.get()).toBe(false);
 		ws().open();
@@ -196,11 +176,7 @@ describe("pushFrame integration", () => {
 
 
 describe("a vehicle reboot clears what it invalidates (gs fault H16)", () => {
-	// On a bench or in HITL the autopilot restarts constantly — every restart,
-	// every flash. Telemetry keeps flowing, so this is not a lost link, but PX4
-	// reverts anything that was not saved: a cached param value can no longer be
-	// vouched for, and showing it tells the operator an edit was applied when the
-	// vehicle has dropped it.
+	// Telemetry keeps flowing across a reboot, but PX4 reverts unsaved params: the cache cannot be vouched for.
 	const reboot = (over = {}) =>
 		({ type: "vehicle_reboot", bootMs: 120, t: 1_700_000_000_000, aborted: [], ...over });
 
@@ -242,10 +218,7 @@ describe("a vehicle reboot clears what it invalidates (gs fault H16)", () => {
 });
 
 describe("command authority can actually be taken (gs fault H20)", () => {
-	// The hub's premise is "join the WiFi, open the page", so several people do,
-	// and the first to load held command until its socket dropped. A phone in a
-	// pocket with the page open keeps answering gs's 5 s pings, so its socket
-	// never drops and the pilot at the laptop could not get authority.
+	// Measured: a pocketed phone held command forever, because its socket never drops.
 	it("bids without forcing on connect, so a page load cannot steal command", () => {
 		client.connect();
 		ws().open();
@@ -284,40 +257,28 @@ describe("command authority can actually be taken (gs fault H20)", () => {
 
 
 describe("stream control is a write to the vehicle, not a display preference (gs fault H22)", () => {
-	// It sends SET_MESSAGE_INTERVAL, which changes what the vehicle transmits,
-	// for every client, out of a finite link budget — so gs gates it on command
-	// authority and may clamp the rate. Sent fire-and-forget, a refusal or a
-	// clamp was invisible and the operator just saw nothing happen.
+	// Sent fire-and-forget, gs's refusal or clamp of SET_MESSAGE_INTERVAL was invisible.
 	it("carries an id so the outcome comes back", () => {
 		client.connect(); ws().open();
-		// Swallow the rejection: teardown fails every outstanding request, and
-		// an unhandled one makes the whole suite exit non-zero while still
-		// reporting every test as passed.
+		// Swallowed: teardown rejects it, and an unhandled rejection exits the suite non-zero.
 		client.setStream(375, 25).catch(() => {});
 		const sent = ws().lastSent();
-		// It rides the ordinary command path now, rather than the old
-		// `{type:"stream"}` message gs never acked: that is what makes the id
-		// worth carrying, because something actually answers under it.
+		// The ordinary command path, which gs acks; the old `{type:"stream"}` it never did.
 		expect(sent.type).toBe("command");
 		expect(sent.name).toBe("set_message_interval");
 		expect(typeof sent.id).toBe("string");
 		expect(sent.args).toMatchObject({ msgId: 375, hz: 25 });
 	});
 
-	it("surfaces a refusal from a console that does not hold command", async () => {
+	it.each([
+		{ what: "a refusal from a console that does not hold command", hz: 25, ok: false, result: -1, text: "not commander" },
+		{ what: "a rate clamped to the link budget", hz: 50, ok: true, result: 0, text: "capped at 1.9 Hz" },
+	])("surfaces $what", async ({ hz, ok, result, text }) => {
 		client.connect(); ws().open();
-		const p = client.setStream(375, 25);
+		const p = client.setStream(375, hz);
 		const id = ws().lastSent().id;
-		ws().recv({ type: "ack", id, ok: false, result: -1, text: "not commander" });
-		await expect(p).resolves.toMatchObject({ ok: false, text: "not commander" });
-	});
-
-	it("surfaces a rate clamped to the link budget", async () => {
-		client.connect(); ws().open();
-		const p = client.setStream(375, 50);
-		const id = ws().lastSent().id;
-		ws().recv({ type: "ack", id, ok: true, result: 0, text: "capped at 1.9 Hz" });
-		await expect(p).resolves.toMatchObject({ ok: true, text: "capped at 1.9 Hz" });
+		ws().recv({ type: "ack", id, ok, result, text });
+		await expect(p).resolves.toMatchObject({ ok, text });
 	});
 });
 
@@ -327,30 +288,23 @@ describe("a reconnect does not vouch for what it could not see", () => {
 		ws().recv({ type: "params", items: [{ name: "FW_AIRSPD_TRIM", value: 15, ptype: 9, index: 1 }] });
 		expect($paramsStale.get()).toBe(false);   // first connect vouches for itself
 
-		ws().close();                              // the link drops
-		vi.advanceTimersByTime(5000);              // backoff fires, socket reopens
-		ws().open();
+		reconnect();
 		// gs cannot report a reboot it did not witness, so the gap is the doubt.
 		expect($paramsStale.get()).toBe(true);
 		expect(Object.keys($params.get())).toHaveLength(1);  // values kept
 	});
 
 	it("leaves the operator's own mission draft alone across a reconnect", () => {
-		// The plan is their work, not a read of the vehicle — losing it to a
-		// WiFi blip would be worse than showing it.
+		// The plan is the operator's work, not a read of the vehicle.
 		client.connect(); ws().open();
 		setMissionItems([{ seq: 0, kind: "waypoint", lat: 37.4, lon: -122.1, alt: 80 }]);
-		ws().close();
-		vi.advanceTimersByTime(5000);
-		ws().open();
+		reconnect();
 		expect($missionItems.get()).toHaveLength(1);
 	});
 });
 
 describe("asking the daemon what it decided (gs `status`)", () => {
-	// A diagnostic for a person with a question during a day-in-the-life run,
-	// not a store to poll: a 1 Hz poll of this is exactly the idle traffic a
-	// telemetry radio has no room for.
+	// A one-off diagnostic, not a store to poll: a telemetry radio has no room for idle traffic.
 	const reply = {
 		type: "status", endpoint: "serial:/dev/ttyUSB0:57600",
 		linkBudgetBps: 3456, linkBudgetPinned: false,
@@ -389,13 +343,10 @@ describe("plan readback state across a reconnect", () => {
 		client.connect(); ws().open();
 		expect($planRead.get().mission).toBe(false);
 		ws().recv({ type: "mission", count: 0, items: [] });
-		// Count 0 from a READBACK is real information: the vehicle has no
-		// mission. That is exactly what an unasked panel could not say.
+		// Count 0 from a READBACK is real information: the vehicle has no mission.
 		expect($planRead.get().mission).toBe(true);
 
-		ws().close();
-		vi.advanceTimersByTime(5000);
-		ws().open();
+		reconnect();
 		expect($planRead.get().mission).toBe(false);
 	});
 
@@ -410,23 +361,15 @@ describe("plan readback state across a reconnect", () => {
 
 
 describe("teardown settles every kind of outstanding request", () => {
-	// A request left unsettled is not a failing test — it is a suite that passes
-	// 349 tests and still exits non-zero, which is exactly how this went
-	// unnoticed until one command checked the exit code instead of grepping the
-	// count. `status` has no id on the wire, so it is not in `pending` and had
-	// to be settled explicitly.
-	it("rejects an in-flight status request when the link goes", async () => {
+	// Measured: an unsettled `status` (no id, so not in `pending`) passed 349 tests and exited non-zero.
+	it.each([
+		{ when: "when the link goes", end: () => ws().close(), error: /link closed/ },
+		{ when: "on disconnect, where no timer fires", end: () => client.disconnect(), error: /disconnected/ },
+	])("rejects an in-flight status request $when", async ({ end, error }) => {
 		client.connect(); ws().open();
 		const p = client.status();
-		ws().close();
-		await expect(p).rejects.toThrow(/link closed/);
-	});
-
-	it("rejects an in-flight status request on disconnect, where no timer fires", async () => {
-		client.connect(); ws().open();
-		const p = client.status();
-		client.disconnect();
-		await expect(p).rejects.toThrow(/disconnected/);
+		end();
+		await expect(p).rejects.toThrow(error);
 	});
 });
 
@@ -441,9 +384,7 @@ describe("the console records what the vehicle holds, separately from the draft"
 	});
 
 	it("an accepted upload records what was SENT, not the draft at ack time", async () => {
-		// Over a radio the handshake takes seconds, and the operator may keep
-		// editing during it. Recording the draft as it stands when the ack lands
-		// would claim the vehicle holds something it was never sent.
+		// The operator may keep editing during the seconds a radio handshake takes.
 		client.connect(); ws().open();
 		const sent = [{ seq: 0, kind: "waypoint" as const, lat: 37.4, lon: -122.1, alt: 80 }];
 		const p = client.pushMission(sent);
@@ -469,24 +410,14 @@ describe("the console records what the vehicle holds, separately from the draft"
 		ws().recv({ type: "mission", count: 1,
 			items: [{ seq: 0, kind: "waypoint", lat: 37.4, lon: -122.1, alt: 80 }] });
 		expect($vehicleMission.get()).not.toBeNull();
-		ws().close();
-		vi.advanceTimersByTime(5000);
-		ws().open();
+		reconnect();
 		expect($vehicleMission.get()).toBeNull();
 	});
 });
 
 describe("a socket drop is a gap, and the gap must show", () => {
-	// onopen was always careful about this edge — it invalidates the mission, the
-	// param table and the plan panes — and deliberately left the trail and the
-	// derived geometry to the stores. Both of those clear on a frame that says
-	// `connected:false`, and a console<->gs socket drop produces no frames at
-	// all. So the rising edge never fired on reconnect: the flown path chorded
-	// straight from where the aircraft was when the WiFi died to where it had got
-	// to when the WiFi came back (anything under TRAIL_JUMP_M joins rather than
-	// splitting, by design), the sparklines spliced the two sides into one
-	// continuous series, and AGL/wind/fence/target distance stayed on screen as
-	// current for the whole outage without even being dimmed.
+	// A socket drop sends no `connected:false` frame, so the trail chorded across
+	// the outage and the derived readouts stayed on screen as current.
 	const frame = (over: Record<string, unknown> = {}) => ({
 		type: "telemetry", t: 1, connected: true, linkState: "alive",
 		lat: 37.4, lon: -122.1, alt: 100, ...over,
@@ -499,13 +430,10 @@ describe("a socket drop is a gap, and the gap must show", () => {
 		$trailStore.set([preGap]);
 		$historyStore.set([{ t: 1, connected: true } as never]);
 
-		ws().close();                       // no `connected:false` frame follows
-		vi.advanceTimersByTime(5000);
-		ws().open();
+		reconnect();                        // no `connected:false` frame follows
 		ws().recv(frame({ t: 2 }));
 
-		// The post-gap fix may seed a fresh path, but nothing from before the gap
-		// survives to be chorded to.
+		// The post-gap fix may seed a fresh path; nothing from before the gap survives.
 		expect($trailStore.get()).not.toContain(preGap);
 		expect($historyStore.get().some((h) => h.t === 1)).toBe(false);
 	});

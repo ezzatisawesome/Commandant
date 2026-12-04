@@ -2,12 +2,7 @@ import { atom } from "nanostores";
 
 import type { MissionItem, MissionKind } from "@/types/app";
 
-// Phase 4 mission planning. $missionItems is the EDITABLE plan the operator is
-// authoring (globe clicks / the table); it is pushed to PX4 as `mission_push` and
-// replaced wholesale by a `mission` reply after a `mission_pull`. $missionCurrent
-// / $missionReached track live execution (MISSION_CURRENT / MISSION_ITEM_REACHED)
-// so the globe can highlight where the aircraft is in the plan. $missionProgress
-// drives the upload/download progress bar.
+// Mission planning. $missionItems is the operator's EDITABLE draft; $missionCurrent / $missionReached track live execution; $missionProgress drives the transfer bar.
 export const $missionItems = atom<MissionItem[]>([]);
 export const $missionCurrent = atom<number | null>(null);     // seq PX4 is flying toward
 export const $missionReached = atom<number | null>(null);     // last seq reached
@@ -15,37 +10,10 @@ export const $missionProgress = atom<
 	{ phase: "upload" | "download"; seq: number; count: number } | null
 >(null);
 
-// Authoring mode: when on, a single left-click on the globe appends a waypoint
-// (off by default so clicks don't fight camera pan). The MissionLayer reads this.
+// Authoring mode: when on, a left-click on the globe appends a waypoint (off by default so clicks do not fight camera pan).
 export const $missionEdit = atom<boolean>(false);
 
-/** Which plan planes have been READ BACK from the vehicle this session.
- *
- *  An empty plan panel meant two different things and said neither: "the
- *  aircraft has no mission" and "nobody has asked the aircraft". On a fresh
- *  page load — or after a reconnect, when the daemon may have restarted — it is
- *  always the second, and the panel read as the first.
- *
- *  Auto-pulling on connect is the wrong fix twice over: these stores hold the
- *  operator's EDITABLE draft, so a pull would discard unsaved authoring work,
- *  and it would spend radio bandwidth on every page load and every viewer that
- *  joins. The right fix is to stop implying. A readback sets the flag; a
- *  reconnect clears it, because what the vehicle holds may have changed while
- *  nobody was listening. */
-/** What the VEHICLE holds, as distinct from the draft in `$missionItems`.
- *
- *  `null` means unknown — nothing has been read back or uploaded this session.
- *
- *  These were the same thing, and conflating them is worse than it sounds.
- *  `$missionItems` is the operator's editable draft, and every add, remove or
- *  reorder runs it through `resequence`, which renumbers items 0..n-1. Mission
- *  execution state — `$missionCurrent`, `$missionReached` — arrives from PX4 as
- *  a seq into the mission the VEHICLE is flying. Apply one to the other and the
- *  globe highlights whichever draft item now happens to carry that number: the
- *  operator watches the aircraft fly toward a point it is not flying toward.
- *
- *  Keeping what the vehicle holds makes the divergence computable instead of
- *  invisible, so the UI can stop asserting rather than assert something wrong. */
+/** What the VEHICLE holds, as distinct from the draft; `null` means unknown. Execution state is a seq into THIS list, so applying it to a renumbered draft highlights the wrong item. */
 export const $vehicleMission = atom<MissionItem[] | null>(null);
 
 /** Record what the vehicle holds: a readback, or an upload that was accepted. */
@@ -53,13 +21,7 @@ export function setVehicleMission(items: MissionItem[] | null) {
 	$vehicleMission.set(items === null ? null : items.map((it) => ({ ...it })));
 }
 
-/** Does the draft still describe what the vehicle is flying?
- *
- *  `false` whenever that cannot be established, including when nothing has been
- *  read back — an unverified match is not a match, and this gates whether
- *  execution state may be drawn on the draft at all. Compared on the fields
- *  that decide where the aircraft goes; a differing accept-radius is not worth
- *  disclaiming the whole plan over. */
+/** Does the draft still describe what the vehicle is flying? `false` when unknown (an unverified match is not a match). Compared on the fields that decide where the aircraft goes. */
 export function missionMatchesVehicle(
 	draft: MissionItem[] = $missionItems.get(),
 	vehicle: MissionItem[] | null = $vehicleMission.get(),
@@ -71,8 +33,7 @@ export function missionMatchesVehicle(
 	return draft.every((d, i) => {
 		const v = vehicle[i];
 		if (d.kind !== v.kind) return false;
-		// A command has no place: a draft item converted from a waypoint still
-		// carries the old lat/lon, which gs does not send and PX4 does not hold.
+		// A command has no place: a draft item converted from a waypoint still carries a lat/lon gs does not send.
 		if (!kindHasPosition(d.kind)) return d.kind !== "change_speed" || sameParams(d, v);
 		return near(d.lat, v.lat, 1e-7) && near(d.lon, v.lon, 1e-7)
 			&& near(d.alt, v.alt, 0.5);
@@ -85,21 +46,14 @@ function sameParams(a: MissionItem, b: MissionItem): boolean {
 		.every((k) => Math.abs((pa[k] ?? 0) - (pb[k] ?? 0)) < 1e-4);
 }
 
-/** Are two plans the same in every field, params included? Stricter than
- *  `missionMatchesVehicle`: this decides whether a draft holds unsaved edits. */
+/** Are two plans the same in every field, params included? Decides whether a draft holds unsaved edits. */
 export function sameMission(a: MissionItem[], b: MissionItem[]): boolean {
 	return a.length === b.length && missionMatchesVehicle(a, b)
 		&& a.every((it, i) => sameParams(it, b[i])
 			&& (!kindHasPosition(it.kind) || Math.abs((it.alt ?? 0) - (b[i].alt ?? 0)) < 1e-3));
 }
 
-/** gs read the vehicle's mission on its own account (`vehicle_mission`).
- *
- *  It is recorded as what the vehicle holds. The DRAFT follows it only when the
- *  operator has nothing to lose: the draft is empty, or it is still exactly the
- *  plan the vehicle held before. Anything else is unsaved work and stays; the
- *  panel and the dock then say the vehicle holds a different plan. Returns
- *  whether the draft was replaced. */
+/** gs read the vehicle's mission (`vehicle_mission`). The DRAFT follows it only when empty or still the plan the vehicle held before; returns whether it was replaced. */
 export function receiveVehicleMission(items: MissionItem[]): boolean {
 	const draft = $missionItems.get();
 	const before = $vehicleMission.get();
@@ -127,6 +81,7 @@ export function draftDiffersFromVehicle(
 	return vehicle !== null && draft.length > 0 && !missionMatchesVehicle(draft, vehicle);
 }
 
+/** Which plan planes have been READ BACK this session: an empty panel must not imply "no mission" when nobody asked. A reconnect clears it. */
 export const $planRead = atom<{ mission: boolean; fence: boolean; rally: boolean }>({
 	mission: false, fence: false, rally: false,
 });
@@ -141,14 +96,7 @@ export function clearPlanRead() {
 	$planRead.set({ mission: false, fence: false, rally: false });
 }
 
-// Which kinds carry a position (lat/lon). rtl is positionless; the others are
-// placed on the globe. Used by the authoring layer and the table alike.
-//
-// A whitelist, not "everything but rtl". A plan read back from the vehicle can
-// hold commands this console has no kind for (gs reports them as `cmd_<n>`, e.g.
-// cmd_178 for the DO_CHANGE_SPEED of a speed sweep), and those carry x = y = 0
-// on the wire: treated as positioned, each one drew a marker at 0 N 0 E and bent
-// the route through it.
+// Which kinds carry a position. A whitelist: read-back commands this console has no kind for (`cmd_<n>`) carry x = y = 0 and drew a marker at 0 N 0 E.
 const POSITIONED_KINDS: ReadonlySet<string> = new Set([
 	"takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_turns", "loiter_to_alt", "land",
 ]);
@@ -171,8 +119,7 @@ export function isLoiterKind(kind: string): boolean {
 export const SPEED_TYPE_AIRSPEED = 0;
 export const SPEED_TYPE_GROUNDSPEED = 1;
 
-/** A change_speed in words: "airspeed 12 m/s". Empty for any other kind, and
- *  "speed not set" while the item has no usable speed. */
+/** A change_speed in words: "airspeed 12 m/s"; "speed not set" without a usable speed, empty for any other kind. */
 export function speedSummary(it: MissionItem | undefined): string {
 	if (!it || it.kind !== "change_speed") return "";
 	const v = it.params?.speed;
@@ -181,9 +128,7 @@ export function speedSummary(it: MissionItem | undefined): string {
 	return `${what} ${+v.toFixed(1)} m/s`;
 }
 
-/** The speed change that takes effect as the aircraft sets off for item `seq`:
- *  the last change_speed among the commands directly before it. A command has
- *  no place on the globe, so it is written on the item that follows it. */
+/** The speed change in effect as the aircraft sets off for item `seq`: the last change_speed among the commands directly before it. */
 export function speedNote(items: MissionItem[], seq: number): string {
 	const i = items.findIndex((it) => it.seq === seq);
 	for (let j = i - 1; j >= 0 && !kindHasPosition(items[j].kind); j--) {
@@ -192,8 +137,7 @@ export function speedNote(items: MissionItem[], seq: number): string {
 	return "";
 }
 
-/** Why the draft cannot be uploaded as it stands, or null. gs refuses these
- *  too; saying so here names the row before the round trip. */
+/** Why the draft cannot be uploaded as it stands (gs refuses these too), or null. */
 export function missionItemProblem(items: MissionItem[]): string | null {
 	for (const it of items) {
 		if (it.kind !== "change_speed") continue;
@@ -205,8 +149,7 @@ export function missionItemProblem(items: MissionItem[]): string | null {
 	return null;
 }
 
-/** How many EARLIER positioned items sit at the same place as item `seq`
- *  (within about a metre). 0 for the first there, so its label does not move. */
+/** How many EARLIER positioned items sit at the same place as item `seq` (within about a metre). */
 export function stackIndex(items: MissionItem[], seq: number): number {
 	const me = items.find((it) => it.seq === seq);
 	if (!me || me.lat === undefined || me.lon === undefined) return 0;
@@ -215,9 +158,7 @@ export function stackIndex(items: MissionItem[], seq: number): number {
 		&& Math.abs(it.lat - me.lat!) < 1e-5 && Math.abs(it.lon - me.lon!) < 1e-5).length;
 }
 
-/** A loiter's orbit in words, for the globe label: "r 75 m CCW · 3 turns".
- *  Empty for anything that is not a loiter. A negative radius is PX4's
- *  counter-clockwise; clockwise is the default and is not spelled out. */
+/** A loiter's orbit in words: "r 75 m CCW · 3 turns". Negative radius is PX4's counter-clockwise; empty for a non-loiter. */
 export function loiterSummary(it: MissionItem | undefined): string {
 	if (!it || !isLoiterKind(it.kind)) return "";
 	const r = it.params?.radius;
@@ -235,8 +176,7 @@ export function loiterSummary(it: MissionItem | undefined): string {
 	return parts.join(" · ");
 }
 
-// Resequence 0..n-1 after any structural edit so seq always matches list order —
-// gs/PX4 expect contiguous ascending seqs.
+// Resequence 0..n-1 after any structural edit: gs/PX4 expect contiguous ascending seqs.
 function resequence(items: MissionItem[]): MissionItem[] {
 	return items.map((it, i) => ({ ...it, seq: i }));
 }
@@ -250,8 +190,7 @@ export function addWaypoint(lat: number, lon: number, alt: number, kind: Mission
 	$missionItems.set(resequence([...items, { seq: items.length, kind, lat, lon, alt }]));
 }
 
-/** Append a speed change (DO_CHANGE_SPEED): a command, not a place. It applies
- *  from where it sits in the list, so it is moved with the row arrows. */
+/** Append a speed change (DO_CHANGE_SPEED): a command, not a place, applying from where it sits in the list. */
 export function addSpeedChange(speed: number, speedType: number = SPEED_TYPE_AIRSPEED) {
 	const items = $missionItems.get();
 	$missionItems.set(resequence([...items,

@@ -4,7 +4,7 @@ import { memo, useMemo, useRef, useState } from "react";
 import { useStore } from "@nanostores/react";
 import { Plus, X, ChevronLeft, ChevronRight, Rows3, Pencil, Search } from "lucide-react";
 
-import { $hudFrame, $historyStore, isNum } from "@/stores/aircraft.store";
+import { $hudFrame, $historyStore } from "@/stores/aircraft.store";
 import { $linkState } from "@/stores/link.store";
 import { $derived } from "@/stores/derived.store";
 import {
@@ -14,7 +14,7 @@ import {
 } from "@/stores/displayConfig.store";
 import type { LinkState, TelemetryFrame } from "@/types/app";
 import type { ClearanceBand } from "@/lib/flightGeometry";
-import { GROUP_STALE_MS, groupAgeMs } from "@/lib/flightGeometry";
+import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
 import {
 	NO_VALUE, STALE_DATA_MS, cellHoverText, cellMinRem, fmtNum as fmt, heartbeatStaleMs, isClipped, netAmpsView, batteryTone, sameCellView,
 } from "@/lib/strip";
@@ -23,20 +23,8 @@ import { Sparkline } from "./Sparkline";
 import { HealthStrip } from "./HealthStrip";
 import { ControlBar } from "./ControlBar";
 
-// The telemetry strip: an EDITABLE grid overlaid on the bottom edge of the globe.
-//
-// Why the bottom edge rather than a side rail: the globe is the instrument, and a
-// side panel competes with it for the widest part of the screen. A band along the
-// bottom costs a dimension the map barely uses, keeps the aircraft centred, and
-// reads left-to-right like an instrument row.
-//
-// Why editable in place: a configuration panel somewhere else means you change a
-// field, look back, and discover you picked the wrong one. Here the thing you
-// click IS the thing that changes. Edit mode is explicit (the pencil) so a normal
-// click never rearranges an instrument mid-flight.
-//
-// Telemetry and derived values share one catalog, so "AGL" or "Wind" can sit
-// anywhere a raw MAVLink field can.
+// The telemetry strip: a grid on the globe's bottom edge, edited in place behind an explicit
+// edit mode so a normal click never rearranges it. Raw and derived values share one catalog.
 
 const LINK_DOT: Record<LinkState, { className: string; title: string }> = {
 	connecting: { className: "bg-amber-400 animate-pulse", title: "Connecting…" },
@@ -64,9 +52,7 @@ interface CellView {
 	control?: number;
 	/** Narrowest this cell may be squeezed, rem (lib/strip.ts cellMinRem). */
 	minRem?: number;
-	/** How long ago this reading's MAVLink stream last arrived, when the cell's
-	 *  field belongs to one. Past GROUP_STALE_MS the cell is dimmed and struck
-	 *  through: the value shown is the last one received, not a live reading. */
+	/** Age of this field's MAVLink stream; set only past GROUP_STALE_MS, when the cell is struck through. */
 	staleMs?: number;
 }
 
@@ -76,24 +62,11 @@ const Cell = memo(function Cell({
 	view: CellView; editing: boolean; onEdit: () => void;
 	spark?: Array<number | undefined>;
 }) {
-	// Hovering a clipped cell shows the whole thing. Measured on enter rather
-	// than on render: what fits depends on how many channels are in the row, how
-	// wide the window is and how many digits the reading currently has, so there
-	// is no static answer, and measuring every cell on every frame to pre-compute
-	// one would cost more than the 25 Hz redraw it sits inside.
+	// Clipping is measured on hover, not on render: measuring every cell every frame costs more than the redraw.
 	const labelRef = useRef<HTMLSpanElement>(null);
 	const valueRef = useRef<HTMLSpanElement>(null);
 	const selfRef = useRef<HTMLButtonElement>(null);
-	// Where to put the bubble, in VIEWPORT coordinates, or null for "don't show".
-	//
-	// It used to be an absolutely-positioned child, which worked only because
-	// nothing between it and the screen clipped. The row is a scroll container
-	// now -- that is what lets a crowded strip be dragged sideways instead of
-	// crushed -- and a scroll container clips in BOTH axes, so an `absolute`
-	// bubble reaching up out of the strip was cut off at the row's top edge:
-	// exactly the cells that need it are the ones that made the row overflow.
-	// `fixed` is measured against the viewport instead, so no ancestor's
-	// overflow applies.
+	// Bubble position in viewport coordinates (null hides it): `fixed`, because the scrolling row clips an `absolute` child.
 	const [reveal, setReveal] = useState<{ cx: number; top: number } | null>(null);
 
 	function measure() {
@@ -110,53 +83,21 @@ const Cell = memo(function Cell({
 			ref={selfRef}
 			type="button"
 			onClick={editing ? onEdit : undefined}
-			// NOT `disabled` when idle, which is what it used to be. A disabled
-			// button is inert to the pointer in every browser, so it never fired a
-			// hover and the native tooltip below could not appear either -- the
-			// cell's own `title` has been unreachable the whole time. `tabIndex`
-			// keeps it out of the keyboard order instead, and the click handler is
-			// already gated on `editing`.
+			// Not `disabled` when idle: a disabled button fires no hover, so the title and reveal would never show.
 			tabIndex={editing ? 0 : -1}
 			onMouseEnter={editing ? undefined : measure}
 			onFocus={editing ? undefined : measure}
 			onMouseLeave={() => setReveal(null)}
 			onBlur={() => setReveal(null)}
 			title={editing ? "Click to change or remove this field" : cellHoverText(view)}
-			// Cells share the row evenly: flex-1 over a zero basis, so every channel
-			// gets the same slice of the width however long its label is. Packed
-			// left with shrink-0, a full-bleed strip left a dead gap on the right
-			// and the columns drifted out of line between rows.
-			//
-			// `justify-start`, not `justify-center`: the label is the top line of
-			// every cell, and it has to sit on one baseline right across the strip
-			// or the row stops reading as a row. Centring the column meant a cell
-			// that carries a sparkline, or a second row that does not, pushed its
-			// own label up or down by a few pixels — so the header line sagged and
-			// rose across the strip and the eye could no longer scan it. Height
-			// differences now fall out of the BOTTOM of the cell, where nothing is
-			// being compared.
-			//
-			// The `minWidth` floor: an even split with no floor gives a cell about
-			// 40 px on a phone, which truncates every label to two characters, so
-			// the strip is full of "AI…" and "AL…" and says nothing. With a floor
-			// the row overflows and is dragged sideways instead — a readable
-			// instrument you pan, rather than an unreadable one that fits.
-			//
-			// It is NOT a `sm:` rule. The binding constraint is how many channels
-			// are in the row, not how wide the screen is: a phone in landscape is
-			// 750 px, past every mobile breakpoint, and crushed sixteen cells just
-			// as badly as it did in portrait. Below the floor a cell is not a
-			// smaller instrument, it is no instrument.
+			// Even split, labels on one top line, and a width floor: with no floor a cell is about 40 px on a
+			// phone (two-character labels), so the row scrolls instead. Not a `sm:` rule: channel count binds, not width.
 			style={{ minWidth: `${view.minRem ?? cellMinRem("")}rem` }}
 			className={`relative flex flex-1 basis-0 flex-col items-start justify-start
 				px-2 text-left
 				${editing ? "cursor-pointer rounded ring-1 ring-sky-400/40 hover:bg-sky-400/10" : "cursor-default"}`}
 		>
-			{/* The reveal. Upward, because the strip is on the bottom edge, and
-			    `whitespace-nowrap` so it is one readable line rather than the same
-			    truncation in a smaller box. Only rendered when something is
-			    actually cut off -- a bubble over a cell you could already read is
-			    noise, and this row is hovered constantly. */}
+			{/* The reveal: only when something is actually clipped, since this row is hovered constantly. */}
 			{reveal ? (
 				<div
 					style={{ left: reveal.cx, bottom: `calc(100dvh - ${reveal.top}px + 6px)` }}
@@ -179,39 +120,29 @@ const Cell = memo(function Cell({
 				{view.label}
 			</span>
 			<div className="flex w-full items-baseline gap-1 leading-none">
-				{/* A cold cell is still readable — the last value is information —
-				    but struck through and dimmed, so it cannot be mistaken for a
-				    live one at a glance. The frame being fresh does not make every
-				    field in it fresh. */}
-				{/* A cell with nothing to show is dimmed whatever its field, so the
-				    readings that ARE arriving stand out from the ones that are not:
-				    sixteen bright dashes read as sixteen values. */}
+				{/* A cold cell keeps its last value, struck through and dimmed so it cannot pass for live. */}
+				{/* An empty cell is dimmed so the readings that are arriving stand out. */}
 				<span ref={valueRef} className={`truncate font-mono text-[13px] tabular-nums ${
 					isNum(view.staleMs) ? "text-white/35 line-through decoration-white/30"
 						: view.value === NO_VALUE ? "text-white/30" : view.tone
 				}`}>{view.value}</span>
 				{view.unit ? <span className="shrink-0 text-[9px] text-white/40">{view.unit}</span> : null}
 			</div>
-			{/* The deflection bar goes UNDER the number, in the slot a charted cell
-			    gives its sparkline. Beside it, a 60 px bar in a 58 px cell left the
-			    number no room at all: on a live flight the elevator read "-…". */}
+			{/* The bar goes under the number: beside it, a 60 px bar in a 58 px cell made the elevator read "-…" in flight. */}
 			{view.control !== undefined ? <ControlBar value={view.control} width={44} height={10} /> : null}
 			{spark ? <Sparkline values={spark} width={44} height={10} /> : null}
 		</button>
 	);
 }, (a, b) =>
-	// `onEdit` is deliberately not compared: it is a fresh closure every render,
-	// and what it does depends only on the cell's row and index, which are in
-	// its key. Comparing it made the memo a no-op: measured against a live
-	// flight, all 22 cells re-rendered on every 10 Hz tick (236 renders/s).
+	// `onEdit` is not compared: it is a fresh closure every render, and comparing it made the memo a
+	// no-op. Measured on a live flight: all 22 cells re-rendered every 10 Hz tick (236 renders/s).
 	a.editing === b.editing && a.spark === b.spark && sameCellView(a.view, b.view));
 
 const NO_EDIT = () => {};
 
 const Divider = () => <div className="mx-0.5 mt-0.5 h-7 w-px shrink-0 bg-white/10" />;
 
-/** The link column, reserved on every row so the channels line up under it.
- *  Narrower on a phone, where 7.5rem is a fifth of the screen. */
+/** The link column, reserved on every row so the channels line up under it. */
 const LINK_GUTTER = "w-[5.5rem] px-2 sm:w-[7.5rem] sm:px-3";
 
 export function TelemetryStrip() {
@@ -239,8 +170,7 @@ export function TelemetryStrip() {
 		return out;
 	}, [history, charted]);
 
-	// One tile per battery pack gs has heard, always shown: a pack's standing
-	// state is not a channel the operator has to think to add. See lib/packs.ts.
+	// One tile per battery pack gs has heard, always shown (lib/packs.ts).
 	const packs = packTiles(f);
 
 	const dot = LINK_DOT[linkState];
@@ -262,21 +192,14 @@ export function TelemetryStrip() {
 							: "waiting for terrain tiles under the aircraft",
 					};
 				case "wind": {
-					// A cold wind estimate is shown as cold. PX4 only produces one
-					// while EKF2 has one, so losing the airspeed sensor stops
-					// WIND_COV and leaves the last value to be redrawn as the
-					// current wind forever. The link is fine, the frame is fresh,
-					// and this one number is minutes old — which the strip's own
-					// frame-level `frozen` flag cannot say.
+					// WIND_COV stops when EKF2 loses its estimate, so a cold wind is shown as cold, not as current.
 					const windAge = d.wind?.ageMs;
 					const windCold = isNum(windAge) && windAge > GROUP_STALE_MS;
 					return {
 						label: meta.label, unit: d.wind && !windCold ? meta.unit : undefined,
 						value: d.wind === null ? "—"
 							: windCold ? `${d.wind.speedMps.toFixed(1)} cold`
-							// Direction first, so the unit follows the number: the other
-							// way round read "5.6 W m/s", which is a wind from the west
-							// that looks like watts.
+							// Direction first: "5.6 W m/s" read as watts.
 							: `${compass(d.wind.fromDeg)} ${d.wind.speedMps.toFixed(1)}`,
 						tone: windCold ? "text-amber-400" : "text-white",
 						title: d.wind === null ? "no EKF2 wind estimate yet"
@@ -330,8 +253,7 @@ export function TelemetryStrip() {
 					return {
 						label: meta.label, unit: d.targetDistM === null ? undefined : meta.unit,
 						value: d.targetDistM === null ? "—" : d.targetDistM.toFixed(0),
-						// On fixed-wing PX4 a loiter setpoint is the orbit CENTRE, so a
-						// distance near the loiter radius is correct, not an error.
+						// A fixed-wing loiter setpoint is the orbit centre, so a distance near the radius is correct.
 						tone: d.targetDistM === null ? "text-white/40"
 							: d.targetDistM > 3000 ? "text-amber-400" : "text-white",
 						title: "Distance to the commanded setpoint (orange path). "
@@ -345,11 +267,7 @@ export function TelemetryStrip() {
 							: `${d.fence.violated ? "OUT " : ""}${d.fence.distanceM.toFixed(0)}`,
 						tone: !d.fence ? "text-white/40" : d.fence.violated ? "text-red-400"
 							: d.fence.distanceM < 100 ? "text-amber-400" : "text-emerald-400",
-						// A dash here means "the vehicle's fence is not known" — nothing
-						// read back or uploaded this session — not "there is no fence".
-						// The draft the operator is drawing is deliberately not used:
-						// PX4 enforces what it holds, and a green number computed from
-						// a draft dragged outward is the worst possible reassurance.
+						// A dash means the vehicle's fence is unknown, not absent. The draft is never used: PX4 enforces what it holds.
 						title: d.fence
 							? `${d.fence.kind}${d.fence.violated ? " — BREACHED" : ""}`
 							: "the vehicle's fence is not known — Download it in the geofence panel",
@@ -359,9 +277,6 @@ export function TelemetryStrip() {
 		const def = FIELD_BY_KEY[key];
 		if (!def) return null;
 		const raw = f ? f[def.key] : undefined;
-		// Has the stream behind this cell stopped? `undefined` when the field has
-		// no MAVLink carrier, when the daemon reports no ages (an older gs), or
-		// when the stream is current.
 		const age = def.group ? groupAgeMs(f?.ages, def.group) : null;
 		// Mode and armed ride the heartbeat, so they are as old as the link.
 		const staleMs = def.key === "mode" || def.key === "armed"
@@ -375,10 +290,7 @@ export function TelemetryStrip() {
 		if (def.kind === "text") {
 			const minRem = cellMinRem(def.key);
 			if (def.key === "armed") {
-				// Armed is shown by FORM as well as colour: a filled amber block
-				// against plain text, so it is told apart at the edge of vision
-				// and without colour vision. Disarmed is the resting state and
-				// stays quiet.
+				// Armed is shown by form as well as colour (a filled block), readable without colour vision.
 				return stale({
 					label: def.label, minRem,
 					value: raw === undefined ? "—" : raw ? "ARMED" : "DISARMED",
@@ -406,8 +318,7 @@ export function TelemetryStrip() {
 			});
 		}
 		if (def.key === "batteryRemaining") {
-			// gs shows one battery and says which (batterySource): PX4's
-			// battery instance 0 must not read as the aircraft's packs.
+			// gs names which battery this is (batterySource): PX4's instance 0 must not read as the aircraft's packs.
 			const src = batterySourceView(f?.batterySource);
 			return stale({
 				label: src.label ?? def.label,
@@ -423,11 +334,7 @@ export function TelemetryStrip() {
 		});
 	}
 
-	// The picker is a LIST of channels, not a grid of labels. A label alone
-	// ("Voltage", "Current") does not say which subsystem it came from, so each
-	// row leads with the dotted channel id — bus.voltage, power.motor — grouped
-	// under its subsystem and filterable by typing. A grid of bare words made
-	// the operator guess; a channel list reads like the telemetry it indexes.
+	// The picker lists dotted channel ids (bus.voltage), since a bare label does not say which subsystem it is.
 	const matches = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		const all = allFieldOptions();
@@ -442,11 +349,7 @@ export function TelemetryStrip() {
 	);
 
 	return (
-		// The strip normally sits below the dock (z-50), which is right: the dock is
-		// chrome the operator reaches for, the strip is a readout. But the field
-		// picker opens UPWARD out of the strip, and on a phone it is nearly screen
-		// width — so it ran under the dock rail, and a tap aimed at a channel row
-		// opened a panel instead. While the picker is open it outranks the dock.
+		// Below the dock (z-50) except while the picker is open: on a phone it ran under the dock rail and taps opened panels.
 		<div data-telemetry-strip className={`pointer-events-none fixed inset-x-0 bottom-0 flex flex-col items-stretch
 			${picking ? "z-[60]" : "z-40"}`}>
 			{/* Field picker, opened by clicking a cell in edit mode. */}
@@ -493,9 +396,7 @@ export function TelemetryStrip() {
 												if (i < 0) addCell(r, o.key); else setCell(r, i, o.key);
 												setPicking(null); setQuery("");
 											}}
-											// `py-2` below `sm`: a 22 px row is a mouse target, not a
-											// thumb one, and picking the wrong channel here is a silent
-											// error — the strip just shows something else.
+											// `py-2` below `sm`: a 22 px row is not a thumb target, and a wrong pick is silent.
 											className={`flex w-full items-baseline gap-2 px-2 py-2 text-left
 												hover:bg-sky-400/10 sm:py-1 ${current ? "bg-white/5" : ""}`}
 										>
@@ -560,16 +461,11 @@ export function TelemetryStrip() {
 				</div>
 			) : null}
 
-			{/* Full-bleed: the strip spans the whole viewport width, so the grid
-			    reads as an instrument row along the bottom edge rather than a
-			    floating card. Only the top edge is drawn — the sides are screen. */}
+			{/* Full-bleed instrument row; only the top edge is drawn. */}
 			<div className="pointer-events-auto cmd-inset-bottom flex w-full flex-col
 				border-t border-white/10 bg-black/70 backdrop-blur">
 
-				{/* Pinned header line. Vehicle health sits here rather than behind a
-				    dock icon — "is it safe to fly" must never cost a click — and the
-				    edit affordance sits beside it, out of the channel rows, so neither
-				    is pushed off the end by whatever the operator puts in the grid. */}
+				{/* Pinned header: health must never cost a click, and neither it nor the edit button can be pushed off by the grid. */}
 				<div className="flex items-center gap-2 px-3 py-1">
 					<HealthStrip />
 					<span className="flex-1" />
@@ -595,43 +491,21 @@ export function TelemetryStrip() {
 
 				{rows.map((row, r) => (
 					<div key={r}
-						// Edit mode rings every cell, and rings that touch read as one
-						// block rather than separate targets — so the row only gains gaps
-						// (and side padding, so the end rings aren't flush against the
-						// screen) while editing. Normal flight keeps the cells tight.
-						// `items-start` so a taller cell cannot drag its neighbours' labels
-						// off the row's top line, and `cmd-scroll-x` so a row with more
-						// channels than fit is dragged sideways — with a thumb or a
-						// trackpad — instead of being crushed. The scrollbar itself is
-						// hidden (see globals.css); a bar across the instrument row would
-						// cost more than it explains, and the clipped cells are the hint.
+						// Gaps only while editing (touching rings read as one block); a crowded row scrolls sideways, bar hidden.
 						className={`cmd-scroll-x flex items-start overflow-x-auto border-t border-white/10
 							py-1.5 ${editing ? "gap-1.5 px-1" : ""}`}>
-						{/* Link status leads the first row: the first thing to check. The
-						    gutter is a FIXED width and every later row reserves it, so
-						    channels on row 1+ start where row 0's channels do instead of
-						    sliding under the link block — the strip reads as columns. */}
-						{/* `sticky`: the channels scroll under this column, the link status
-						    does not. It is the first thing to check, and it is also the
-						    column every later row's channels are lined up against — both
-						    of which stop being true the moment it can be scrolled away.
-						    `self-stretch` so it reads as a column rather than a chip
-						    floating over the row. No fill of its own: a second bg-black/70
-						    over the strip's stacked into a black block in the corner. */}
+						{/* Link status leads row 0 in a fixed-width gutter every row reserves, so the channels line up. */}
+						{/* `sticky` so it cannot be scrolled away. No fill: a second bg-black/70 stacked into a black block. */}
 						<div className={`sticky left-0 z-10 flex shrink-0 self-stretch items-start gap-2
 							${LINK_GUTTER}`}
 							title={r === 0 ? dot.title : undefined} aria-hidden={r > 0}>
 							{r === 0 ? (
 								<>
-									{/* `mt-0.5` puts the dot on the LABEL's line rather than the
-									    column's centre, now that the column is top-aligned. */}
+									{/* `mt-0.5` puts the dot on the label's line. */}
 									<span className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${dot.className}`} />
 									<div className="flex min-w-0 flex-col leading-none">
 										<span className="text-[9px] uppercase tracking-wide text-white/45">Link</span>
-										{/* `truncate`: on a phone this column is 88 px, and a long outage
-										    ("stale 11518s") wrapped onto three lines — which made row 0
-										    taller than row 1 and pushed the strip's own bottom row off
-										    the screen. The full figure is in the title either way. */}
+										{/* `truncate`: in the 88 px phone column "stale 11518s" wrapped to three lines and pushed the bottom row off screen. */}
 										{frozen ? (
 											<span className="truncate font-mono text-[11px] font-semibold text-red-400"
 												title={`No new vehicle data for ${Math.round((age as number) / 1000)} s`}>

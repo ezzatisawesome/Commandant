@@ -1,37 +1,5 @@
-// The aircraft model's moving parts: control surfaces that deflect with PX4's
-// outputs, and propellers that spin with throttle.
-//
-// What moves, about which axis and by how much is the MODEL's to say, not this
-// file's: the sim writes it into the model itself (its glTF extras,
-// `animation`; stores/modelMeta), from the airframe's own hinge lines and throws, with PX4's sign
-// convention already folded into `deg_per_pct`. A model without that block (an
-// older mesh, the placeholder) simply does not animate.
-//
-// Cost. Nothing here asks for a frame. The rotations are CallbackProperties
-// read when Cesium draws a frame it was going to draw anyway (driveRendering
-// caps those at 15 Hz), each written into the result object Cesium hands in --
-// no allocation per frame, a handful of node matrices to update.
-//
-// The propeller turns at the sim's real rpm (`motorRpm`, JSBSim's propeller),
-// integrated over the real time between drawn frames, once per DRAWN frame
-// (keyed on the frame number, so a second read in the same frame does not
-// double it). Real speed cannot be drawn as blades: cruise is ~2200 rpm, 37
-// rev/s, ~900 deg between 15 Hz frames, which strobes into random or backward
-// blades. So above BLUR_RPM the blades give way to the model's translucent
-// disc -- a spinning propeller as the eye sees it -- and below it (spin-up,
-// spin-down, windmilling) the blades turn at their true rate. A feed with no
-// rpm falls back to a throttle-driven turn and no disc.
-//
-// Lift bars (`liftBars`): unit-height bars on the wing's quarter-chord line,
-// stood in z to their station's 1 g lift x the live load factor (lib/wingLoads)
-// -- the wing's spanwise load as it flies. Hidden (zero height) when switched
-// off, on a stale link, or before gs has a load factor.
-//
-// Tail bars (`tailBars`): the same unit bars on the H-stab (standing up) and
-// the fins (pointing starboard), scaled along their surface's axis to the
-// surface's live force (lib/wingLoads `tailForceN`) x the bar's share of it per
-// metre of span, on the wing's own scale. Signed: a down-load on the tail
-// points down, a side force to port points to port.
+// The model's moving parts: control surfaces, propellers, lift and tail bars. What moves and by how much is the model's to say (its glTF
+// extras, stores/modelMeta). Above BLUR_RPM blades strobe (cruise ~2200 rpm is ~900 deg between 15 Hz frames), so a disc is drawn.
 
 import { Cartesian3, CallbackProperty, NodeTransformationProperty, Quaternion } from "cesium";
 
@@ -80,8 +48,7 @@ export interface ModelAnimation {
 	tailBars?: TailBarSpec[];
 }
 
-/** What drives the animation: the live frame and the render clock, plus the
- *  viewer's display choices. */
+/** What drives the animation: the live frame, the render clock and the viewer's display choices. */
 export interface AnimationInputs {
 	frame: () => TelemetryFrame | null;
 	/** Count of DRAWN frames: per-frame state advances once per drawn frame. */
@@ -95,19 +62,14 @@ export interface AnimationInputs {
 
 const DEG = Math.PI / 180;
 
-/** A surface's deflection now, rad about its axis. A channel the frame does not
- *  carry (no output map yet, an older gs) leaves the surface neutral. */
+/** A surface's deflection now, rad about its axis; neutral when the frame does not carry its channel. */
 export function surfaceAngleRad(s: SurfaceSpec, frame: TelemetryFrame | null): number {
 	const pct = frame?.[s.channel];
 	if (typeof pct !== "number" || !Number.isFinite(pct)) return 0;
 	return Math.max(-100, Math.min(100, pct)) * s.deg_per_pct * DEG;
 }
 
-/** How far a propeller turns per drawn frame. Still when disarmed, at zero
- *  throttle, or on a stale link (the last frame's throttle is not "now");
- *  otherwise between 35 % and 90 % of half the blade spacing, so the
- *  eye always reads forward rotation (at a whole blade spacing per frame it
- *  would look stopped). */
+/** How far a propeller turns per drawn frame: still when disarmed, at zero throttle or stale; otherwise 35 % to 90 % of half the blade spacing, so it reads as forward rotation. */
 export function propellerStepRad(frame: TelemetryFrame | null, blades: number): number {
 	const thr = frame?.throttle;
 	if (!frame?.connected || !frame.armed || typeof thr !== "number" || !(thr > 0.5)) return 0;
@@ -115,8 +77,7 @@ export function propellerStepRad(frame: TelemetryFrame | null, blades: number): 
 	return halfSpacing * (0.35 + 0.55 * Math.min(1, thr / 100));
 }
 
-/** The propeller's real speed now, rpm; null when the feed carries none. A
- *  stale link reads 0: its last rpm is not now. */
+/** The propeller's real speed now, rpm; null when the feed carries none, 0 on a stale link. */
 export function propellerRpm(frame: TelemetryFrame | null): number | null {
 	const rpm = frame?.motorRpm;
 	if (typeof rpm !== "number" || !Number.isFinite(rpm)) return null;
@@ -124,9 +85,7 @@ export function propellerRpm(frame: TelemetryFrame | null): number | null {
 }
 
 const ONE = new Cartesian3(1, 1, 1);
-// Hiding a node is a UNIFORM zero scale: Cesium special-cases (0, 0, 0) when it
-// inverts a node's matrix for lighting, but a scale zero in one axis only is
-// singular and throws ("matrix is not invertible"), stopping all rendering.
+// Hiding a node is a uniform zero scale: a zero in one axis only is singular and Cesium throws ("matrix is not invertible"), stopping all rendering.
 const ZERO = new Cartesian3(0, 0, 0);
 /** Below this a lift bar is hidden (uniform zero), never flattened to 0 in z. */
 const LIFT_BAR_MIN_M = 1e-3;
@@ -137,8 +96,7 @@ export function liftBarHeightM(bar: LiftBarSpec, metresPerNPerM: number, frame: 
 	return n === null ? 0 : Math.max(0, bar.lift_N_per_m_1g * n * metresPerNPerM);
 }
 
-/** A tail bar's length now, m, signed along its surface's axis: zero without
- *  the inputs its surface's force needs. */
+/** A tail bar's length now, m, signed along its surface's axis: zero without the inputs its force needs. */
 export function tailBarLengthM(bar: TailBarSpec, surface: TailSurfaceSpec | undefined,
 	metresPerNPerM: number, frame: TelemetryFrame | null): number {
 	const F = surface ? tailForceN(surface, frame) : null;
@@ -164,8 +122,7 @@ export function nodeTransformations(anim: ModelAnimation, inputs: AnimationInput
 	}
 	for (const p of anim.propellers ?? []) {
 		const axis = Cartesian3.normalize(Cartesian3.fromArray(p.axis), new Cartesian3());
-		// One state per propeller, advanced once per drawn frame by whichever of
-		// its callbacks Cesium reads first.
+		// One state per propeller, advanced once per drawn frame by whichever callback Cesium reads first.
 		const s = { angle: 0, at: -1, atMs: 0, blurred: false };
 		const advance = () => {
 			const n = frameNumber();
@@ -220,8 +177,7 @@ export function nodeTransformations(anim: ModelAnimation, inputs: AnimationInput
 			scale: new CallbackProperty((_t, result) => {
 				const h = showLiftBars() ? tailBarLengthM(bar, surface, k, frame()) : 0;
 				const out = (result as Cartesian3 | undefined) ?? new Cartesian3();
-				// A negative length is the bar reflected through its root: invertible,
-				// unlike a zero in one axis, so Cesium draws it pointing the other way.
+				// A negative length is the bar reflected through its root: invertible, so Cesium draws it pointing the other way.
 				if (Math.abs(h) < LIFT_BAR_MIN_M) return Cartesian3.clone(ZERO, out);
 				return sideways ? Cartesian3.fromElements(1, h, 1, out) : Cartesian3.fromElements(1, 1, h, out);
 			}, false),

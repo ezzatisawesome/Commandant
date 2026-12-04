@@ -9,13 +9,7 @@ import { matchCommands, parseSlash } from "@/lib/faultScript";
 import { runCommand, type CommandResult } from "@/services/faultInject";
 import { IS_VIEW } from "@/lib/envs";
 
-// Break something live: press `/` anywhere on the flight page. The list shows
-// every fault; typing narrows it, Tab or a click fills the name in, and Enter
-// fires it -- at its defaults, or with whatever was typed after the name.
-//
-// Easy to type under pressure: any start of a name or a plain word finds it
-// (/gu, /wind, /gps, /radio), the details it takes are shown greyed as you
-// go, and what a line will do is said before Enter, not after.
+// Break something live: `/` on the flight page lists the faults; any start of a name or alias finds one and Enter fires it.
 export default function FaultPalette() {
 	const practice = useStore($practiceMode);
 	const commander = useStore($commander);
@@ -42,7 +36,6 @@ export default function FaultPalette() {
 		return () => window.removeEventListener("keydown", onKey);
 	}, [open]);
 	useEffect(() => { if (open) input.current?.focus(); }, [open]);
-	// The last result stays a few seconds after the bar closes, then goes.
 	useEffect(() => {
 		if (open || !result) return;
 		const t = setTimeout(() => setResult(null), 5000);
@@ -83,7 +76,6 @@ export default function FaultPalette() {
 		if (e.key === "Backspace" && text === "/") { e.preventDefault(); setOpen(false); }
 	};
 
-	// What the greyed hint after the cursor says.
 	const ghost = !chosen ? ""
 		: typingName ? (chosen.name.startsWith(first.toLowerCase()) ? chosen.name.slice(first.length) : "")
 			+ (chosen.hint ? `  ${chosen.hint}` : "")

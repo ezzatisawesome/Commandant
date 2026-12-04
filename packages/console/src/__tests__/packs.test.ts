@@ -42,14 +42,12 @@ describe("a tile per pack", () => {
 		expect(tiles[2].title).toContain("OFF while armed");
 	});
 
-	it("does not alarm for a pack that is off on the ground", () => {
-		const [p] = packTiles(frame({ armed: false, pack1State: "disabled", pack1DischargeOn: false }));
-		expect([p.value, p.alarm, p.tone]).toEqual(["OFF", false, "text-white/60"]);
-	});
-
-	it("names standing faults and a charge switch that is open", () => {
-		const [p] = packTiles(frame({ pack1Faults: ["OV", "IMBALANCE"], pack1ChargeOn: false }));
-		expect([p.value, p.alarm, p.tone]).toEqual(["ON no chg OV IMBALANCE", false, "text-amber-400"]);
+	it.each<[string, Partial<TelemetryFrame>, [string, boolean, string]]>([
+		["does not alarm for a pack that is off on the ground", { armed: false, pack1State: "disabled", pack1DischargeOn: false }, ["OFF", false, "text-white/60"]],
+		["names standing faults and a charge switch that is open", { pack1Faults: ["OV", "IMBALANCE"], pack1ChargeOn: false }, ["ON no chg OV IMBALANCE", false, "text-amber-400"]],
+	])("%s", (_name, over, tile) => {
+		const [p] = packTiles(frame(over));
+		expect([p.value, p.alarm, p.tone]).toEqual(tile);
 	});
 });
 

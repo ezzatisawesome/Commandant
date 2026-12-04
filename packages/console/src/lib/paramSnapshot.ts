@@ -1,35 +1,19 @@
-// Param snapshots: save the vehicle's parameter set, load one back, and see
-// what differs. The last unbuilt Phase 2 item.
-//
-// This is the one place Commandant deliberately keeps state on disk. Everywhere
-// else it is stateless on purpose — the vehicle owns its params, Guppi owns
-// flight history — and the exception is justified by the question a snapshot
-// answers, which nothing else can: *what changed since the configuration that
-// flew?* A param set is ~1000 values that a week of tuning moves a handful of,
-// and after an incident "which handful" is the whole question.
-//
-// A file, not a server: the console is a static app served by the hub, so a
-// download and a file picker need no backend and work on a phone in a field
-// with the hub's WiFi and nothing else. The file is plain JSON so it can be
-// read, diffed and committed by anything.
+// Param snapshots: save the vehicle's parameter set to a JSON file, load one back and see what differs.
+// A file, not a server, so it needs no backend and answers "what changed since the configuration that flew?".
 
 import type { ParamEntry } from "@/stores/params.store";
 
-/** The on-disk shape. Versioned, because a format that is read back after an
- *  incident is one that must still be readable then. */
+/** The on-disk shape, versioned so an old file stays readable. */
 export interface ParamSnapshot {
 	kind: "commandant.params";
 	version: 1;
-	/** Wall-clock ISO 8601 — a snapshot is read by a human, later. */
+	/** Wall-clock ISO 8601. */
 	takenAt: string;
-	/** Free text: which airframe, which session. The operator's own note. */
+	/** The operator's own note. */
 	label: string;
-	/** The locked MAVLink sysid/compid, when known, so a snapshot taken from
-	 *  one aircraft is recognisable as not belonging to another. */
+	/** The locked MAVLink sysid/compid, when known. */
 	vehicle?: [number, number] | null;
-	/** name -> value. Types are not stored: PX4 owns them, and a snapshot that
-	 *  disagreed with the vehicle about a type would be worse than one that
-	 *  says nothing. */
+	/** Name to value. Types are not stored: PX4 owns them. */
 	params: Record<string, number>;
 }
 
@@ -51,11 +35,7 @@ export function makeSnapshot(
 	};
 }
 
-/** Parse a snapshot file, or explain why it is not one.
- *
- *  Returns a reason rather than throwing, and never a partial snapshot: half a
- *  parameter set loaded silently is how a diff comes to be trusted while
- *  describing something other than the file. */
+/** Parse a snapshot file, or return why it is not one; never a partial snapshot. */
 export function parseSnapshot(text: string): { snapshot: ParamSnapshot } | { error: string } {
 	let raw: unknown;
 	try {
@@ -102,17 +82,8 @@ export interface ParamDiff {
 	vehicle?: number;
 }
 
-/** What differs between a snapshot and the live table.
- *
- *  Both one-sided cases are reported rather than skipped. A parameter present
- *  in one and not the other usually means a firmware version change, and that
- *  is a more important thing to learn from a diff than a changed number —
- *  quietly intersecting the two would hide exactly the finding worth having.
- *
- *  Compared with a tolerance, because these are floats that have been through
- *  a MAVLink float32 and back: an exact comparison reports a parameter as
- *  changed because it round-tripped, which is noise that trains the operator to
- *  ignore the list. */
+/** What differs between a snapshot and the live table. One-sided params are reported (usually a firmware
+ *  change), and values compare with a tolerance because they round-trip through a MAVLink float32. */
 export function diffSnapshot(
 	snapshot: ParamSnapshot,
 	live: Record<string, ParamEntry>,

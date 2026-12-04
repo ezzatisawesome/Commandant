@@ -105,7 +105,9 @@ class RelayPublisher:
                 self.dropped += 1
             self._latest[kind] = payload
         else:
-            mtype = _message_type(payload)
+            # The caller's kind is the message's type; only an unlabelled
+            # "event" is parsed to find out (a params batch is not parsed again).
+            mtype = _message_type(payload) if kind == "event" else kind
             if mtype in _RESENT_TYPES:
                 self._resend[mtype] = payload
             if len(self._events) >= EVENT_QUEUE_MAX:
@@ -126,7 +128,12 @@ class RelayPublisher:
         while True:
             # Events first: they are one-shot and must not be starved by state.
             while self._events:
-                await ws.send(self._events.pop(0))
+                # Sent, then removed: a send that raises (the uplink dropping)
+                # must not take the one-shot event with it.
+                event = self._events[0]
+                await ws.send(event)
+                if self._events and self._events[0] is event:
+                    self._events.pop(0)
                 self.sent += 1
             now = time.monotonic()
             for kind in list(self._latest):

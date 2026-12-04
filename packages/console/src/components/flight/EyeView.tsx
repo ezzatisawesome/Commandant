@@ -13,9 +13,7 @@ import {
 } from "@/lib/ops";
 import { seenPosition } from "@/lib/poseEase";
 
-// What the person at this station is seeing, in numbers: how far, which way,
-// how high above their horizon, how big, and whether they can see it at all.
-// Only while the camera is standing at a station (OpsLayer).
+// What the person at this station sees, in numbers; only while the camera stands at a station (OpsLayer).
 export default function EyeView() {
 	const id = useStore($eyeStation);
 	const plan = useStore($opsShown);
@@ -26,8 +24,7 @@ export default function EyeView() {
 	const meta = useStore($modelMeta);
 	const station = plan.stations.find((s) => s.id === id);
 
-	// Four times a second is plenty for a readout and spares 64 terrain reads
-	// per frame.
+	// Four times a second spares 64 terrain reads per frame.
 	const [, tick] = useState(0);
 	// A drag turns the head; say so once, until they have.
 	const [dragged, setDragged] = useState(false);
@@ -35,8 +32,7 @@ export default function EyeView() {
 	useEffect(() => {
 		if (!id) return;
 		const t = setInterval(() => tick((n) => n + 1), 250);
-		// The keys do what a drag and the wheel do: arrows turn the head a
-		// tenth of the frame, + and - zoom, T looks back at the aircraft.
+		// Arrows turn the head a tenth of the frame, + and - zoom, T looks back at the aircraft.
 		const onKey = (e: KeyboardEvent) => {
 			if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select")) return;
 			const fovy = zoomFovyRad($eyeZoom.get());
@@ -73,8 +69,7 @@ export default function EyeView() {
 	if (seen && heightAt) {
 		const eye = { lat: station.lat, lon: station.lon, alt: (groundH ?? 0) + station.eyeM };
 		const a = lookAngles(eye, seen);
-		// Looking elsewhere: which way to turn to find it, once it is out of
-		// the frame.
+		// Looking elsewhere: which way to turn to find it.
 		const head = $eyeHead.get();
 		const deg = (r: number) => (r * 180) / Math.PI;
 		const fovyDeg = deg(zoomFovyRad(zoom));
@@ -109,8 +104,7 @@ export default function EyeView() {
 	}
 
 	return (
-		// Below the aircraft, which the camera keeps centred, and clear of the
-		// alerts that stack down from the top centre.
+		// Below the centred aircraft, clear of the alerts stacking down from the top.
 		<div className="fixed bottom-[24%] left-1/2 z-[60] -translate-x-1/2 rounded-md border
 			border-fuchsia-300/30 bg-black/70 px-3 py-1.5 text-[11px] text-white backdrop-blur">
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">

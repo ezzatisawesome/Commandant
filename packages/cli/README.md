@@ -26,7 +26,7 @@ on Guppi's CLI.
 | `commandant update` | `git pull` + re-run the installer + restart services. No delta updates — the installer is the source of truth. Flags given to an earlier `install` are remembered (`/etc/commandant/hub.json`, and the passphrase in root-only `hub.psk`), so a bare `update` keeps your SSID, passphrase and country. |
 | `commandant status` | Services, the AP, and the address clients should reach. Nonzero if anything is down. |
 | `commandant up` / `down` | Start / stop `gs` and `console` (`down` leaves the AP up). |
-| | `update`, `down` and `uninstall` first ask gs whether the aircraft is armed or in the air, and refuse if it is: each stops gs, which is every console's link. `--in-flight` overrides. |
+| | `update`, `down` and `uninstall` first ask gs whether the aircraft is armed or in the air, and refuse if it is: each stops gs, which is every console's link. A `gs.service` that is running but gives no answer is refused too (unknown is not landed). `--in-flight` overrides. |
 | `commandant logs [-f]` | Both services' journals, interleaved. |
 | `commandant uninstall --yes` | Remove what `install` added; leaves the repo alone. |
 
@@ -60,8 +60,10 @@ to anyone on the hub's WiFi, and `gs` warns about that at every start.
 `install` checks these up front and reports every one that is missing at once:
 
 - **systemd.**
-- **A WiFi interface** that supports AP mode. Detected (`wlan0` on a Pi,
-  `wlp2s0` and similar elsewhere); `--iface` to choose.
+- **A WiFi interface** that supports AP mode. The machine's only one is used
+  whatever it is named (`wlan0` on a Pi, `wlp2s0` elsewhere). With several (an
+  AP and an uplink) none is picked: `--iface` must say which becomes the access
+  point, and is remembered.
 - **NetworkManager or dhcpcd** managing the network. NetworkManager (current Pi
   OS, Ubuntu, Debian, Fedora) gets the AP as one `nmcli` connection,
   `commandant-ap`, in shared mode — it runs DHCP itself. dhcpcd (older Pi OS)
@@ -80,6 +82,40 @@ It refuses to take over a WiFi interface that is **connected right now**,
 because that drops the connection — your laptop's WiFi, or the ssh session
 you're provisioning a Pi over. Set up over ethernet, or pass `--force` if
 that's intended.
+
+## When a step fails
+
+A command that exits nonzero stops the run (exit 5) and is named, with the step
+it was in: `` !! `commandant install` stopped in step "hostname + mDNS": `hostnamectl
+set-hostname hub` exited 1 ``. The steps printed above it are done, that one and
+the rest are not, and every step is safe to repeat. Read-only questions to the
+machine (`systemctl is-active`, `ip`, `nmcli`, `iw`, `--version`) time out after
+10 s; `status` shows a unit that did not answer as `no answer` and counts it down.
+
+## Why install does what it does
+
+Each of these was a failure on a real install; the code keeps one line of it.
+
+- **Build steps run as the service user with its HOME** (`sudo -u <user> -H`, or
+  `runuser` as root: a Debian server with a root password has no sudo). They ran
+  as the invoker just after `chown` gave the repo away, and died at `venv`.
+- **A service user without a home gets one**: `useradd` only makes it for a user
+  it creates, and npm failed with EACCES at the last step.
+- **A venv whose python does not run is rebuilt** (`--clear`), judged by exit
+  code 42: `env` runs an empty `bin/python` through `sh`, which exits 0.
+- **gs is pinned** to `packages/gs/constraints.txt` (the lockfile, exported).
+- **`/etc/hosts` gets the new hostname**: `hostnamectl` leaves the old one, and
+  with no uplink every `sudo` then waits on DNS.
+- **The NetworkManager AP is modified, never deleted and re-added**: `update`
+  runs over that AP. Its autoconnect priority is 100 so a saved client profile
+  on the same interface (Raspberry Pi Imager's) does not win at boot.
+- **apt never asks** (`DEBIAN_FRONTEND=noninteractive` through `env`, since sudo
+  drops it; `--force-confold`), installs no recommends (~640 packages on a bare
+  bookworm), and leaves a Node that is already new enough alone.
+- **Only settings given explicitly are saved**, so a default never reads as a
+  choice later; the regulatory domain is set only when asked or when unset.
+- **`gs.env` is written once** (0600, with a generated command token) and is the
+  operator's afterwards; `--radio` rewrites or adds only `GS_MAVLINK`.
 
 ## Setup
 
@@ -136,7 +172,7 @@ Config/scaffolding only — none of this was run on hardware. On a real hub, val
 - `console.service` binds :80 via `CAP_NET_BIND_SERVICE` (no root).
 - UART present, login console off, baud correct, `commandant` user in `dialout`.
 - The AP's WiFi interface can't also be a WiFi client; a hub that must stay
-  online needs a second interface.
+  online needs a second interface, and `--iface` to say which is the AP.
 
 ## Publishing a flight to the public viewer
 

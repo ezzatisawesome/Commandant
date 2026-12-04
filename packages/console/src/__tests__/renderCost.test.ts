@@ -4,22 +4,10 @@ import {
 	$aircraftStore, $hudFrame, $historyStore, $trailStore, $targetTrailStore,
 	pushFrame,
 } from "@/stores/aircraft.store";
-import type { TelemetryFrame } from "@/types/app";
+import { frameAt } from "./helpers/fixtures";
 
-// Every store notification at 25 Hz becomes React work, Cesium work, or both.
-// These tests measure that cost so a regression is visible rather than felt as
-// "the fan is loud". Numbers are budgets, not trivia: exceed one and the UI got
-// more expensive per frame.
+// Every store notification at 25 Hz becomes React or Cesium work; the numbers here are per-frame budgets.
 
-const M_PER_DEG = 111_320;
-
-/** A frame `metres` north of Coyote Hill at time `t`. */
-const frameAt = (t: number, metres: number, over: Partial<TelemetryFrame> = {}): TelemetryFrame => ({
-	t, connected: true,
-	lat: 37.3985511 + metres / M_PER_DEG,
-	lon: -122.148853,
-	alt: 233, ...over,
-});
 
 function countNotifications(run: () => void) {
 	const counts = { aircraft: 0, hud: 0, history: 0, trail: 0, target: 0 };
@@ -44,9 +32,7 @@ beforeEach(() => {
 
 describe("per-frame store cost at 25 Hz", () => {
 	it("a stationary aircraft costs nothing beyond the latest-frame stores", () => {
-		// 4 s of 25 Hz with the aircraft parked. The trail must not grow and must
-		// not notify: a decimated point should return the SAME array reference, and
-		// nanostores skips notifying when the reference is unchanged.
+		// 4 s parked at 25 Hz: a decimated point returns the SAME array reference, so nanostores does not notify.
 		const c = countNotifications(() => {
 			for (let i = 0; i < 100; i++) pushFrame(frameAt(10_000 + i * 40, 0));
 		});
