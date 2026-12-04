@@ -37,7 +37,17 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
 	return (
 		<html lang="en" className="dark">
-			<body>{children}</body>
+			<head>
+				{/* Cesium's release build, which every `import ... from "cesium"` in
+				    the browser resolves to (the `script` external in next.config.mjs).
+				    Webpack only asks for it once the globe's chunks load, after
+				    hydration; preloading starts the 1.4 MB download with the HTML so
+				    it is already here, or nearly, by then. */}
+				<link rel="preload" href="/cesium/Cesium.js" as="script" />
+			</head>
+			<body>
+				{children}
+			</body>
 		</html>
 	);
 }

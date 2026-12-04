@@ -62,6 +62,18 @@ export default function Globe() {
 			fullscreenButton: false,
 			infoBox: false, // sandboxed iframe (top-right) that overlaps the HUD + throws a sandbox console error
 			selectionIndicator: false,
+			// No default base layer. Left unset, the Viewer starts Cesium World
+			// Imagery (Ion asset 2, which is Bing): an Ion endpoint request, then
+			// Bing's metadata, then tiles -- all thrown away by removeAll() below
+			// once Esri resolves. MEASURED on a cold load: Esri was in place by
+			// ~750 ms and the Bing metadata had not even returned (~1,050 ms), so
+			// the default layer never drew a tile; it only cost the requests.
+			// Offline it failed as well, so there is nothing to fall back to.
+			// (Time to a loaded globe is unchanged within noise, ~2.2 s: it is
+			// governed by Esri's own metadata response and the tile stream.
+			// Preconnecting the three map hosts was tried too and bought nothing
+			// measurable, so it was not kept.)
+			baseLayer: false,
 		});
 		viewer.creditDisplay.container.style.display = "none"; // Hide Cesium logo
 		(window as unknown as { __cesiumViewer: typeof viewer }).__cesiumViewer = viewer; // handy for debugging / tests
