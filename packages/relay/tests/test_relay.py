@@ -165,6 +165,23 @@ async def test_late_joiner_gets_current_state_immediately():
 
 
 @pytest.mark.asyncio
+async def test_late_joiner_gets_the_plan_the_vehicle_holds():
+    """gs reads the vehicle's mission unasked and publishes it as
+    `vehicle_mission`. A viewer cannot ask for it, so the relay has to keep it."""
+    async with Harness() as h:
+        pub = await h.publisher()
+        await asyncio.sleep(0.1)
+        await pub.send(json.dumps(TELEM))
+        await pub.send(json.dumps({"type": "vehicle_mission", "count": 1, "items": [
+            {"seq": 0, "kind": "loiter_to_alt", "lat": 37.4, "lon": -122.1, "alt": 60}]}))
+        await asyncio.sleep(0.2)
+        v = await h.viewer()
+        got = await _recv_until(v, lambda m: m.get("type") == "vehicle_mission")
+        assert got is not None and got["items"][0]["kind"] == "loiter_to_alt"
+        await pub.close(); await v.close()
+
+
+@pytest.mark.asyncio
 async def test_viewers_are_told_when_the_hub_disappears():
     """Freezing the last frame would read as a live aircraft. It must not."""
     async with Harness() as h:

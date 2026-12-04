@@ -2,6 +2,7 @@ import { atom } from "nanostores";
 
 import type { FenceItem, FenceKind, RallyItem } from "@/types/app";
 import { $missionEdit } from "@/stores/mission.store";
+import { $opsEdit } from "@/stores/ops.store";
 
 // Phase-4 extension: geofence + rally authoring, mirroring mission.store. Fences
 // and rally points ride the same MISSION_COUNT/REQUEST/ITEM/ACK handshake in gs,
@@ -68,9 +69,11 @@ export const $geoEdit = atom<boolean>(false);
  *  (Found by a browser end-to-end test: a mission uploaded, read back and
  *  matching went on to diverge from the vehicle while the operator was drawing
  *  a fence, because each fence click was also appending a waypoint.) */
-export function setPlacingTarget(target: "mission" | "fence" | null) {
+export function setPlacingTarget(target: "mission" | "fence" | "ops" | null) {
 	$missionEdit.set(target === "mission");
 	$geoEdit.set(target === "fence");
+	// Ops stations are the third thing a globe click can place (OpsLayer).
+	$opsEdit.set(target === "ops");
 }
 export const $geoPlaceKind = atom<FenceKind | "rally">("fence_inclusion");
 

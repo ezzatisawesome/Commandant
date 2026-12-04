@@ -26,7 +26,11 @@ const CMD: Record<MissionKind, number> = {
 	rtl: 20,            // MAV_CMD_NAV_RETURN_TO_LAUNCH
 	land: 21,           // MAV_CMD_NAV_LAND
 	takeoff: 22,        // MAV_CMD_NAV_TAKEOFF
+	loiter_to_alt: 31,  // MAV_CMD_NAV_LOITER_TO_ALT
+	change_speed: 178,  // MAV_CMD_DO_CHANGE_SPEED
 };
+/** Kinds that are a command, not a place: MAV_FRAME_MISSION, no altitude keys. */
+const isCommand = (kind: MissionKind) => kind === "rtl" || kind === "change_speed";
 const KIND: Record<number, MissionKind> = Object.fromEntries(
 	Object.entries(CMD).map(([k, v]) => [v, k as MissionKind]));
 
@@ -93,6 +97,10 @@ function itemParams(it: MissionItem): (number | null)[] {
 		case "loiter_unlim": return [0, 0, p.radius ?? 0, null, lat, lon, alt];
 		case "loiter_time":  return [p.seconds ?? 0, 0, p.radius ?? 0, null, lat, lon, alt];
 		case "loiter_turns": return [p.turns ?? 0, 0, p.radius ?? 0, null, lat, lon, alt];
+		// LOITER_TO_ALT keeps its radius in param2 (the other loiters: param3).
+		case "loiter_to_alt": return [p.headingRequired ? 1 : 0, p.radius ?? 0, 0, p.exitXtrack ? 1 : 0, lat, lon, alt];
+		// speed type (0 airspeed, 1 groundspeed), speed m/s, throttle % (-1: leave it).
+		case "change_speed": return [p.speedType ?? 0, p.speed ?? -1, p.throttle ?? -1, 0, 0, 0, 0];
 		case "land":         return [0, 0, 0, null, lat, lon, 0];
 		case "rtl":          return [0, 0, 0, 0, 0, 0, 0];
 	}
@@ -108,7 +116,7 @@ function itemParams(it: MissionItem): (number | null)[] {
 export function toPlan(plan: Plan, home: [number, number, number],
 	opts: { cruiseSpeed?: number } = {}): QgcPlan {
 	const items: QgcSimpleItem[] = plan.mission.map((it, i) => {
-		const rtl = it.kind === "rtl";
+		const rtl = isCommand(it.kind);
 		const alt = rtl ? 0 : (it.kind === "land" ? 0 : it.alt ?? 0);
 		return {
 			type: "SimpleItem",
@@ -193,6 +201,8 @@ export function plannedHome(
 
 /** Parse a `.plan`, or explain why the console cannot load it. Never partial. */
 export function fromPlan(text: string): { plan: Plan; home: [number, number, number] } | { error: string } {
+	// A file from disk, of no known shape until the checks below have run.
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	let raw: any;
 	try {
 		raw = JSON.parse(text);
@@ -220,18 +230,35 @@ export function fromPlan(text: string): { plan: Plan; home: [number, number, num
 			return { error: `${where}: expected 7 params` };
 		const p = it.params.map((v: number | null) => (v === null ? NaN : v));
 		let alt = p[6];
-		if (kind !== "rtl") {
+		if (!isCommand(kind)) {
 			if (it.frame === FRAME_GLOBAL) alt = p[6] - home[2];     // AMSL -> above home
 			else if (it.frame !== FRAME_RELATIVE && it.frame !== FRAME_RELATIVE_INT)
 				return { error: `${where}: frame ${it.frame} is not supported (terrain-relative legs cannot be shown above home)` };
 		}
 		const out: MissionItem = { seq: i, kind };
-		if (kind !== "rtl") {
+		if (!isCommand(kind)) {
 			out.lat = p[4]; out.lon = p[5];
 			if (kind !== "land") out.alt = alt;
 		}
 		const params: Record<string, number> = {};
 		const put = (k: string, v: number) => { if (finite(v) && v !== 0) params[k] = v; };
+		if (kind === "change_speed") {
+			// A speed change that does not say its speed, or names a type PX4
+			// does not act on, is refused: opened as "no change" it would be a
+			// different sweep that looks like the right one.
+			if (p[0] !== 0 && p[0] !== 1)
+				return { error: `${where}: change-speed type ${it.params[0]} is not airspeed (0) or groundspeed (1)` };
+			if (!finite(p[1]) || p[1] <= 0)
+				return { error: `${where}: change-speed has no speed (param2 is ${it.params[1]})` };
+			params.speedType = p[0];
+			params.speed = p[1];
+			if (finite(p[2]) && p[2] !== -1) params.throttle = p[2];
+		}
+		if (kind === "loiter_to_alt") {
+			put("radius", p[1]);
+			if (p[0] > 0) params.headingRequired = 1;
+			if (p[3] > 0) params.exitXtrack = 1;
+		}
 		if (kind === "takeoff") put("pitch", p[0]);
 		if (kind === "waypoint") put("acceptRadius", p[1]);
 		if (kind === "loiter_unlim" || kind === "loiter_time" || kind === "loiter_turns") put("radius", p[2]);

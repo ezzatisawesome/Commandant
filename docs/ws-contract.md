@@ -81,6 +81,34 @@ lat/lon/alt/roll, only the frame timestamp advancing. So:
 - on a pure flightlink run (no PX4), the JSON feed is genuinely the only source
   and drives both.
 
+**Solar MPPTs.** PX4 reads each Packet Digital MPPT off DroneCAN and sends it as
+`DEBUG_FLOAT_ARRAY` named `MPPT` (`array_id` = the MPPT's node id, 1 Hz). gs puts
+up to four in the frame as `mppt<slot>Node`, `…Faults` (bitmask: 1 over-voltage,
+2 under-voltage, 4 over-current, 8 over-temperature), `…TempC`, `…InV`, `…InA`,
+`…InW` (array side) and `…OutV`, `…OutA`, `…OutW` (bus side). A slot is a
+position in ascending node id, and each has its own entry in `ages` (`mppt1`,
+`mppt2`, …), so one MPPT going quiet shows as that slot's age growing. These are
+the real converters; `genW` is still the sim's modelled array.
+
+**Battery: `current` is charge-positive.** `current` (A) is the pack's NET
+current after solar: **positive while the pack is charging, negative while it
+is discharging**, the convention of the BMS and of AircraftSim's JSON feed
+(which sends it that way and must keep doing so). MAVLink's
+`BATTERY_STATUS.current_battery` is the other way round (positive =
+discharging), so gs negates it; a client never sees MAVLink's sign, whichever
+source the frame's battery came from. `voltage` (V) and `batteryRemaining` (%)
+have no sign to get wrong. No frame field carries battery power or time
+remaining; a client that derives power as `voltage * current` gets the same
+convention (positive = into the pack). `motorCurrent` is the gross propulsion
+draw, a magnitude, and `mppt<slot>InA` / `OutA` are the converters' own
+positive-forward currents.
+
+**Setpoint altitude: `targetAltFrame`.** `targetAlt` is passed through as the
+source sent it, and `targetAltFrame` says what it is measured from: `"amsl"`
+(`MAV_FRAME_GLOBAL[_INT]`, what PX4 sends), `"home"` (`…_RELATIVE_ALT[_INT]`)
+or `"terrain"` (`…_TERRAIN_ALT[_INT]`). It is absent when the target came from
+the sim's JSON feed, which does not say.
+
 A client should treat a large `dataAgeMs` as "these numbers describe the past"
 even while `linkState` is still `alive`; the console shows a red `stale Ns` badge
 past 3 s.
@@ -132,7 +160,10 @@ as the console thins its own trail (a vertex per 2 m, a >2 km jump dropped,
 
 The run is the vehicle's: a `vehicle_reboot` clears it (every SITL run starts a
 fresh PX4, the HITL rig reboots the board), so a new run never inherits the last
-one's track, and the console clears its own on the same message. Not sent while
+one's track, and the console clears its own on the same message. A reopened
+MAVLink link clears gs's copy too, with the fence and mission it read, since
+the reopened link may be a different aircraft; no message announces it, so a
+console already connected keeps what it drew. Not sent while
 gs is replaying a log. gs: `track.py`.
 
 ### `status` (ask the daemon what it decided)
@@ -276,7 +307,8 @@ Same `{type:"command", id, name, args}` envelope + `ack` response. Shapes mirror
 ## Health / status (gs → console)
 Merged into the `telemetry` frame (not separate messages):
 - `ekfOk` (bool, from `EKF_STATUS_REPORT` flags), `gpsFix` (int, `GPS_RAW_INT.fix_type`),
-  `gpsSats` (int), `failsafe` (bool), `sysHealthy` (bool, from `SYS_STATUS`),
+  `gpsSats` (int | null: `null` when the receiver does not say, which MAVLink
+  sends as 255), `failsafe` (bool), `sysHealthy` (bool, from `SYS_STATUS`),
   `batteryWarning` (string | null), `landedState` (`"on_ground"` | `"in_air"` |
   `"takeoff"` | `"landing"` | null, from `EXTENDED_SYS_STATE.landed_state`;
   ages group `landed`), `homeLat` / `homeLon` (deg) / `homeAlt` (m AMSL), from
@@ -359,11 +391,40 @@ A console-friendly item shape; gs maps each `kind` to a `MISSION_ITEM_INT`
 | `waypoint`     | `NAV_WAYPOINT`            | lat, lon, alt                   |
 | `loiter_unlim` | `NAV_LOITER_UNLIM`        | lat, lon, alt, (radius)         |
 | `loiter_time`  | `NAV_LOITER_TIME`         | lat, lon, alt, seconds, radius  |
-| `loiter_turns` | `NAV_LOITER_TURNS`        | lat, lon, alt, turns, radius    |
+| `loiter_turns` | `NAV_LOITER_TURNS`        | lat, lon, alt, turns, radius. PX4 v1.16 has no mission support for it and refuses the upload; the console does not offer it |
+| `loiter_to_alt`| `NAV_LOITER_TO_ALT` (31)  | lat, lon, alt, radius, (headingRequired), (exitXtrack) |
+| `change_speed` | `DO_CHANGE_SPEED` (178)   | speed, (speedType), (throttle)  |
 | `rtl`          | `NAV_RETURN_TO_LAUNCH`    | —                               |
 | `land`         | `NAV_LAND`                | lat, lon                        |
 
 Item: `{ "seq": 0, "kind": "waypoint", "lat": 37.4, "lon": -122.1, "alt": 80, "params": { "radius": 60 } }`
+
+**`change_speed`** is a command, not a place: `{ "seq": 3, "kind": "change_speed",
+"params": { "speedType": 0, "speed": 12.5 } }`. It carries no `lat`/`lon`/`alt`
+(gs sends none on a readback and ignores any it is given; it goes up as
+`MAV_FRAME_MISSION`), and takes effect from where it sits in the list. A client
+must not plot it or route through it.
+- `speed` (m/s, required, above 0) → param2.
+- `speedType` → param1: `0` airspeed (the default when omitted), `1` groundspeed.
+  Anything else is refused.
+- `throttle` (%, 0..100, optional) → param3; omitted means "leave it" (-1 on the
+  wire). `speed: -1` ("leave the speed") is accepted only beside a `throttle`.
+
+gs refuses an item that would not change the speed (no speed, 0, a non-number)
+in `mission_ack`, naming the item, before anything goes on the wire.
+
+**`loiter_to_alt`** circles at `lat`/`lon` until the aircraft is at `alt`, then
+goes on: the leg a descending-circles plan is made of. `radius` (m, negative =
+counter-clockwise) is **param2** on the wire, not param3 as on the other
+loiters; `headingRequired` (1 = leave on the heading to the next item) is
+param1 and `exitXtrack` (1 = leave from the tangent rather than the centre)
+param4. Both flags are omitted when 0.
+
+A command gs has no kind for still reads back as `cmd_<MAV_CMD>` with its
+position fields, and cannot be uploaded.
+
+Numbers read back from the vehicle are float32 on the wire; gs reports them as
+the shortest decimal that is the same float32 (`9.7`, not `9.699999809265137`).
 
 console → gs:
 ```json
@@ -374,6 +435,7 @@ console → gs:
 gs → console:
 ```json
 { "type": "mission", "count": 5, "items": [ ... ] }                 // after a pull
+{ "type": "vehicle_mission", "count": 5, "items": [ ... ] }         // gs read it unasked
 { "type": "mission_progress", "phase": "upload", "seq": 3, "count": 5 }
 { "type": "mission_ack", "id": "<uuid>", "ok": true, "result": 0, "text": "accepted" }
 { "type": "mission_current", "seq": 2 }
@@ -385,6 +447,20 @@ gs behavior (hand-rolled, on the mav thread; **the most error-prone protocol —
 heaviest test coverage**):
 - **push:** `MISSION_COUNT` → answer each `MISSION_REQUEST_INT` (out-of-order,
   retransmit, timeout) with `MISSION_ITEM_INT` → `MISSION_ACK`. Commander-gated.
+- **A mission upload is verified by readback.** PX4's `MISSION_ACK` says it took
+  the transfer, not what it stored. On an accepted upload of the mission plane
+  gs reads the mission back and compares it, item by item (kind, position,
+  altitude, every param the kind uses; lat/lon to 2e-7 deg, the rest to float32
+  precision), with what it sent. `mission_ack` is `ok: true, text: "accepted,
+  and read back the same"` only when they match. Otherwise `ok: false,
+  result: -1` and `text` names the first difference (`the vehicle holds a
+  different plan than was sent: item 3 (loiter_to_alt): radius sent -75, read
+  back -60`), or says the readback itself failed (`the vehicle accepted the
+  plan, but reading it back failed (timeout); Download to see what it holds`).
+  Either way the vehicle may now hold a new plan: gs broadcasts what it read as
+  `vehicle_mission` before the ack. The readback's items arrive as
+  `mission_progress` with `phase: "download"`, so a client timing the upload on
+  silence keeps waiting. Fence and rally uploads are not read back.
 - **pull:** `MISSION_REQUEST_LIST` → `MISSION_COUNT` → request each item →
   collect `MISSION_ITEM_INT` → `MISSION_ACK` → emit `mission`.
 - Ingest `MISSION_CURRENT` → `mission_current`, `MISSION_ITEM_REACHED` →
@@ -409,6 +485,48 @@ heaviest test coverage**):
   single-command form already did. A missing coordinate used to become 0/0
   silently, so a fence or a rally point could be uploaded at the null island.
 - `result` is the MAV_MISSION_RESULT code (0 = ACCEPTED).
+
+### `vehicle_mission` (the plan the vehicle holds, unasked)
+
+```json
+{ "type": "vehicle_mission", "count": 2, "items": [ { "seq": 0, "kind": "takeoff", "...": "..." } ] }
+```
+
+Same item shape as `mission`. The difference is what a client may do with it:
+`mission` answers an operator's Download and replaces their draft;
+`vehicle_mission` is gs saying what the vehicle holds, and **a client must not
+discard unsaved work for it**. The console records it as the vehicle's plan,
+takes it as the draft only when the draft is empty or is still exactly the plan
+the vehicle held before, and otherwise keeps the draft and says the vehicle
+holds a different one.
+
+gs reads the mission, without being asked:
+- when the vehicle **arms** (as it does the fence), unless PX4's mission id
+  says it is the mission gs already read;
+- when **PX4 reports a different mission**: `MISSION_CURRENT.mission_id`
+  changes (PX4 1.15+; read from the frame, since pymavlink 2.4.50 does not
+  decode it), or `MISSION_CURRENT.total` differs from the count gs holds, or gs
+  holds nothing and `total` is above 0 (so a disarmed vehicle's plan is shown
+  as soon as it is seen);
+- when **another station's upload is accepted** on a shared link (a
+  `MISSION_ACK` addressed to someone else);
+- after its **own upload**, as the verifying readback.
+
+gs keeps the last one and sends it to every console as it connects, followed by
+`mission_current` when known, so a page opened mid-flight draws the plan and
+highlights the current item. It is dropped on a vehicle reboot and on a link
+reopen. An operator's Download also updates it.
+
+Two constraints shape the automatic read:
+- **PX4 serves one mission transfer at a time, and gs does not join another
+  station's.** On a shared link (HITL: the AircraftSim host uploads its mission
+  and reads it back at start) gs hears PX4's half of that transfer. It answers
+  none of it, and does not start its own read until no such traffic, on any
+  plane, has been heard for 3 s (`PLAN_AUTO_QUIET_MS`). An operator's own
+  transfer goes first; the automatic read takes the slot only when it is free.
+- **It fails quietly.** Nobody asked, so a read that times out or is NAKed is
+  not reported to consoles. gs retries it after 5 s, three times, then waits
+  for the next trigger.
 
 ### Geofence + rally (Phase 4 extension)
 Same handshake, generalized by **`mission_type`** (`MAV_MISSION_TYPE_FENCE`=1,
@@ -469,14 +587,92 @@ browsers subscribe at `wss://…/` and receive them verbatim.
   their order up to a bounded queue.
 - **`flight`** is the one message only the relay leg carries:
   `{ "type": "flight", "id": "flight-20261006-1812", "startedAt": 1730000000000 }`.
-- **Late joiners** get the retained `telemetry`, `link`, `mission`, `fence`,
-  `rally` and `flight` immediately on connect, so a page load draws at once.
+- **Late joiners** get the retained `telemetry`, `link`, `mission`,
+  `vehicle_mission`, `fence`, `rally` and `flight` immediately on connect, so a
+  page load draws at once.
 - **A missing hub** is reported to viewers as `link {state:"lost"}` rather than
   freezing the last frame, which would read as a live aircraft.
 
 Direction is absolute: **no message travels from a viewer toward the hub.** Viewer
 sockets are never read, the publisher socket is never written, and the view build
 refuses to transmit. See `packages/relay/README.md`.
+
+## Ops plans and practice
+
+The day's plan -- who stands where, the VLOS limit, and the faults a practice
+session throws -- and the session that runs it. gs: `practice.py`. Console:
+`lib/ops.ts`, `components/flight/OpsPanel.tsx`.
+
+console → gs (all commander-only):
+```json
+{ "type": "ops_push", "id": "<uuid>", "plan": { "name": "Coyote Hill", "vlosM": 800,
+  "stations": [{ "id": "s1", "role": "pic", "name": "Alex", "lat": 37.4, "lon": -122.1, "eyeM": 1.7 }],
+  "faults": [{ "id": "f1", "kind": "link_loss", "label": "", "params": { "durationS": 20 },
+               "trigger": { "at": "time", "s": 240 },
+               "expect": { "mode": "AUTO.RTL", "withinS": 30 }, "note": "PIC calls RTL" }] } }
+{ "type": "practice_start", "id": "<uuid>" }
+{ "type": "practice_stop",  "id": "<uuid>" }
+{ "type": "fault_fire",  "id": "<uuid>", "faultId": "f1" }
+{ "type": "fault_clear", "id": "<uuid>", "faultId": "f1" }
+{ "type": "fault_inject", "id": "<uuid>", "fault": { "id": "live1", "kind": "gust", "params": { "speedMps": 12 } } }
+```
+gs → console:
+```json
+{ "type": "ops_ack", "id": "<uuid>", "ok": true, "text": "shared" }
+{ "type": "practice_ack", "id": "<uuid>", "ok": false, "text": "fault injection is off: ..." }
+{ "type": "ops", "plan": { ... } }
+{ "type": "practice", "enabled": true, "active": true, "clockUpMs": 91234,
+  "events": [{ "faultId": "f1", "state": "active", "how": "on schedule", "firedAtS": 240.0,
+               "clearsAtS": 260.0, "verdict": { "state": "watching", "mode": "AUTO.RTL", "withinS": 30 } }],
+  "modes": [{ "atS": 0.0, "mode": "AUTO.TAKEOFF" }] }
+```
+
+- **Holding a plan is open to any gs; firing one is not.** `practice_start` and
+  `fault_fire` (and `fault_inject`) are refused unless gs was started with `--practice`, which is a
+  person stating the vehicle is simulated. gs cannot tell (that is its design),
+  so nothing a console sends can turn injection on.
+- **The drill is blind.** The crew learns of a fault only from the aircraft,
+  as it would in the air. Only the commander's console gets the full `ops`
+  (with `faults`), `practice` (with `events`) and the `practice:` statustexts.
+  Every other console, and the relay, gets `ops` with `faults: []` and
+  `practice` with `events: []`: a session is on, and where everyone stands,
+  but not what was planted or when. When command changes hands, the drill goes
+  with it.
+- **Instruments and eyes, nothing else.** A crew is told what it would know in
+  the air. While gs runs with `--practice`, a crew console's telemetry frames
+  leave out `SIM_TRUTH_KEYS` (the sim's modelled wind and irradiance), values no
+  sensor on board measures: a gust shows up in PX4's wind estimate and the
+  airspeed, a cloud in the solar power. Every console gets `SCENE_KEYS`, what
+  someone outside would see: `truthLat`/`truthLon`/`truthAlt` (where the
+  aircraft really is), `daylight` and `cloudCover` (0..1), and `sunEpochMs`.
+  The console draws these in the 3D scene only (the aircraft in the ground
+  view, the sky, cloud) and never as a reading, so the ground view keeps the
+  aircraft flying through a GPS loss that freezes the instruments. The
+  commander's frames keep everything. Take a key out of `SIM_TRUTH_KEYS` once
+  the aircraft carries a sensor that sends it.
+- `role`: `pic | vo | gcs | launch | spectator`. `trigger.at`: `time` (s after
+  the vehicle **arms** following `practice_start`), `waypoint` (when
+  `mission_current` reaches `seq`), or `manual`. Fault `kind` and its `params`
+  are listed in `FAULT_KINDS` in `practice.py`; out-of-range values are refused
+  by name in `ops_ack`.
+- How a fault reaches the aircraft: `gust`, `cloud`, `cell_sag`, `rail_fault`
+  are AircraftSim disturbances POSTed to `--sim-api` (only up when the run was
+  started through the sim's API); `gps_loss`, `airspeed_fail` are PX4's
+  `MAV_CMD_INJECT_FAILURE` (needs `SYS_FAILURE_EN=1`); `link_loss` is gs going
+  deaf and mute on MAVLink -- no GCS heartbeat, nothing received -- so PX4 and
+  every console see a dead radio.
+- `fault_inject` breaks something live: the fault (same shape and limits as a
+  planned one; its trigger is forced to manual) joins the plan, a session is
+  started if none is running, and it fires at once. gs then sends `ops`
+  (the plan grew) and `practice`, blind to the crew as above.
+- A fault ends itself after its duration (0 = until `fault_clear`);
+  `practice_stop` clears every active one. Each fire and clear is also said to
+  the commander as a `statustext` beginning `practice:`.
+- `verdict` grades an `expect`ed response: `pass` with `responseS` once the
+  vehicle reaches the mode, `fail` past the window. A fault that did not inject
+  (`state: "failed"`) is not graded.
+- Every telemetry frame carries `practice: true` while gs runs with
+  `--practice`, as it does `replay`, and `status` has a `practice` block.
 
 ## Authority confirm (polish)
 `claim` may carry an `id`; gs replies with an `ack {id, ok, text:"commander"|"not

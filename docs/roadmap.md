@@ -2,6 +2,33 @@
 
 Status: **draft** · Last updated: 2026-11-11
 
+**Characterization-flight pass (2026-12-03):** details in `ws-contract.md`
+and `layout.md`; pinned in `packages/gs/tests/test_vehicle_plan.py`,
+`test_frame_conventions.py` and the console's
+`missionSpeedAndVehiclePlan.test.ts`.
+- **Speed sweeps and descending circles can be authored.** `change_speed`
+  (DO_CHANGE_SPEED) and `loiter_to_alt` (NAV_LOITER_TO_ALT) are mission kinds
+  end to end: gs, the contract, `.plan` open and save, the table, the globe.
+- **A mission upload is verified by readback.** gs reads the mission back after
+  PX4 accepts it and refuses the upload if it differs. NOT yet run against a
+  real PX4: the comparison is on the fields each kind uses, so a value PX4
+  normalises on storage would show up as a refusal naming it.
+- **The vehicle's mission is read without a Download** (on arm, on a change,
+  after another station's upload) and given to every console, late ones
+  included, as `vehicle_mission`; it never replaces an edited draft. On a
+  shared HITL link gs waits for the host's transfer to go quiet first.
+- **`current` is charge-positive from every source** (PX4's value is negated),
+  `gpsSats` 255 is `null`, `targetAltFrame` says what `targetAlt` is measured
+  from, and a link reopen drops the last aircraft's track, fence and plan.
+- **`npm run preflight` builds into `.next-prod`**, so it no longer writes over
+  a running dev server's `.next`; the e2e script takes its ports from the
+  environment for the same reason. `npm run lint` now has ESLint and the
+  Next.js default config (it had neither). Open: preflight's "telemetry frame"
+  stage pipes through `tail`, so it prints `ok` even when `frame_diff.py` exits 1.
+- **A test leak, fixed:** three tests in `test_statustext_chunks.py` replaced
+  gs's duration clock and never restored it, so every later test in a full run
+  had a frozen clock (`tests/conftest.py` now restores it).
+
 **Battery (2026-11-11):** making PX4 the only battery source was tried and
 reverted on measurement: PX4 SITL reported its own simulated battery (16.2 V,
 flat), not the pack AircraftSim injects. The cause was in AircraftSim: it
@@ -1269,12 +1296,12 @@ UI paths are under `packages/console/`; the daemon lives in `packages/gs/`.
 
 | Concern | File |
 |---|---|
-| Current bridge (to be replaced by the daemon) | `src/lib/bridge/bridge.ts` |
+| The daemon (replaced the RX-only bridge that lived in Next) | `packages/gs/src/gs/bridge.py` |
 | Reuse: existing pymavlink link (arm/mode/takeoff/battery) | `../AircraftSim/src/px4/mavlink_io.py` |
 | WS client → store (repoint at the daemon) | `src/services/telemetry.ts` |
 | Telemetry state | `src/stores/aircraft.store.ts` |
 | Frame type | `src/types/app.d.ts` |
-| HUD / instruments | `src/components/flight/FlightHUD.tsx` |
+| HUD / instruments | `src/components/flight/Hud.tsx` (geometry in `src/lib/hud.ts`), `TelemetryStrip.tsx`, `HealthStrip.tsx` |
 | Globe scene (waypoints go here) | `src/components/flight/Aircraft.tsx`, `src/components/Globe.tsx` |
 | Airframe config (→ live param editor) | `src/app/api/airframe/route.ts` |
 | Ports / endpoints | `src/lib/envs.ts` |

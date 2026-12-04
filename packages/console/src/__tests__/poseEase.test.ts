@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 
-import { easedPose, easeSample, easeUntilMs, MAX_EASE_MS } from "@/lib/poseEase";
+import { easedPose, easeSample, easeUntilMs, MAX_EASE_MS, seenPosition } from "@/lib/poseEase";
+import { $eyeStation } from "@/stores/ops.store";
 import type { TelemetryFrame } from "@/types/app";
 
 const at = (lat: number, yaw = 0): TelemetryFrame => ({ t: 0, connected: true, lat, lon: -122, alt: 100, roll: 0, pitch: 0, yaw });
@@ -50,5 +51,21 @@ describe("poseEase", () => {
 	it("has no pose without a fix", () => {
 		easeSample({ t: 0, connected: true }, 1000);
 		expect(easedPose(1000)).toBeNull();
+	});
+});
+
+describe("seenPosition: the aircraft from the ground is seen, not reported", () => {
+	const frame = { connected: true, lat: 37.40, lon: -122.15, alt: 170, truthLat: 37.41, truthLon: -122.16, truthAlt: 172 } as TelemetryFrame;
+	afterEach(() => $eyeStation.set(null));
+
+	it("is where the sim says it really is, standing at a station", () => {
+		$eyeStation.set("st-vo");
+		expect(seenPosition(frame)).toEqual({ lat: 37.41, lon: -122.16, alt: 172 });
+	});
+
+	it("is where the autopilot says on the map, and with no sim behind the link", () => {
+		expect(seenPosition(frame)).toEqual({ lat: 37.40, lon: -122.15, alt: 170 });
+		$eyeStation.set("st-vo");
+		expect(seenPosition({ ...frame, truthLat: undefined, truthLon: undefined, truthAlt: undefined })).toEqual({ lat: 37.40, lon: -122.15, alt: 170 });
 	});
 });

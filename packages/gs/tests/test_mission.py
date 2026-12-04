@@ -41,7 +41,9 @@ def _hb(px4, last_hb):
 
 def _fake_px4_upload(port: int, received: dict, stop: threading.Event) -> None:
     """On MISSION_COUNT, request items in a deliberately out-of-order plan with a
-    duplicate (re-request), then MISSION_ACK once every seq has been delivered."""
+    duplicate (re-request), then MISSION_ACK once every seq has been delivered.
+    It then serves the plan back, since gs verifies an upload by reading it."""
+    stored: dict = {}
     px4 = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}", source_system=1, source_component=1)
     last_hb = 0.0
     plan: list[int] = []
@@ -62,12 +64,20 @@ def _fake_px4_upload(port: int, received: dict, stop: threading.Event) -> None:
         elif t == "MISSION_ITEM_INT":
             received[msg.seq] = {"lat": msg.x / 1e7, "lon": msg.y / 1e7,
                                  "cmd": msg.command, "z": msg.z}
+            stored[msg.seq] = msg
             idx += 1
             if idx < len(plan):
                 px4.mav.mission_request_int_send(255, 0, plan[idx], 0)
             elif not acked and all(s in received for s in range(count)):
                 px4.mav.mission_ack_send(255, 0, 0, 0)  # MAV_MISSION_ACCEPTED
                 acked = True
+        elif t == "MISSION_REQUEST_LIST":
+            px4.mav.mission_count_send(255, 0, count, 0)
+        elif t == "MISSION_REQUEST_INT" and acked:
+            it = stored[msg.seq]
+            px4.mav.mission_item_int_send(
+                255, 0, it.seq, it.frame, it.command, 0, 1, it.param1, it.param2,
+                it.param3, it.param4, it.x, it.y, it.z, 0)
 
 
 def _fake_px4_download(port: int, items: list[dict], stop: threading.Event) -> None:

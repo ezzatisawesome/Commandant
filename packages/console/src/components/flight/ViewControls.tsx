@@ -5,6 +5,7 @@ import { useStore } from "@nanostores/react";
 import {
 	$showTriad, $showHorizPlane, $showClearance, $showWind, $showSun, $followAircraft,
 	$exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads, $showFence,
+	$showClouds, $showPhotoreal, $photorealState,
 } from "@/stores/viewControls.store";
 import { $aircraftEntityStore } from "@/stores/aircraft.store";
 
@@ -24,9 +25,12 @@ export default function ViewControls() {
 	const follow = useStore($followAircraft);
 	const exaggerate = useStore($exaggerateSurfaces);
 	const wingLoads = useStore($showWingLoads);
+	const clouds = useStore($showClouds);
+	const photoreal = useStore($showPhotoreal);
+	const photorealState = useStore($photorealState);
 
 	return (
-		<div className="w-64 rounded-md border border-white/10 bg-black/60 p-3 text-xs text-white backdrop-blur">
+		<div className="w-64 text-xs text-white">
 			<div className="mb-2 text-[10px] uppercase tracking-wide text-white/50">View</div>
 			<div className="flex flex-col gap-1.5">
 				<label className="flex items-center gap-2">
@@ -53,6 +57,20 @@ export default function ViewControls() {
 				<label className="flex items-center gap-2">
 					<input type="checkbox" checked={showHorizPlane} onChange={(e) => $showHorizPlane.set(e.target.checked)} />
 					Horizontal plane (white)
+				</label>
+
+				<div className="mt-1 border-t border-white/10 pt-1 text-[10px] uppercase tracking-wide text-white/40">
+					Scene
+				</div>
+				<label className="flex items-center gap-2" title="The sim's cloud, as someone outside would see it">
+					<input type="checkbox" checked={clouds} onChange={(e) => $showClouds.set(e.target.checked)} />
+					Clouds
+				</label>
+				<label className="flex items-center gap-2" title="Google's 3D buildings and trees in place of the terrain; needs internet">
+					<input type="checkbox" checked={photoreal} onChange={(e) => $showPhotoreal.set(e.target.checked)} />
+					Photorealistic 3D (Google)
+					{photoreal && photorealState === "loading" ? <span className="text-white/40">loading…</span> : null}
+					{photoreal && photorealState === "unavailable" ? <span className="text-amber-300">needs internet</span> : null}
 				</label>
 
 				{/* Situation overlays. Each is opt-in because the globe has a finite

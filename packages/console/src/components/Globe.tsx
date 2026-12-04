@@ -8,7 +8,7 @@ import { Viewer, Ion, createWorldTerrainAsync, ArcGisMapServerImageryProvider } 
 import envs from "@/lib/envs";
 import { $viewerStore } from "@/stores/cesium.store";
 import { driveRendering } from "@/lib/driveRendering";
-import { applyQuality } from "@/lib/renderQuality";
+import { applyQuality, QUALITY } from "@/lib/renderQuality";
 import { applyTouchCamera } from "@/lib/touchCamera";
 import { $timeStore } from "@/stores/states.store";
 
@@ -24,7 +24,7 @@ export default function Globe() {
 
 		// Cesium fetches Workers/Assets/Widgets from here at runtime (copied to
 		// public/cesium by scripts/copy-cesium.mjs). Set before creating the Viewer.
-		(window as any).CESIUM_BASE_URL = "/cesium";
+		(window as unknown as { CESIUM_BASE_URL: string }).CESIUM_BASE_URL = "/cesium";
 
 		// Register the tile-caching service worker (fast reloads + offline
 		// region support). Safe to call repeatedly; the browser dedupes.
@@ -64,7 +64,7 @@ export default function Globe() {
 			selectionIndicator: false,
 		});
 		viewer.creditDisplay.container.style.display = "none"; // Hide Cesium logo
-		(window as any).__cesiumViewer = viewer; // handy for debugging / tests
+		(window as unknown as { __cesiumViewer: typeof viewer }).__cesiumViewer = viewer; // handy for debugging / tests
 		$viewerStore.set(viewer);
 
 		// Day/night: shade the globe from the sun's position (derived from the
@@ -72,18 +72,17 @@ export default function Globe() {
 		// the sim's simulated time-of-day (telemetry `sunEpochMs`), so "night" in
 		// the sim -> a dark globe here, in sync with irradiance going to zero.
 		viewer.scene.globe.enableLighting = true;
-		// Keep the ground atmosphere (the blue haze over terrain) for daytime, but
-		// it stays lit at close range on the night side. `atmosphereBrightnessShift`
-		// is driven from the telemetry's irradiance (telemetry.ts): ~0 in daylight
-		// (full haze), -> -1 at night (dark), so night is dark at every zoom while
-		// day keeps the haze.
+		// Night itself -- the ground going dark, the haze fading, the stars --
+		// follows the sim's `daylight` in telemetry.ts (renderQuality.applyDaylight):
+		// the sun's angle alone leaves the ground at Cesium's 30% ambient.
 		viewer.clock.shouldAnimate = false; // time comes from telemetry, not wall-clock
 
-		// Enable 3D terrain (Cesium World Terrain from Ion). Loads async; the
+		// Enable 3D terrain (Cesium World Terrain from Ion), with normals so the
+		// sun shades the hills (renderQuality.terrainNormals). Loads async; the
 		// viewer starts flat (EllipsoidTerrainProvider) and swaps in real
 		// elevation once the provider resolves. Guard against the viewer being
 		// destroyed before the promise settles (fast unmount / Strict Mode).
-		createWorldTerrainAsync().then((terrainProvider) => {
+		createWorldTerrainAsync({ requestVertexNormals: QUALITY.terrainNormals }).then((terrainProvider) => {
 			if (!viewer.isDestroyed()) viewer.terrainProvider = terrainProvider;
 			$mapTerrain.set("ok");
 		}).catch(() => {

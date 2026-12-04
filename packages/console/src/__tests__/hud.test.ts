@@ -4,6 +4,8 @@ import {
 	wrap180, wrap360, headingTicks, tapeTicks,
 	ballPitchMarks, BALL_BANK_TICKS, bankMajor, rollLabel, pitchLabel,
 	quantize, HUD_STEP, hudGating, altSub, HUD_GROUP_STALE_MS,
+	TAPE_READOUT_HALF_PX, tapeLabelClear, tapeSpineBottomPx, SPEED_TAPE, ALT_TAPE,
+	type TapeSpec,
 } from "@/lib/hud";
 import { FIELD_CATALOG } from "@/stores/displayConfig.store";
 import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
@@ -199,6 +201,58 @@ describe("vertical tapes", () => {
 		}
 	});
 
+	// The scale as Hud.tsx draws it for one spec.
+	const drawn = (v: number, s: TapeSpec) =>
+		tapeTicks(v, s.step, s.labelEvery, s.pxPerUnit, s.halfPx, s.min);
+
+	it("never draws the speed tape below zero", () => {
+		// Seen on a parked aircraft: the airspeed tape labelled "-5" under a
+		// readout of 0.0, because the window reaches ten units below the pointer.
+		for (const v of [0, 0.2, 2.4, 5, 9.8]) {
+			const ticks = drawn(v, SPEED_TAPE);
+			expect(ticks.filter((t) => t.value < 0), `at ${v}`).toEqual([]);
+			expect(ticks.some((t) => t.label?.startsWith("-")), `at ${v}`).toBe(false);
+			// Zero itself is on the scale, and everything above is untouched.
+			expect(ticks[0].value, `at ${v}`).toBe(0);
+			expect(ticks.at(-1)!.value, `at ${v}`).toBe(Math.floor(v + 92 / 9));
+		}
+		// Clear of the floor, the floor changes nothing.
+		expect(drawn(15, SPEED_TAPE)).toEqual(tapeTicks(15, 1, 5, 9, 92));
+	});
+
+	it("ends the speed tape's spine at zero, and nowhere else", () => {
+		const { pxPerUnit, halfPx, min } = SPEED_TAPE;
+		expect(tapeSpineBottomPx(0, pxPerUnit, halfPx, min)).toBe(0);
+		expect(tapeSpineBottomPx(2, pxPerUnit, halfPx, min)).toBe(18);
+		expect(tapeSpineBottomPx(15, pxPerUnit, halfPx, min)).toBe(halfPx);
+		// No reading: the bare spine keeps its full height, as before.
+		expect(tapeSpineBottomPx(null, pxPerUnit, halfPx, min)).toBe(halfPx);
+		expect(tapeSpineBottomPx(3, ALT_TAPE.pxPerUnit, ALT_TAPE.halfPx, ALT_TAPE.min))
+			.toBe(ALT_TAPE.halfPx);
+	});
+
+	it("still draws the altitude tape below zero", () => {
+		// MSL is negative at Badwater and on a baro that has drifted on the pad.
+		const ticks = drawn(3, ALT_TAPE);
+		expect(ticks[0].value).toBe(-16);
+		expect(ticks.find((t) => t.value === -10)?.label).toBe("-10");
+	});
+
+	it("draws no scale label under the readout box", () => {
+		// 15.0 m/s on the speed tape (9 px per m/s, labelled every 5): the "15"
+		// label sits exactly behind the boxed "15.0" and showed through it.
+		const at15 = tapeTicks(15, 1, 5, 9, 92).filter((t) => t.label && tapeLabelClear(t.offsetPx));
+		expect(at15.map((t) => t.label)).toEqual(["5", "10", "20", "25"]);
+		// Half a glyph of overlap is still overlap: a 12 px label is 6 px tall
+		// either side of its own centre.
+		expect(tapeLabelClear(TAPE_READOUT_HALF_PX + 5)).toBe(false);
+		expect(tapeLabelClear(-(TAPE_READOUT_HALF_PX + 5))).toBe(false);
+		expect(tapeLabelClear(TAPE_READOUT_HALF_PX + 6)).toBe(true);
+		// Away from a labelled value nothing is hidden.
+		const at17 = tapeTicks(17.5, 1, 5, 9, 92).filter((t) => t.label && tapeLabelClear(t.offsetPx));
+		expect(at17.map((t) => t.label)).toEqual(["10", "15", "20", "25"]);
+	});
+
 	it("labels on the label interval only", () => {
 		const ticks = tapeTicks(100, 2, 10, 4, 80);
 		expect(ticks.find((t) => t.value === 100)?.label).toBe("100");
@@ -313,6 +367,7 @@ describe("every cell knows which stream it depends on (gs fault H19, completed)"
 		const reported = new Set([
 			"position", "attitude", "airdata", "wind", "gps", "battery",
 			"actuators", "health", "ekf",
+			"mppt1", "mppt2", "mppt3", "mppt4",
 		]);
 		for (const d of FIELD_CATALOG) {
 			if (d.group !== undefined) expect(reported).toContain(d.group);

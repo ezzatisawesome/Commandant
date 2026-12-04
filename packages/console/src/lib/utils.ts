@@ -12,8 +12,8 @@ export function generateId(): string {
 }
 
 // Custom hook that runs the effect only when the inputs change
-export function useDeepCompareEffect(callback: () => void, dependencies: any[]) {
-	const previousDeps = useRef<any[]>();
+export function useDeepCompareEffect(callback: () => void, dependencies: unknown[]) {
+	const previousDeps = useRef<unknown[]>();
 
 	useEffect(() => {
 		const hasChanged =

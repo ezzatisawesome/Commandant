@@ -6,6 +6,7 @@ import {
 	ArcType, Cartesian2, Cartesian3, CallbackProperty, CallbackPositionProperty,
 	Cartographic, Color, ColorMaterialProperty, Entity, HorizontalOrigin, LabelStyle,
 	Math as CesiumMath, NearFarScalar, Transforms, Matrix3, Matrix4, VerticalOrigin,
+	sampleTerrainMostDetailed,
 } from "cesium";
 
 import { $viewerStore } from "@/stores/cesium.store";
@@ -13,6 +14,7 @@ import { $aircraftStore } from "@/stores/aircraft.store";
 import { $derived, setTerrainSampler, startDerived } from "@/stores/derived.store";
 import { $showSun, $showWind, $showClearance } from "@/stores/viewControls.store";
 import { isNum, GROUP_STALE_MS } from "@/lib/flightGeometry";
+import { createTerrainProbe } from "@/lib/terrainProbe";
 
 // Globe overlays for the derived situation: terrain clearance, wind and sun.
 //
@@ -50,15 +52,26 @@ export default function SituationLayer() {
 	// Terrain sampling + the derived recompute are global concerns, not per-entity.
 	useEffect(() => {
 		if (!$viewer) return;
+		// The provider's own most detailed height, so AGL is the same number at
+		// every zoom (lib/terrainProbe.ts has the measurements). With no real
+		// terrain loaded (offline, or before the provider resolves) there is no
+		// height to ask for, and AGL is unknown rather than "altitude above the
+		// ellipsoid" drawn in the clearance colours.
+		const probe = createTerrainProbe(async (lat, lon) => {
+			const provider = $viewer.terrainProvider;
+			if (!provider?.availability) return undefined;
+			const [c] = await sampleTerrainMostDetailed(provider, [Cartographic.fromDegrees(lon, lat)]);
+			return c?.height;
+		});
 		setTerrainSampler(() => {
 			const f = $aircraftStore.get();
 			if (!f || !isNum(f.lat) || !isNum(f.lon)) return null;
-			// globe.getHeight reads only tiles already in memory and returns
-			// undefined otherwise, which is the honest answer while they stream in.
+			// globe.getHeight reads only tiles already in memory, at whatever
+			// detail the camera asked for; the probe decides whether to believe it.
 			const h = $viewer.scene.globe.getHeight(
 				Cartographic.fromDegrees(f.lon, f.lat),
 			);
-			return isNum(h) ? h : null;
+			return probe.heightAt(f.lat, f.lon, isNum(h) ? h : null);
 		});
 		const stopDerived = startDerived();
 		return () => { setTerrainSampler(null); stopDerived(); };

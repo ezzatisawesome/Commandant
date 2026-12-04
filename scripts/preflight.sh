@@ -40,10 +40,13 @@ stage "relay suite"         sh -c 'cd packages/relay && uv run pytest -q'
 stage "cli hub suite"       sh -c 'cd packages/cli && uv run --group dev pytest -q'
 stage "console suite"       sh -c 'cd packages/console && npm test --silent'
 stage "console typecheck"   sh -c 'cd packages/console && npm run typecheck --silent'
-stage "console prod build"  sh -c 'cd packages/console && npm run build'
+# Built into .next-prod (NEXT_DIST_DIR, next.config.mjs), never .next: a dev
+# server that is running owns .next, and a production build written over it
+# breaks the page the operator has open.
+stage "console prod build"  sh -c 'cd packages/console && NEXT_DIST_DIR=.next-prod npm run build'
 # The Cesium minifier bug only a production build surfaces: a chunk that does
 # not parse means the page never mounts, and a dev build cannot see it.
-stage "every chunk parses"  sh -c 'cd packages/console && out=$(find .next/static/chunks -name "*.js" -exec node --check {} \; 2>&1); [ -z "$out" ] && echo "all chunks parse" || { echo "$out"; exit 1; }'
+stage "every chunk parses"  sh -c 'cd packages/console && out=$(find .next-prod/static/chunks -name "*.js" -exec node --check {} \; 2>&1); [ -z "$out" ] && echo "all chunks parse" || { echo "$out"; exit 1; }'
 stage "telemetry frame"     sh -c 'cd packages/gs && uv run python scripts/frame_diff.py --ref origin/main 2>/dev/null | tail -1'
 
 if [ "$SOAK" = 1 ]; then

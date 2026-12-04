@@ -15,7 +15,9 @@ import {
 import type { LinkState, TelemetryFrame } from "@/types/app";
 import type { ClearanceBand } from "@/lib/flightGeometry";
 import { GROUP_STALE_MS, groupAgeMs } from "@/lib/flightGeometry";
-import { cellHoverText, isClipped } from "@/lib/strip";
+import {
+	NO_VALUE, STALE_DATA_MS, cellHoverText, cellMinRem, fmtNum as fmt, heartbeatStaleMs, isClipped, netAmpsView, batteryTone, sameCellView,
+} from "@/lib/strip";
 import { Sparkline } from "./Sparkline";
 import { HealthStrip } from "./HealthStrip";
 import { ControlBar } from "./ControlBar";
@@ -48,9 +50,7 @@ const CLEARANCE_TEXT: Record<ClearanceBand, string> = {
 };
 
 const M_TO_FT = 3.28084;
-const STALE_DATA_MS = 3000;
 
-const fmt = (v: unknown, digits = 1) => (isNum(v) ? v.toFixed(digits) : "—");
 
 function compass(deg: number): string {
 	const pts = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
@@ -61,6 +61,8 @@ function compass(deg: number): string {
 interface CellView {
 	label: string; value: string; unit?: string; tone: string; title?: string;
 	control?: number;
+	/** Narrowest this cell may be squeezed, rem (lib/strip.ts cellMinRem). */
+	minRem?: number;
 	/** How long ago this reading's MAVLink stream last arrived, when the cell's
 	 *  field belongs to one. Past GROUP_STALE_MS the cell is dimmed and struck
 	 *  through: the value shown is the last one received, not a live reading. */
@@ -133,7 +135,7 @@ const Cell = memo(function Cell({
 			// differences now fall out of the BOTTOM of the cell, where nothing is
 			// being compared.
 			//
-			// `min-w-[4.75rem]`: an even split with no floor gives a cell about
+			// The `minWidth` floor: an even split with no floor gives a cell about
 			// 40 px on a phone, which truncates every label to two characters, so
 			// the strip is full of "AI…" and "AL…" and says nothing. With a floor
 			// the row overflows and is dragged sideways instead — a readable
@@ -144,8 +146,9 @@ const Cell = memo(function Cell({
 			// 750 px, past every mobile breakpoint, and crushed sixteen cells just
 			// as badly as it did in portrait. Below the floor a cell is not a
 			// smaller instrument, it is no instrument.
-			className={`relative flex min-w-[4.75rem] flex-1 basis-0 flex-col items-start justify-start
-				px-2.5 text-left
+			style={{ minWidth: `${view.minRem ?? cellMinRem("")}rem` }}
+			className={`relative flex flex-1 basis-0 flex-col items-start justify-start
+				px-2 text-left
 				${editing ? "cursor-pointer rounded ring-1 ring-sky-400/40 hover:bg-sky-400/10" : "cursor-default"}`}
 		>
 			{/* The reveal. Upward, because the strip is on the bottom edge, and
@@ -171,7 +174,7 @@ const Cell = memo(function Cell({
 			) : null}
 
 			<span ref={labelRef}
-				className="w-full truncate text-[9px] uppercase leading-none tracking-wide text-white/45">
+				className="w-full truncate text-[9px] uppercase leading-none tracking-wide text-white/55">
 				{view.label}
 			</span>
 			<div className="flex w-full items-baseline gap-1 leading-none">
@@ -179,16 +182,28 @@ const Cell = memo(function Cell({
 				    but struck through and dimmed, so it cannot be mistaken for a
 				    live one at a glance. The frame being fresh does not make every
 				    field in it fresh. */}
-				<span ref={valueRef} className={`truncate font-mono text-[13px] ${
-					isNum(view.staleMs) ? "text-white/35 line-through decoration-white/30" : view.tone
+				{/* A cell with nothing to show is dimmed whatever its field, so the
+				    readings that ARE arriving stand out from the ones that are not:
+				    sixteen bright dashes read as sixteen values. */}
+				<span ref={valueRef} className={`truncate font-mono text-[13px] tabular-nums ${
+					isNum(view.staleMs) ? "text-white/35 line-through decoration-white/30"
+						: view.value === NO_VALUE ? "text-white/30" : view.tone
 				}`}>{view.value}</span>
 				{view.unit ? <span className="shrink-0 text-[9px] text-white/40">{view.unit}</span> : null}
-				{view.control !== undefined ? <ControlBar value={view.control} /> : null}
 			</div>
+			{/* The deflection bar goes UNDER the number, in the slot a charted cell
+			    gives its sparkline. Beside it, a 60 px bar in a 58 px cell left the
+			    number no room at all: on a live flight the elevator read "-…". */}
+			{view.control !== undefined ? <ControlBar value={view.control} width={44} height={10} /> : null}
 			{spark ? <Sparkline values={spark} width={44} height={10} /> : null}
 		</button>
 	);
-});
+}, (a, b) =>
+	// `onEdit` is deliberately not compared: it is a fresh closure every render,
+	// and what it does depends only on the cell's row and index, which are in
+	// its key. Comparing it made the memo a no-op: measured against a live
+	// flight, all 22 cells re-rendered on every 10 Hz tick (236 renders/s).
+	a.editing === b.editing && a.spark === b.spark && sameCellView(a.view, b.view));
 
 const Divider = () => <div className="mx-0.5 mt-0.5 h-7 w-px shrink-0 bg-white/10" />;
 
@@ -252,7 +267,10 @@ export function TelemetryStrip() {
 						label: meta.label, unit: d.wind && !windCold ? meta.unit : undefined,
 						value: d.wind === null ? "—"
 							: windCold ? `${d.wind.speedMps.toFixed(1)} cold`
-							: `${d.wind.speedMps.toFixed(1)} ${compass(d.wind.fromDeg)}`,
+							// Direction first, so the unit follows the number: the other
+							// way round read "5.6 W m/s", which is a wind from the west
+							// that looks like watts.
+							: `${compass(d.wind.fromDeg)} ${d.wind.speedMps.toFixed(1)}`,
 						tone: windCold ? "text-amber-400" : "text-white",
 						title: d.wind === null ? "no EKF2 wind estimate yet"
 							: windCold
@@ -333,30 +351,58 @@ export function TelemetryStrip() {
 		}
 		const def = FIELD_BY_KEY[key];
 		if (!def) return null;
+		const raw = f ? f[def.key] : undefined;
 		// Has the stream behind this cell stopped? `undefined` when the field has
 		// no MAVLink carrier, when the daemon reports no ages (an older gs), or
 		// when the stream is current.
 		const age = def.group ? groupAgeMs(f?.ages, def.group) : null;
-		const staleMs = isNum(age) && age > GROUP_STALE_MS ? age : undefined;
+		// Mode and armed ride the heartbeat, so they are as old as the link.
+		const staleMs = def.key === "mode" || def.key === "armed"
+			? (raw === undefined ? undefined : heartbeatStaleMs(linkState, f?.dataAgeMs))
+			: isNum(age) && age > GROUP_STALE_MS ? age : undefined;
 		const stale = (v: CellView): CellView => (staleMs === undefined ? v : {
 			...v, staleMs,
 			title: `${def.label}: this stream stopped ${(staleMs / 1000).toFixed(0)} s ago — `
 				+ `the value shown is the last one received, not a live reading`,
 		});
-		const raw = f ? f[def.key] : undefined;
 		if (def.kind === "text") {
+			const minRem = cellMinRem(def.key);
+			if (def.key === "armed") {
+				// Armed is shown by FORM as well as colour: a filled amber block
+				// against plain text, so it is told apart at the edge of vision
+				// and without colour vision. Disarmed is the resting state and
+				// stays quiet.
+				return stale({
+					label: def.label, minRem,
+					value: raw === undefined ? "—" : raw ? "ARMED" : "DISARMED",
+					tone: raw ? "rounded-sm bg-amber-400 px-1 font-semibold text-black"
+						: "text-white/80",
+				});
+			}
 			return stale({
-				label: def.label,
-				value: def.key === "armed"
-					? (raw === undefined ? "—" : raw ? "ARMED" : "DISARMED")
-					: ((raw as string | undefined) ?? "—"),
-				tone: def.key === "armed" && raw ? "text-amber-300" : "text-white",
+				label: def.label, minRem,
+				value: (raw as string | undefined) ?? "—",
+				tone: def.key === "mode" ? "font-semibold text-white" : "text-white",
 			});
 		}
 		if (def.kind === "control") {
 			return stale({
 				label: def.label, value: fmt(raw, def.digits ?? 0), unit: def.unit,
 				tone: "text-white", control: isNum(raw) ? raw : undefined,
+			});
+		}
+		if (def.key === "current") {
+			// Signed, and said in words on hover: + is into the pack.
+			return stale({
+				label: def.label, unit: def.unit, tone: "text-white",
+				...netAmpsView(raw, def.digits ?? 1),
+			});
+		}
+		if (def.key === "batteryRemaining") {
+			return stale({
+				label: def.label, value: fmt(raw, def.digits ?? 0), unit: def.unit,
+				tone: batteryTone(f?.batteryWarning),
+				title: f?.batteryWarning ? `battery ${f.batteryWarning}` : undefined,
 			});
 		}
 		return stale({
@@ -389,7 +435,7 @@ export function TelemetryStrip() {
 		// picker opens UPWARD out of the strip, and on a phone it is nearly screen
 		// width — so it ran under the dock rail, and a tap aimed at a channel row
 		// opened a panel instead. While the picker is open it outranks the dock.
-		<div className={`pointer-events-none fixed inset-x-0 bottom-0 flex flex-col items-stretch
+		<div data-telemetry-strip className={`pointer-events-none fixed inset-x-0 bottom-0 flex flex-col items-stretch
 			${picking ? "z-[60]" : "z-40"}`}>
 			{/* Field picker, opened by clicking a cell in edit mode. */}
 			{picking ? (

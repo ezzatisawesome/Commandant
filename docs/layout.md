@@ -75,6 +75,43 @@ The ball's scale and its cull margin have to be chosen together. At the first
 scale tried, the labelled marks fell outside the disc and the ball showed a
 horizon and two anonymous ticks. There is a test for that.
 
+The boxed value at each tape's pointer is the largest text on the instrument,
+and a scale label that would sit behind the box is not drawn (`tapeLabelClear`):
+the box is translucent, and "15.0" over a ghosted "15" read as a smear. Every
+HUD glyph has a dark outline painted under its fill, because the HUD has no
+background and green text over sunlit dry grass had almost no contrast.
+
+## The strip's state cells
+
+Mode and armed are the two words on the strip that must never be clipped, so
+they reserve room for their own longest value (`lib/strip.ts` `CELL_MIN_REM`)
+and the numeric cells give it up; the width is fixed per field, so a mode change
+does not shift the columns beside it. Armed is a filled amber block, told apart
+by form as well as colour. Both ride the heartbeat, so with the link stale they
+are struck through like any other cold reading, and the failsafe chip says
+`stale` rather than `clear`. A cell with no value is dimmed. A control surface's
+bar sits under its number, in the slot a charted cell gives its sparkline.
+
+The numeric cells' floor is 4.125 rem, the widest at which the default sixteen
+cells fit a 1280 px laptop (`lib/strip.ts` `stripRowMinPx`, held by a test): at
+4.5 the row needed 1337 px, scrolled sideways and lost its last cell. "Solar Gen"
+and "Irradiance" were shortened to "Solar" and "Irrad." for the same row; the
+picker still lists them by channel. Past the floor, with more cells than fit, the
+row still scrolls: that is the deliberate fallback, not the default.
+
+Net amps carries its sign: `+2.1` is into the pack, `-3.4` out of it, and the
+hover text says so in words (`netAmpsView`). The convention is in
+`docs/ws-contract.md`.
+
+Next's dev-mode badge is off (`devIndicators: false`): it sat on the link column.
+
+## Nothing to fly
+
+`components/flight/LinkEmptyState.tsx`. With no vehicle on screen, one card says
+which of two things is missing: the ground station (the socket is not open) or
+the vehicle (gs is up and has heard nothing). It is not drawn once a vehicle has
+been placed on the globe; a dropped link mid-flight is the strip's job.
+
 ## Alerts
 
 `lib/alerts.ts` decides what interrupts; `components/flight/Alerts.tsx` draws it.
@@ -122,6 +159,12 @@ terrain. Markers used to sit at the aircraft's current altitude, which made ever
 plan look flat and left the number that matters most — how high the aircraft will
 be at that point — reachable only as a figure in a table.
 
+A loiter's orbit is always drawn, as a ring at the item's altitude in the item's
+execution colour, with its radius, direction (`CCW` for a negative radius) and
+turns or seconds in the label. It used to exist only as an edit-mode grabber, so
+a plan of stacked circles was a row of dots while monitoring. Labels of items
+over one point are laid out in a column (`stackIndex`).
+
 In edit mode each item grows grabbers:
 
 | Handle | Gesture | Edits |
@@ -154,6 +197,27 @@ than appending. Appending lands the new vertex at the end of the run, which on a
 closed ring draws a spur across the polygon instead of a bend in the edge the
 operator grabbed.
 
+
+### The vehicle's plan, and a draft that is not it
+
+gs reads the mission the vehicle holds without being asked (on arm, when PX4
+says it changed, after an upload) and sends it as `vehicle_mission`. An empty
+draft, or one nobody has edited since it came from the vehicle, takes it, so a
+console that is only watching draws the plan and the highlighted current item.
+A draft with work in it is never replaced (`mission.store.ts`
+`receiveVehicleMission`). When the two differ, the dock's mission icon carries
+an amber dot, and the panel says the vehicle holds a different plan and offers
+"Show vehicle's". Neither interrupts.
+
+### Speed changes
+
+A `change_speed` (DO_CHANGE_SPEED) has no place, so it is not a marker and the
+route does not bend through it. It is a row in the table, with its speed in m/s
+and airspeed or groundspeed, added with "+ Speed change" and moved with the row
+arrows. On the globe and in the table it is written on the item that follows it
+("90 m · r 75 m CCW · airspeed 11.5 m/s"), which is where the aircraft flies at
+that speed. A `loiter_to_alt` is drawn like the other loiters: a ring at its
+radius and altitude.
 
 ## Command authority
 

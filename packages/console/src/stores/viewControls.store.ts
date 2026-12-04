@@ -32,3 +32,16 @@ export const SURFACE_EXAGGERATION = 4;
 
 // Lift bars along the wing, scaled to the live load factor (lib/wingLoads).
 export const $showWingLoads = atom(true);
+
+// The scene. Clouds are the sim's weather as someone outside sees it
+// (SkyLayer); off, the sky is clear whatever the sim says. On by default: a
+// crew drilling a cloud has to be able to see it.
+export const $showClouds = atom(true);
+
+// Google's photorealistic 3D tiles (buildings, trees) in place of the terrain
+// and imagery (PhotorealLayer). Off by default: they stream from Google, so the
+// field hub, usually offline, cannot show them, and each page load is a billed
+// session on the Cesium Ion account.
+export const $showPhotoreal = atom(false);
+export type PhotorealState = "off" | "loading" | "on" | "unavailable";
+export const $photorealState = atom<PhotorealState>("off");

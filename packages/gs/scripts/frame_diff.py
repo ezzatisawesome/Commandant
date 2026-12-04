@@ -36,13 +36,16 @@ REPO_SRC = os.path.join(HERE, "..", "src")
 def _checkout(ref: str, into: str) -> str:
     """Materialise gs/bridge.py from `ref` next to the current package files."""
     pkg = os.path.join(into, "gs")
-    os.makedirs(pkg, exist_ok=True)
+    # The whole current package, not just __init__: bridge.py imports its
+    # siblings (host, events, track, ...), and with only __init__ beside it
+    # the old version could not be imported at all.
+    shutil.copytree(os.path.join(REPO_SRC, "gs"), pkg,
+                    ignore=shutil.ignore_patterns("__pycache__"))
     blob = subprocess.run(
         ["git", "show", f"{ref}:packages/gs/src/gs/bridge.py"],
         capture_output=True, text=True, cwd=HERE, check=True).stdout
     with open(os.path.join(pkg, "bridge.py"), "w") as fh:
         fh.write(blob)
-    shutil.copy(os.path.join(REPO_SRC, "gs", "__init__.py"), pkg)
     return into
 
 def msg(t, **f):

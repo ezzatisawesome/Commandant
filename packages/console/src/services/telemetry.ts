@@ -1,4 +1,4 @@
-import { JulianDate } from "cesium";
+import { JulianDate, SkyBox } from "cesium";
 import { v4 as uuidv4 } from "uuid";
 
 import type {
@@ -12,6 +12,7 @@ import type {
 	MissionAckMessage,
 	MissionItem,
 	MissionMessage,
+	VehicleMissionMessage,
 	ParamAckMessage,
 	ParamValueMessage,
 	RallyAckMessage,
@@ -23,7 +24,8 @@ import type {
 import { pushFrame, markLinkDiscontinuity, loadHistory, clearRun, type HistoryMessage } from "@/stores/aircraft.store";
 import { resetDerived } from "@/stores/derived.store";
 import { $viewerStore } from "@/stores/cesium.store";
-import { $linkState, $commander } from "@/stores/link.store";
+import { applyDaylight } from "@/lib/renderQuality";
+import { $linkState, $commander, $gsReachable } from "@/stores/link.store";
 import { $commandToken, $tokenRequired } from "@/stores/token.store";
 import { $replay } from "@/stores/replay.store";
 import { pushStatus } from "@/stores/statustext.store";
@@ -40,8 +42,11 @@ import {
 	markPlanRead,
 	clearPlanRead,
 	setVehicleMission,
+	receiveVehicleMission,
 } from "@/stores/mission.store";
 import { setFenceItems, setRallyItems, setVehicleFence } from "@/stores/geo.store";
+import { $practice, $practiceMode, receiveSharedPlan } from "@/stores/ops.store";
+import type { OpsPlan, PlannedFault, PracticeState } from "@/lib/ops";
 import envs, { IS_VIEW } from "@/lib/envs";
 
 // How long a command waits for its ack before we give up (gs retries internally
@@ -108,6 +113,16 @@ function armTransferTimer(
 	}, MISSION_TIMEOUT_MS);
 }
 
+// An ops_push or a practice request awaiting its reply. Both are answered at
+// once by gs (nothing waits on the radio), so a command's leash is plenty.
+interface PendingReply {
+	resolve: (ack: { ok: boolean; text: string }) => void;
+	reject: (err: Error) => void;
+	timer: ReturnType<typeof setTimeout>;
+}
+
+export type PracticeRequest = "practice_start" | "practice_stop" | "fault_fire" | "fault_clear";
+
 interface PendingGeo {
 	resolve: (ack: FenceAckMessage | RallyAckMessage) => void;
 	reject: (err: Error) => void;
@@ -142,6 +157,8 @@ export class TelemetryClient {
 	// fence_push / rally_push requests awaiting their ack, keyed by id.
 	private pendingFence = new Map<string, PendingGeo>();
 	private pendingRally = new Map<string, PendingGeo>();
+	// ops_push and practice_* requests awaiting ops_ack / practice_ack, by id.
+	private pendingReplies = new Map<string, PendingReply>();
 
 	constructor(private url: string = envs.MAVLINK_WS_ENDPOINT) {}
 
@@ -169,6 +186,7 @@ export class TelemetryClient {
 
 		ws.onopen = () => {
 			this.reconnectDelay = RECONNECT_MIN_MS;
+			$gsReachable.set(true);
 			if (IS_VIEW) $commander.set(false); // watching, never commanding
 			if (this.hadSession) {
 				// Live-execution state from the previous socket is unknown now; the
@@ -191,6 +209,10 @@ export class TelemetryClient {
 				// rebooted, or this may be a different aircraft.
 				setVehicleMission(null);
 				setVehicleFence(null);
+				// gs may have restarted and forgotten the ops plan and the
+				// session. If it still has them it says so on connect.
+				receiveSharedPlan(null);
+				$practice.set(null);
 			}
 			this.hadSession = true;
 			// Bid to be the single active commander as soon as the socket is up, so
@@ -239,6 +261,12 @@ export class TelemetryClient {
 				// A readback is the one moment the draft and the vehicle provably
 				// agree, so record it as what the vehicle holds.
 				setVehicleMission((msg as MissionMessage).items);
+				$missionProgress.set(null);
+			} else if (type === "vehicle_mission") {
+				// gs read the vehicle's plan on its own account (on arm, on a
+				// change, after an upload). It is what the vehicle holds; the
+				// draft follows only when there is no unsaved work in it.
+				receiveVehicleMission((msg as VehicleMissionMessage).items);
 				$missionProgress.set(null);
 			} else if (type === "mission_progress") {
 				const p = msg as { phase: "upload" | "download"; seq: number; count: number };
@@ -306,6 +334,19 @@ export class TelemetryClient {
 				pushStatus(SEVERITY_WARNING,
 					"vehicle rebooted — parameters cleared, re-read them before trusting any value",
 					r.t ?? Date.now());
+			} else if (type === "ops") {
+				receiveSharedPlan((msg as unknown as { plan: OpsPlan }).plan);
+			} else if (type === "practice") {
+				$practice.set(msg as unknown as PracticeState);
+			} else if (type === "ops_ack" || type === "practice_ack") {
+				const a = msg as unknown as { id: string; ok: boolean; text: string };
+				this.noteAuthority(a);
+				const p = this.pendingReplies.get(a.id);
+				if (p) {
+					clearTimeout(p.timer);
+					this.pendingReplies.delete(a.id);
+					p.resolve({ ok: a.ok, text: a.text });
+				}
 			} else if (type === "history") {
 				// The run so far, sent once as this socket opens (gs track.py).
 				loadHistory(msg as unknown as HistoryMessage);
@@ -325,6 +366,7 @@ export class TelemetryClient {
 			// Mark the link lost (HUD dot goes red) but keep the last frame, trail and
 			// history on screen — wiping them on every WiFi blip was disorienting.
 			$linkState.set("lost");
+			$gsReachable.set(false);
 			$commander.set(null); // authority is unknown again until we re-claim
 			// The last frame, trail and history stay on screen (see above), but
 			// nothing may pretend the gap did not happen:
@@ -367,19 +409,19 @@ export class TelemetryClient {
 		// Every frame of a replay says so, so joining or reloading mid-replay
 		// still tells the truth. Latched off only by a frame that is not one.
 		$replay.set(frame.replay === true);
+		$practiceMode.set(frame.practice === true);
 		pushFrame(frame as TelemetryFrame);
 
 		if (frame.sunEpochMs !== undefined) {
 			const viewer = $viewerStore.get();
 			if (viewer && !viewer.isDestroyed()) {
 				viewer.clock.currentTime = JulianDate.fromDate(new Date(frame.sunEpochMs));
-				// Fade the ground atmosphere with the sun so the blue haze stays in
-				// daylight but night is dark even when zoomed in: full brightness by
-				// ~200 W/m^2, -> -1 (dark) at 0.
-				if (frame.irradiance !== undefined) {
-					viewer.scene.globe.atmosphereBrightnessShift =
-						Math.min(0, frame.irradiance / 200 - 1);
-				}
+				// Follow the daylight: the haze, the ground going dark, the stars
+				// (renderQuality.applyDaylight). `daylight` is what anyone outside
+				// sees; a crew console in practice is not sent `irradiance` (gs
+				// SIM_TRUTH_KEYS). Cloud is SkyLayer's.
+				const day = frame.daylight ?? (frame.irradiance !== undefined ? Math.min(1, frame.irradiance / 200) : undefined);
+				if (day !== undefined) applyDaylight(viewer, day, () => SkyBox.createEarthSkyBox());
 			}
 		}
 	}
@@ -734,6 +776,44 @@ export class TelemetryClient {
 		});
 	}
 
+	// --- ops plan + practice (gs/practice.py) -----------------------------------
+
+	/** Share an ops plan: gs holds it and hands it to every console. */
+	pushOps(plan: OpsPlan): Promise<{ ok: boolean; text: string }> {
+		return this.request({ type: "ops_push", plan });
+	}
+
+	/** Start or stop the practice session, or fire or clear one of its faults. */
+	practice(type: PracticeRequest, faultId?: string): Promise<{ ok: boolean; text: string }> {
+		return this.request(faultId === undefined ? { type } : { type, faultId });
+	}
+
+	/** Break something now: one fault, fired at once, starting a session if
+	 *  none is running (gs Practice.inject). */
+	injectFault(fault: PlannedFault): Promise<{ ok: boolean; text: string }> {
+		return this.request({ type: "fault_inject", fault });
+	}
+
+	private request(body: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+		return new Promise((resolve, reject) => {
+			if (IS_VIEW) {
+				reject(new Error("read-only view"));
+				return;
+			}
+			if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+				reject(new Error("not connected"));
+				return;
+			}
+			const id = uuidv4();
+			const timer = setTimeout(() => {
+				this.pendingReplies.delete(id);
+				reject(new Error("timeout"));
+			}, COMMAND_TIMEOUT_MS);
+			this.pendingReplies.set(id, { resolve, reject, timer });
+			this.send({ ...body, id });
+		});
+	}
+
 	private resolveGeoAck(pending: Map<string, PendingGeo>, ack: FenceAckMessage | RallyAckMessage) {
 		this.noteAuthority(ack);
 		const p = pending.get(ack.id);
@@ -759,6 +839,11 @@ export class TelemetryClient {
 			p.reject(new Error(reason));
 		}
 		this.pendingMissions.clear();
+		for (const [, p] of this.pendingReplies) {
+			clearTimeout(p.timer);
+			p.reject(new Error(reason));
+		}
+		this.pendingReplies.clear();
 		for (const m of [this.pendingFence, this.pendingRally]) {
 			for (const [, p] of m) {
 				clearTimeout(p.timer);
@@ -812,6 +897,7 @@ export class TelemetryClient {
 		}
 		this.failAllPending("disconnected");
 		$linkState.set("lost");
+		$gsReachable.set(false);
 		$commander.set(null);
 		this.ws?.close();
 		this.ws = null;

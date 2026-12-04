@@ -245,3 +245,20 @@ describe("command authority is visible and recoverable", () => {
 		expect($commander.get()).toBe(true);
 	});
 });
+
+describe("set current is only offered on a row known to be the vehicle's item", () => {
+	it("refuses while the draft differs from, or was never compared with, the vehicle's plan", async () => {
+		const { setCurrentBlockedReason } = await import("@/components/flight/MissionPanel");
+		expect(setCurrentBlockedReason({ live: true, vehicleKnown: true, matches: true })).toBeNull();
+		// Reordered or edited since: row 3 here is not the vehicle's item 3.
+		expect(setCurrentBlockedReason({ live: true, vehicleKnown: true, matches: false })).toMatch(/differs/);
+		expect(setCurrentBlockedReason({ live: true, vehicleKnown: false, matches: false })).toMatch(/Download/);
+		expect(setCurrentBlockedReason({ live: false, vehicleKnown: true, matches: true })).toMatch(/no link/);
+	});
+	it("says which kinds stop an upload rather than letting gs refuse it", () => {
+		const r = uploadBlockedReason({ live: true, commander: true, count: 4, unknownKinds: ["cmd_178", "cmd_178"] });
+		expect(r).toMatch(/cmd_178/);
+		expect(r!.match(/cmd_178/g)).toHaveLength(1);
+		expect(uploadBlockedReason({ live: true, commander: true, count: 4, unknownKinds: [] })).toBeNull();
+	});
+});

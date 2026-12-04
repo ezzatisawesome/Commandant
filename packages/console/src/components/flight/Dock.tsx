@@ -28,6 +28,9 @@ export interface DockItem {
 	label: string;
 	icon: ReactNode;
 	panel: ReactNode;
+	/** Something behind this icon wants a look: an amber dot on it, with this
+	 *  sentence as its tooltip. It never opens the panel or takes focus. */
+	notice?: string | null;
 }
 
 /** Which panel is open after clicking `clicked`, given `current`.
@@ -105,17 +108,21 @@ export function Dock({ items }: { items: DockItem[] }) {
 				{items.map((i) => (
 					<button
 						key={i.key}
-						title={i.label}
-						aria-label={i.label}
+						title={i.notice ? `${i.label}: ${i.notice}` : i.label}
+						aria-label={i.notice ? `${i.label}: ${i.notice}` : i.label}
 						aria-pressed={open === i.key}
 						onClick={() => setOpen((o) => nextOpen(o, i.key))}
-						className={`flex h-9 w-9 items-center justify-center rounded sm:h-7 sm:w-7 ${
+						className={`relative flex h-9 w-9 items-center justify-center rounded sm:h-7 sm:w-7 ${
 							open === i.key
 								? "bg-white/15 text-white"
 								: "text-white/45 hover:bg-white/10 hover:text-white"
 						}`}
 					>
 						{i.icon}
+						{i.notice ? (
+							<span data-dock-notice={i.key}
+								className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-amber-400" />
+						) : null}
 					</button>
 				))}
 			</div>

@@ -29,7 +29,17 @@ import { chromium } from "playwright";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONSOLE_DIR = path.resolve(HERE, "..");
 const GS_DIR = path.resolve(HERE, "../../gs");
-const WS_PORT = 8790;
+// Ports, and the build directory, can be moved so this runs beside a live gs
+// and a dev server (which own 8790, 14550, 14555 and .next):
+//   E2E_WS_PORT=8891 E2E_MAV_PORT=14650 E2E_JSON_PORT=14655 \
+//   NEXT_DIST_DIR=.next-prod node scripts/e2e-functional.mjs
+const WS_PORT = Number(process.env.E2E_WS_PORT || 8790);
+const MAV_PORT = Number(process.env.E2E_MAV_PORT || 14550);
+const JSON_PORT = Number(process.env.E2E_JSON_PORT || 14555);
+const FIXTURE_ARGS = ["run", "python", "-u", "scripts/e2e_fixture.py", "--ws-port", String(WS_PORT),
+	"--mav-port", String(MAV_PORT), "--json-port", String(JSON_PORT)];
+// NEXT_PUBLIC_* is compiled into the bundle, so the build has to be told too.
+const WEB_ENV = { ...process.env, NEXT_PUBLIC_MAVLINK_WS_ENDPOINT: `ws://localhost:${WS_PORT}` };
 
 const steps = [];
 let page;
@@ -194,14 +204,14 @@ try {
 await new Promise((r) => setTimeout(r, 1500));
 
 await requirePortFree(WS_PORT, "gs websocket");
-await requirePortFree(14550, "gs mavlink");
+await requirePortFree(MAV_PORT, "gs mavlink");
 
 const webPort = await freePort();
 console.log("\nCommandant end-to-end — real browser, real daemon, stand-in autopilot\n");
 console.log(" bringing it up");
 
 const gs = spawnLogged("gs", "uv",
-	["run", "python", "-u", "scripts/e2e_fixture.py", "--ws-port", String(WS_PORT)],
+	FIXTURE_ARGS,
 	{ cwd: GS_DIR });
 if (!await waitForLine(gs, /^READY$/, 40000)) {
 	console.log("  FAIL gs fixture never reported a vehicle");
@@ -219,12 +229,11 @@ step("gs up, locked onto the vehicle", true, `ws://localhost:${WS_PORT}`);
 // freshness heuristic over a directory tree is the kind of thing that is wrong
 // once and costs another evening.
 console.log("\n building the console — next start serves a build, not the source");
-execSync("npx next build", { cwd: CONSOLE_DIR, stdio: "inherit" });
+execSync("npx next build", { cwd: CONSOLE_DIR, stdio: "inherit", env: WEB_ENV });
 
 const web = spawnLogged("next", "npx",
 	["next", "start", "-p", String(webPort)],
-	{ cwd: CONSOLE_DIR, env: { ...process.env,
-		NEXT_PUBLIC_MAVLINK_WS_ENDPOINT: `ws://localhost:${WS_PORT}` } });
+	{ cwd: CONSOLE_DIR, env: WEB_ENV });
 if (!await waitForLine(web, /Ready in|started server|Local:/i, 60000)) {
 	console.log("  FAIL the console server never started");
 	console.log(web.lines.slice(-12).map((l) => "      " + l).join("\n"));
@@ -542,7 +551,9 @@ console.log("\n parameters");
 
 await check("the parameter editor opens", async () => {
 	await page.getByRole("button", { name: /vehicle configuration/i }).click();
-	await page.getByRole("button", { name: /^Parameters$/ }).click();
+	// The panel's sections are tabs (PanelTabs, role="tab"), not buttons: this
+	// looked for a button and timed out on every run.
+	await page.getByRole("tab", { name: /^Parameters$/ }).click();
 	return await until(() => page.getByRole("button", { name: /^Refresh$/ })
 		.isVisible().catch(() => false), { timeout: 10000 });
 }, () => "Refresh on screen");
@@ -600,7 +611,7 @@ await check("killing gs is reported, not hidden", async () => {
 // Bring it back. Recovery is the part that matters: a console that notices the
 // daemon left but cannot pick it up again has only noticed.
 const gs2 = spawnLogged("gs2", "uv",
-	["run", "python", "-u", "scripts/e2e_fixture.py", "--ws-port", String(WS_PORT)],
+	FIXTURE_ARGS,
 	{ cwd: GS_DIR });
 
 await check("gs comes back", () => waitForLine(gs2, /^READY$/, 40000),

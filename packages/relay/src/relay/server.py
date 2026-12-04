@@ -47,7 +47,7 @@ from websockets.http11 import Request
 
 # Message kinds we retain for late joiners. `telemetry` is the 5 Hz frame; the
 # others are sparse events a new viewer still needs to render a correct screen.
-RETAINED = ("telemetry", "link", "mission", "fence", "rally", "flight")
+RETAINED = ("telemetry", "link", "mission", "vehicle_mission", "fence", "rally", "flight", "ops", "practice")
 
 # A viewer whose write buffer exceeds this is skipped for that frame (see 3).
 SLOW_VIEWER_BYTES = 256 * 1024

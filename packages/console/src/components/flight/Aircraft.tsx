@@ -10,6 +10,7 @@ import {
 	CallbackProperty,
 	CallbackPositionProperty,
 	Color,
+	ColorMaterialProperty,
 	Entity,
 	HeadingPitchRoll,
 	Math as CesiumMath,
@@ -32,12 +33,24 @@ import {
 	$showTriad, $showHorizPlane, $followAircraft, $exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads,
 } from "@/stores/viewControls.store";
 import { $linkState } from "@/stores/link.store";
+import { $eyeStation, $opsEdit } from "@/stores/ops.store";
 import { pushStatus } from "@/stores/statustext.store";
 import { telemetryClient } from "@/services/telemetry";
 import { IS_VIEW } from "@/lib/envs";
 import { nodeTransformations } from "@/lib/modelAnimation";
 import { MODEL_URL, loadModelMeta } from "@/stores/modelMeta.store";
+import { dimmed } from "@/lib/overlayLight";
 import { easedPose, startPoseEasing } from "@/lib/poseEase";
+
+// The flown track and the commanded path. Opaque on purpose: a translucent
+// line records no depth, so the cloud pass (cloudSky.ts) took its pixels for
+// open sky and drew distant cloud over a line that was nearer.
+const TRACK_COLOR = Color.CYAN;
+const TARGET_COLOR = Color.ORANGE;
+const PLANE_FILL = Color.WHITE.withAlpha(0.15);
+const PLANE_EDGE = Color.WHITE.withAlpha(0.7);
+const planeFill = new Color();
+const planeEdge = new Color();
 
 // Live aircraft: a glTF model driven by MAVLink position + attitude, plus a
 // flight-path trail. Entities read the store inside CallbackProperty so updates
@@ -202,9 +215,10 @@ export default function Aircraft() {
 					return c ? new PolygonHierarchy(c) : undefined;
 				}, false),
 				perPositionHeight: true,
-				material: Color.WHITE.withAlpha(0.15),
+				// Dimmed at night (lib/overlayLight), like every unlit overlay.
+				material: new ColorMaterialProperty(new CallbackProperty(() => dimmed(PLANE_FILL, planeFill), false)),
 				outline: true,
-				outlineColor: Color.WHITE.withAlpha(0.7),
+				outlineColor: new CallbackProperty(() => dimmed(PLANE_EDGE, planeEdge), false),
 			},
 		});
 		horizPlaneRef.current = horizPlane;
@@ -229,7 +243,7 @@ export default function Aircraft() {
 					polyline: {
 						positions: chunks[idx] as Cartesian3[],  // static: uploaded once, never again
 						width: 2,
-						material: Color.CYAN.withAlpha(0.8),
+						material: TRACK_COLOR,
 						arcType: ArcType.NONE,
 					},
 				}));
@@ -248,7 +262,7 @@ export default function Aircraft() {
 			polyline: {
 				positions: new CallbackProperty(() => $trailTail.get(), false),
 				width: 2,
-				material: Color.CYAN.withAlpha(0.8),
+				material: TRACK_COLOR,
 				arcType: ArcType.NONE,
 			},
 		});
@@ -267,7 +281,7 @@ export default function Aircraft() {
 					polyline: {
 						positions: chunks[idx] as Cartesian3[],
 						width: 2,
-						material: Color.ORANGE.withAlpha(0.9),
+						material: TARGET_COLOR,
 						arcType: ArcType.NONE,
 					},
 				}));
@@ -285,7 +299,7 @@ export default function Aircraft() {
 			polyline: {
 				positions: new CallbackProperty(() => $targetTail.get(), false),
 				width: 2,
-				material: Color.ORANGE.withAlpha(0.9),
+				material: TARGET_COLOR,
 				arcType: ArcType.NONE,
 			},
 		});
@@ -330,6 +344,9 @@ export default function Aircraft() {
 		clickHandler.setInputAction((movement: { position: Cartesian2 }) => {
 			if (IS_VIEW) return;  // the viewer never commands a reposition
 			if ($linkState.get() !== "alive") return;
+			// Placing crew stations, or looking from one: a double-click there is
+			// a gesture at the plan, never a command to the aircraft.
+			if ($opsEdit.get() || $eyeStation.get()) return;
 			const cart = $viewer.camera.pickEllipsoid(
 				movement.position,
 				$viewer.scene.globe.ellipsoid,

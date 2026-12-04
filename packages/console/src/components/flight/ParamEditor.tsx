@@ -38,7 +38,6 @@ const ROW_CAP = 400; // cap rendered rows; search narrows beyond this
 // out as param_set and are confirmed by param_ack. Changed-from-default rows are
 // flagged against the airframe init script.
 export default function ParamEditor() {
-	const [open, setOpen] = useState(false);
 	const params = useStore($params);
 	const progress = useStore($paramProgress);
 	const paramError = useStore($paramError);
@@ -86,13 +85,12 @@ export default function ParamEditor() {
 	const [defaults, setDefaults] = useState<Record<string, number>>({});
 	const [meta, setMeta] = useState<Record<string, ParamMeta>>({});
 
-	// On FIRST open, pull the full list (a ~1000-param download over the radio —
-	// not something to repeat on every show/hide; the Refresh button is explicit),
-	// load the airframe defaults for diffing, and the bundled PX4 param metadata.
-	const fetchedOnce = useRef(false);
+	// On opening with NOTHING loaded, pull the full list (a ~1000-param download
+	// over the radio); with a table already in the store, show it and leave the
+	// radio alone, since Refresh is explicit. Also load the airframe defaults
+	// for diffing and the bundled PX4 param metadata.
 	useEffect(() => {
-		if (!open || fetchedOnce.current) return;
-		fetchedOnce.current = true;
+		if (Object.keys($params.get()).length === 0)
 		telemetryClient.refreshParams();
 		loadParamMeta().then(setMeta).catch(() => { /* metadata is optional */ });
 		// The airframe defaults drive the ● "changed from default" markers. They
@@ -113,7 +111,7 @@ export default function ParamEditor() {
 			})
 			.catch(() => setDefaultsNote("airframe defaults could not be read — the "
 				+ "● changed-from-default markers are off"));
-	}, [open]);
+	}, []);
 
 	const { rows, matched } = useMemo(() => {
 		const all = Object.values(params).sort((a, b) => a.name.localeCompare(b.name));
@@ -154,18 +152,10 @@ export default function ParamEditor() {
 	}
 
 	return (
-		<>
-			<Button
-				onClick={() => setOpen((o) => !o)}
-				variant="ghost"
-				className="h-7 w-64 border border-white/10 bg-black/60 text-xs backdrop-blur"
-			>
-				{open ? "Hide parameters" : "Parameters"}
-			</Button>
-
-			{open && (
-				<div className="flex max-h-[80vh] w-[30rem] max-w-[calc(100vw-2rem)] flex-col rounded-md border border-white/10 bg-black/80 backdrop-blur">
-					<div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
+		// Drawn directly: the dock owns opening, closing and the frame. This still
+		// had its own show/hide button, so the tab opened onto one button.
+		<div className="flex max-h-[70vh] w-[30rem] max-w-[calc(100vw-5rem)] flex-col">
+				<div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
 						<span className="text-xs font-semibold text-white">PX4 parameters</span>
 						<div className="flex items-center gap-2">
 							<span className="text-[10px] text-white/40">{total} loaded</span>
@@ -198,12 +188,12 @@ export default function ParamEditor() {
 					    rather than cleared — a thousand values should not vanish
 					    because the WiFi hiccuped — but not claimed as current. */}
 					{snapError ? (
-						<div className="px-3 pt-2 text-[10px] text-red-400">
+						<div className="pt-2 text-[10px] text-red-400">
 							✗ {snapError}
 						</div>
 					) : null}
 					{snapDiff ? (
-						<div className="border-b border-white/10 px-3 pb-2 pt-2 text-[10px]">
+						<div className="border-b border-white/10 pb-2 pt-2 text-[10px]">
 							<div className="flex items-center justify-between">
 								<span className="text-white/70">
 									vs snapshot {snapDiff.takenAt.slice(0, 19).replace("T", " ")}
@@ -245,24 +235,24 @@ export default function ParamEditor() {
 						</div>
 					) : null}
 					{defaultsNote ? (
-						<div className="px-3 pt-2 text-[10px] text-white/45">
+						<div className="pt-2 text-[10px] text-white/45">
 							▲ {defaultsNote}
 						</div>
 					) : null}
 					{paramsStale ? (
-						<div className="px-3 pt-2 text-[10px] text-amber-400">
+						<div className="pt-2 text-[10px] text-amber-400">
 							▲ the link dropped — these values predate it and are unverified;
 							refresh before trusting or editing any of them
 						</div>
 					) : null}
 					{paramError ? (
-						<div className="px-3 pt-2 text-[10px] text-amber-400">
+						<div className="pt-2 text-[10px] text-amber-400">
 							refresh incomplete ({paramError}) — {total} of the list loaded; retry when the link is alive
 						</div>
 					) : null}
 					{/* Download progress while the list streams in. */}
 					{progress ? (
-						<div className="px-3 pt-2">
+						<div className="pt-2">
 							<div className="h-1 w-full overflow-hidden rounded bg-white/10">
 								<div className="h-full bg-sky-400"
 									style={{ width: `${Math.round((progress.received / Math.max(progress.count, 1)) * 100)}%` }} />
@@ -271,7 +261,7 @@ export default function ParamEditor() {
 						</div>
 					) : null}
 
-					<div className="px-3 pt-2">
+					<div className="pt-2">
 						<input
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}
@@ -280,7 +270,7 @@ export default function ParamEditor() {
 						/>
 					</div>
 
-					<div className="mt-2 overflow-auto px-3 pb-3 font-mono text-[11px]">
+					<div className="mt-2 overflow-auto font-mono text-[11px]">
 						{rows.length === 0 ? (
 							<div className="py-4 text-center text-white/30">{total ? "no match" : "loading…"}</div>
 						) : (
@@ -337,8 +327,6 @@ export default function ParamEditor() {
 							</div>
 						) : null}
 					</div>
-				</div>
-			)}
-		</>
+		</div>
 	);
 }

@@ -9,11 +9,18 @@ import {
 	$missionProgress,
 	$missionEdit,
 	kindHasPosition,
+	isKnownKind,
 	removeItem,
 	reorderItem,
 	updateItem,
 	clearMission,
 	setMissionItems,
+	addSpeedChange,
+	adoptVehicleMission,
+	missionItemProblem,
+	speedNote,
+	SPEED_TYPE_AIRSPEED,
+	SPEED_TYPE_GROUNDSPEED,
 } from "@/stores/mission.store";
 import { $fenceItems, $rallyItems,
 	setFenceItems, setPlacingTarget, setRallyItems,
@@ -31,18 +38,43 @@ import { TKO_LAND_REQ_PARAM, blockersForSeq, lookupFrom, missionBlockers } from 
 import { MissionReadiness, RowFlag } from "@/components/flight/MissionReadiness";
 import type { MissionKind } from "@/types/app";
 
+// loiter_turns is not offered: PX4 v1.16 has no mission support for it and
+// refuses the upload. A plan that already holds one still shows it (kindsFor).
 const KINDS: MissionKind[] = [
-	"takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_turns", "rtl", "land",
+	"takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_to_alt",
+	"change_speed", "rtl", "land",
 ];
+const kindsFor = (kind: MissionKind): MissionKind[] => (KINDS.includes(kind) ? KINDS : [...KINDS, kind]);
+
+/** The speed a new change_speed starts at: the airspeed PX4 is trimmed to hold
+ *  when the parameters have been read, else unset (0), which the panel flags
+ *  and refuses to upload. Never a number made up here. */
+export function defaultChangeSpeed(param: (name: string) => number | undefined): number {
+	const trim = param("FW_AIRSPD_TRIM");
+	return typeof trim === "number" && Number.isFinite(trim) && trim > 0 ? +trim.toFixed(1) : 0;
+}
 
 // Which extra param each kind exposes in the table (beyond lat/lon/alt). The
 // radius column mirrors exactly what the globe's radial grabber edits, so the
 // number and the ring are always the same quantity.
-function extraParam(kind: MissionKind): { key: string; label: string } | null {
-	if (kind === "loiter_time") return { key: "seconds", label: "s" };
-	if (kind === "loiter_turns") return { key: "turns", label: "turns" };
-	const radius = radiusParamKey(kind);
-	if (radius) return { key: radius, label: "r(m)" };
+//
+// A timed or counted loiter has TWO numbers, and the table used to show only the
+// second: the seconds or the turns took the one extra column, so the radius of a
+// loiter_time or loiter_turns could be neither read nor typed here. A plan of
+// stacked circles is exactly a list of those.
+function radiusParam(kind: MissionKind): { key: string; label: string } | null {
+	const key = radiusParamKey(kind);
+	if (!key) return null;
+	return {
+		key,
+		label: key === "radius"
+			? "Orbit radius, m. Negative is counter-clockwise."
+			: "Accept radius, m: how close counts as reaching this waypoint.",
+	};
+}
+function holdParam(kind: MissionKind): { key: string; label: string } | null {
+	if (kind === "loiter_time") return { key: "seconds", label: "Seconds to hold" };
+	if (kind === "loiter_turns") return { key: "turns", label: "Turns to fly" };
 	return null;
 }
 
@@ -55,13 +87,40 @@ function extraParam(kind: MissionKind): { key: string; label: string } | null {
  * the operator has to change.
  */
 export function uploadBlockedReason(
-	opts: { live: boolean; commander: boolean | null; count: number },
+	opts: { live: boolean; commander: boolean | null; count: number; unknownKinds?: string[];
+		itemProblem?: string | null },
 ): string | null {
 	if (opts.count === 0) return "nothing to upload — add waypoints first";
+	// An item gs would refuse (a speed change with no speed): name the row.
+	if (opts.itemProblem) return opts.itemProblem;
+	// gs refuses a kind it cannot pack, so say which before the round trip. The
+	// alternative, dropping the item, would upload a different mission.
+	if (opts.unknownKinds?.length) {
+		return `this plan holds ${[...new Set(opts.unknownKinds)].join(", ")}, which this console cannot `
+			+ "author — delete those rows to upload from here, or upload the plan with the tool that made it";
+	}
 	if (!opts.live) return "no link to the vehicle";
 	// null = an older gs that never answered the claim; treat it optimistically
 	// and let the ack be the authority, as the rest of the UI does.
 	if (opts.commander === false) return "another console holds command";
+	return null;
+}
+
+/**
+ * Why "set current" cannot be sent, or null when it can.
+ *
+ * The button sends a row's seq, and PX4 reads that as an index into the mission
+ * IT holds. The draft renumbers itself on every add, remove and reorder, so once
+ * the two differ, "jump to row 3" sends the aircraft to whatever the vehicle has
+ * at 3 — a different point from the one the operator clicked. The globe already
+ * refuses to draw execution state on a diverged draft for the same reason.
+ */
+export function setCurrentBlockedReason(
+	opts: { live: boolean; vehicleKnown: boolean; matches: boolean },
+): string | null {
+	if (!opts.live) return "no link to the vehicle";
+	if (!opts.vehicleKnown) return "the vehicle's plan is not known — Download first, so this row is known to be its item";
+	if (!opts.matches) return "the draft differs from the vehicle's plan — Upload or Download first, or this would jump to a different item";
 	return null;
 }
 
@@ -87,7 +146,11 @@ export default function MissionPanel() {
 	const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 	const [busy, setBusy] = useState(false);
 
-	const blocked = uploadBlockedReason({ live, commander, count: items.length });
+	const blocked = uploadBlockedReason({
+		live, commander, count: items.length,
+		unknownKinds: items.filter((it) => !isKnownKind(it.kind)).map((it) => it.kind),
+		itemProblem: missionItemProblem(items),
+	});
 	// Will PX4 actually fly this once uploaded? It validates at the mode change,
 	// not the upload, so without this the operator gets a green tick here and a
 	// silent refusal later. Returns structured findings, so the chip can be two
@@ -98,6 +161,7 @@ export default function MissionPanel() {
 	// Does the draft still describe what the aircraft is flying? Recomputed from
 	// both stores so a drag or a reorder updates it immediately.
 	const matches = missionMatchesVehicle(items, vehicleMission);
+	const jumpBlocked = setCurrentBlockedReason({ live, vehicleKnown: vehicleMission !== null, matches });
 	const fence = useStore($fenceItems);
 	const blockers = missionBlockers(items, lookupFrom(params), fence);
 	// Whether the takeoff/landing rule could be checked at all. Unread is not
@@ -255,14 +319,22 @@ export default function MissionPanel() {
 				    something else entirely. */}
 				{items.length > 0 && vehicleMission === null ? (
 					<div className="px-1 pb-1 text-[10px] text-white/45">
-						▲ the vehicle's plan is not known — this is your draft. Download to
+						▲ the vehicle&apos;s plan is not known — this is your draft. Download to
 						see what it is flying, or Upload to make them the same.
 					</div>
 				) : null}
 				{items.length > 0 && vehicleMission !== null && !matches ? (
-					<div className="px-1 pb-1 text-[10px] text-amber-300">
-						▲ edited since the vehicle last took it — the globe is showing your
-						draft, not what it is flying. Upload to make them the same.
+					<div className="flex items-start justify-between gap-2 px-1 pb-1 text-[10px] text-amber-300">
+						<span>
+							▲ the vehicle holds a different plan ({vehicleMission.length} item{vehicleMission.length === 1 ? "" : "s"}) —
+							the globe is showing your draft, not what it is flying. Upload to
+							make them the same.
+						</span>
+						<Button size="sm" variant="outline" onClick={() => adoptVehicleMission()}
+							className="h-5 shrink-0 px-2 text-[9px]"
+							title="Replace this draft with the plan the vehicle holds. Your draft is discarded; Save it first to keep it.">
+							Show vehicle&apos;s
+						</Button>
 					</div>
 				) : null}
 				{items.length === 0 ? (
@@ -282,22 +354,49 @@ export default function MissionPanel() {
 						title="Altitude in metres ABOVE HOME — the frame mission items upload in (GLOBAL_RELATIVE_ALT_INT), not height above sea level. The HUD's altitude tape reads MSL, so the two differ by home's elevation.">
 						Alt ▲home
 					</span>
-						<span className="w-12 text-right" title="Radius, seconds or turns, depending on the type">Radius</span>
+						<span className="w-14 text-right" title="Orbit radius of a loiter (negative = counter-clockwise), or a waypoint's accept radius, metres">Radius</span>
+						<span className="w-12 text-right" title="How long a loiter holds: seconds for loiter_time, turns for loiter_turns">Hold</span>
 						<span className="flex-1" />
 						<span className="w-3" title="Warnings about this item" />
 						<span className="w-[5.5rem] text-right">Actions</span>
 					</div>
 					{items.map((it) => {
-						const extra = extraParam(it.kind);
-						const isCurrent = current === it.seq;
+						const known = isKnownKind(it.kind);
+						const radius = known ? radiusParam(it.kind) : null;
+						const hold = known ? holdParam(it.kind) : null;
+						// Execution state indexes the VEHICLE's mission, so it is only
+						// drawn on a draft known to be the same list (as on the globe).
+						const isCurrent = matches && current === it.seq;
 						return (
 							<div key={it.seq}
 								className={`flex items-center gap-1 border-b border-white/5 py-1 ${isCurrent ? "bg-yellow-400/10" : ""}`}>
 								<span className="w-4 text-white/40">{it.seq}</span>
+								{!known ? (
+									// A command the vehicle holds and this console has no kind
+									// for. Shown as what it is: inside the <select> it matched
+									// no option, so the browser displayed "takeoff".
+									<span className="h-6 w-[7.5rem] truncate px-1 leading-6 text-white/60"
+										title={`MAV_CMD ${String(it.kind).replace("cmd_", "")}: read from the vehicle, not editable here`}>
+										{it.kind}
+									</span>
+								) : (
 								<select
 									value={it.kind}
 									onChange={(e) => {
 										const kind = e.target.value as MissionKind;
+										if (kind === "change_speed") {
+											// A command, not a place: its numbers are a speed
+											// and a type, and none of the waypoint's carry over.
+											updateItem(it.seq, { kind, params: {
+												speedType: SPEED_TYPE_AIRSPEED,
+												speed: defaultChangeSpeed(lookupFrom(params)),
+											} });
+											return;
+										}
+										if (it.kind === "change_speed") {
+											updateItem(it.seq, { kind, params: {} });
+											return;
+										}
 										// A landing is where the aircraft touches DOWN, so it
 										// belongs at ground level. Inheriting the cruise
 										// altitude of the waypoint it was converted from is
@@ -309,9 +408,36 @@ export default function MissionPanel() {
 									}}
 									className="h-6 w-[7.5rem] rounded border border-white/15 bg-transparent px-1 text-white"
 								>
-									{KINDS.map((k) => <option key={k} value={k} className="bg-black">{k}</option>)}
+									{kindsFor(it.kind).map((k) => <option key={k} value={k} className="bg-black">{k}</option>)}
 								</select>
-								{kindHasPosition(it.kind) ? (
+								)}
+								{it.kind === "change_speed" ? (
+									// Speed and what it is measured against, in the
+									// space the three position columns take.
+									<span className="flex w-[10.5rem] items-center gap-1">
+										<input
+											type="number" min={0} step={0.5}
+											aria-label={`item ${it.seq} speed, m/s`}
+											value={it.params?.speed ?? 0}
+											onChange={(e) => updateItem(it.seq, { params: { ...it.params, speed: Number(e.target.value) } })}
+											className={`h-6 w-14 rounded border bg-transparent px-1 text-right text-white ${
+												(it.params?.speed ?? 0) > 0 ? "border-white/15" : "border-amber-400"}`}
+											title="Speed to hold from this item on, m/s"
+										/>
+										<span className="text-[9px] text-white/40">m/s</span>
+										<select
+											aria-label={`item ${it.seq} speed type`}
+											value={it.params?.speedType === SPEED_TYPE_GROUNDSPEED ? SPEED_TYPE_GROUNDSPEED : SPEED_TYPE_AIRSPEED}
+											onChange={(e) => updateItem(it.seq, { params: { ...it.params, speedType: Number(e.target.value) } })}
+											className="h-6 min-w-0 flex-1 rounded border border-white/15 bg-transparent px-1 text-white"
+											title="What the speed is: airspeed (what the wing feels) or groundspeed"
+										>
+											<option value={SPEED_TYPE_AIRSPEED} className="bg-black">airspeed</option>
+											<option value={SPEED_TYPE_GROUNDSPEED} className="bg-black">groundspeed</option>
+										</select>
+									</span>
+								) : null}
+								{it.kind === "change_speed" ? null : kindHasPosition(it.kind) ? (
 									<input
 										type="number"
 										value={it.alt ?? 0}
@@ -320,23 +446,38 @@ export default function MissionPanel() {
 										title="Altitude in metres above HOME (the upload frame) — or drag the ▲ handle on the globe"
 									/>
 								) : <span className="w-14" />}
-								{extra ? (
+								{it.kind === "change_speed" ? null : radius ? (
 									<input
 										type="number"
-										value={it.params?.[extra.key] ?? 0}
-										onChange={(e) => updateItem(it.seq, { params: { ...it.params, [extra.key]: Number(e.target.value) } })}
+										value={it.params?.[radius.key] ?? 0}
+										onChange={(e) => updateItem(it.seq, { params: { ...it.params, [radius.key]: Number(e.target.value) } })}
+										className="h-6 w-14 rounded border border-white/15 bg-transparent px-1 text-right text-white"
+										title={radius.label}
+									/>
+								) : <span className="w-14" />}
+								{it.kind === "change_speed" ? null : hold ? (
+									<input
+										type="number"
+										value={it.params?.[hold.key] ?? 0}
+										onChange={(e) => updateItem(it.seq, { params: { ...it.params, [hold.key]: Number(e.target.value) } })}
 										className="h-6 w-12 rounded border border-white/15 bg-transparent px-1 text-right text-white"
-										title={extra.label}
+										title={hold.label}
 									/>
 								) : <span className="w-12" />}
-								<span className="flex-1" />
+								{/* The speed this item is flown TO at, set by the change_speed
+								    above it: the same note the globe writes on its marker. */}
+								<span className="min-w-0 flex-1 truncate pl-1 text-[9px] text-sky-300/80"
+									title={speedNote(items, it.seq) ? `flown to at ${speedNote(items, it.seq)}` : undefined}>
+									{kindHasPosition(it.kind) ? speedNote(items, it.seq).replace("airspeed", "IAS").replace("groundspeed", "GS") : ""}
+								</span>
 								{/* The flag puts the problem ON the item, so "approach too
 								    steep" points at the landing rather than at the plan. */}
 								<RowFlag blockers={blockersForSeq(blockers, it.seq)} />
 								<button onClick={() => reorderItem(it.seq, -1)} className="px-1 text-white/50 hover:text-white" title="up">↑</button>
 								<button onClick={() => reorderItem(it.seq, 1)} className="px-1 text-white/50 hover:text-white" title="down">↓</button>
-								<button onClick={() => live && telemetryClient.setCurrentMissionItem(it.seq)}
-									disabled={!live} className="px-1 text-white/50 hover:text-white disabled:opacity-30" title="set current">◎</button>
+								<button onClick={() => jumpBlocked === null && telemetryClient.setCurrentMissionItem(it.seq)}
+									disabled={jumpBlocked !== null} className="px-1 text-white/50 hover:text-white disabled:opacity-30"
+									title={jumpBlocked ?? `make item ${it.seq} the one the vehicle flies next`}>◎</button>
 								<button onClick={() => removeItem(it.seq)} className="px-1 text-red-400/70 hover:text-red-400" title="delete">✕</button>
 							</div>
 						);
@@ -347,11 +488,21 @@ export default function MissionPanel() {
 			{items.length > 0 ? (
 				<div className="flex items-center justify-between border-t border-white/10 pt-1.5">
 					<span className="text-[9px] text-white/40">
-						{current !== null ? `flying item ${current}` : "not flying this plan"}
+						{current === null ? "not flying this plan"
+							: matches ? `flying item ${current} of ${items.length - 1}`
+							: `vehicle is on its item ${current} (not this draft's)`}
 					</span>
-					<Button size="sm" variant="ghost" onClick={() => clearMission()} className="h-6 px-2 text-[10px] text-white/50">
-						Clear
-					</Button>
+					<span className="flex items-center gap-1">
+						<Button size="sm" variant="ghost"
+							onClick={() => addSpeedChange(defaultChangeSpeed(lookupFrom(params)))}
+							className="h-6 px-2 text-[10px] text-white/70"
+							title="Add a speed change (DO_CHANGE_SPEED) at the end; move it with the row arrows to the item it should take effect before">
+							+ Speed change
+						</Button>
+						<Button size="sm" variant="ghost" onClick={() => clearMission()} className="h-6 px-2 text-[10px] text-white/50">
+							Clear
+						</Button>
+					</span>
 				</div>
 			) : null}
 		</div>

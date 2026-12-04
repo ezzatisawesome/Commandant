@@ -11,6 +11,8 @@ import {
 	headingTicks, tapeTicks, wrap360, ballPitchMarks, BALL_BANK_TICKS,
 	bankMajor, rollLabel, pitchLabel, quantize, HUD_STEP,
 	ballCentre, BALL_LABEL_DROP, hudGating, altSub,
+	TAPE_READOUT_HALF_PX, tapeLabelClear, tapeSpineBottomPx,
+	SPEED_TAPE, ALT_TAPE, type TapeSpec,
 } from "@/lib/hud";
 
 // Flight instruments drawn over the globe: airspeed and altitude tapes down the
@@ -59,6 +61,16 @@ const STROKE_DIM = "rgba(126,255,166,0.45)";  // minor ticks and spines only
 // must never be guessed at.
 const STROKE_UNIT = "rgba(150,255,180,0.95)";
 const FONT = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+// The boxed value under each pointer is the number the tape exists to show, so
+// it is the largest text on the instrument; the scale around it is context.
+const FONT_READOUT = "700 14px ui-monospace, SFMono-Regular, Menlo, monospace";
+// Every HUD glyph carries a dark outline painted UNDER its fill. The HUD has no
+// background of its own and the scene behind it is anything from night to sunlit
+// dry grass, where green-on-yellow text had almost no contrast. An outline costs
+// nothing per frame (unlike a filter over a full-screen SVG) and reads over both.
+const HALO = {
+	paintOrder: "stroke", stroke: "rgba(0,0,0,0.75)", strokeWidth: 3, strokeLinejoin: "round",
+} as const;
 
 // The attitude ball's own palette, which is deliberately NOT the HUD green.
 //
@@ -92,9 +104,7 @@ const BALL_PX_PER_DEG = 1.2;
 // the HUD's geometry — a corner that is clear at 1440 px need not be at 900, and
 // two instruments over the same pixels fail silently.
 
-/** The tapes: step between ticks, labelled every, and pixels per unit. */
-const SPEED_TAPE = { step: 1, labelEvery: 5, pxPerUnit: 9, halfPx: 92 };
-const ALT_TAPE = { step: 2, labelEvery: 10, pxPerUnit: 4.5, halfPx: 92 };
+// The tapes' scales (SPEED_TAPE, ALT_TAPE) are in lib/hud.ts too.
 
 export default function Hud() {
 	const f = useStore($hudFrame);
@@ -343,15 +353,13 @@ const AttitudeBall = memo(function AttitudeBall({
 			<circle cx={0} cy={0} r={1.6} fill={REF} />
 
 			{/* The numbers, because reading a 92 px disc to the degree is guesswork. */}
-			<text x={0} y={BALL_R + BALL_LABEL_DROP} textAnchor="middle" style={{ font: FONT }}
+			<text x={0} y={BALL_R + BALL_LABEL_DROP} textAnchor="middle" style={{ font: FONT, ...HALO }}
 				fill={known ? REF : "rgba(255,120,120,0.9)"}>
 				{known ? `${rollLabel(rollDeg)}  ${pitchLabel(pitchDeg)}` : "NO ATTITUDE"}
 			</text>
 		</g>
 	);
 });
-
-interface TapeSpec { step: number; labelEvery: number; pxPerUnit: number; halfPx: number }
 
 /** One vertical tape: ticks scrolling against a fixed boxed readout. */
 const Tape = memo(function Tape({
@@ -362,24 +370,28 @@ const Tape = memo(function Tape({
 	sub?: string; subTone?: string;
 }) {
 	const ticks = value === null ? [] : tapeTicks(
-		value, spec.step, spec.labelEvery, spec.pxPerUnit, spec.halfPx,
+		value, spec.step, spec.labelEvery, spec.pxPerUnit, spec.halfPx, spec.min,
 	);
 	const dir = side === "left" ? -1 : 1;     // which way the ticks point
 	return (
 		<g transform={`translate(${x} ${cy})`}>
 			{/* The spine. Drawn even with no value, so the HUD keeps its shape
 			    rather than collapsing when a field goes missing. */}
-			<line x1={0} y1={-spec.halfPx} x2={0} y2={spec.halfPx}
+			<line x1={0} y1={-spec.halfPx} x2={0}
+				y2={tapeSpineBottomPx(value, spec.pxPerUnit, spec.halfPx, spec.min)}
 				stroke={STROKE_DIM} strokeWidth={1} />
 			{ticks.map((t) => (
 				<g key={t.value} transform={`translate(0 ${t.offsetPx})`}>
 					<line x1={0} y1={0} x2={dir * (t.major ? 10 : 5)} y2={0}
 						stroke={t.major ? STROKE : STROKE_DIM}
 						strokeWidth={t.major ? 1.4 : 1} />
-					{t.label ? (
+					{/* A label that would sit under the readout box is not drawn: the
+					    box is translucent, and "15.0" over a ghosted "15" read as a
+					    smeared number exactly where the eye lands. */}
+					{t.label && tapeLabelClear(t.offsetPx) ? (
 						<text x={dir * 14} y={4}
 							textAnchor={side === "left" ? "end" : "start"}
-							style={{ font: FONT }} fill={STROKE}>
+							style={{ font: FONT, ...HALO }} fill={STROKE}>
 							{t.label}
 						</text>
 					) : null}
@@ -388,19 +400,19 @@ const Tape = memo(function Tape({
 			{/* Boxed current value at the pointer. */}
 			<g>
 				<polygon
-					points={`${dir * 2},0 ${dir * 10},-8 ${dir * 58},-8 ${dir * 58},8 ${dir * 10},8`}
-					fill="rgba(0,0,0,0.55)" stroke={STROKE} strokeWidth={1.3} />
-				<text x={dir * 34} y={4} textAnchor="middle" style={{ font: FONT }} fill={STROKE}>
+					points={`${dir * 2},0 ${dir * 11},-${TAPE_READOUT_HALF_PX} ${dir * 58},-${TAPE_READOUT_HALF_PX} ${dir * 58},${TAPE_READOUT_HALF_PX} ${dir * 11},${TAPE_READOUT_HALF_PX}`}
+					fill="rgba(0,0,0,0.8)" stroke={STROKE} strokeWidth={1.3} />
+				<text x={dir * 34.5} y={5} textAnchor="middle" style={{ font: FONT_READOUT }} fill={STROKE}>
 					{value === null ? "---" : value.toFixed(digits)}
 				</text>
 			</g>
 			<text x={0} y={spec.halfPx + 16} textAnchor="middle"
-				style={{ font: FONT }} fill={STROKE_UNIT}>
+				style={{ font: FONT, ...HALO }} fill={STROKE_UNIT}>
 				{caption}
 			</text>
 			{sub ? (
 				<text x={0} y={spec.halfPx + 31} textAnchor="middle"
-					style={{ font: FONT }} fill={subTone ?? STROKE_UNIT}>
+					style={{ font: FONT, ...HALO }} fill={subTone ?? STROKE_UNIT}>
 					{sub}
 				</text>
 			) : null}
@@ -428,7 +440,7 @@ const HeadingTape = memo(function HeadingTape(
 						strokeWidth={t.major ? 1.5 : 1} />
 					{t.label ? (
 						<text x={0} y={-2} textAnchor="middle"
-							style={{ font: FONT }} fill={STROKE}>
+							style={{ font: FONT, ...HALO }} fill={STROKE}>
 							{t.label}
 						</text>
 					) : null}
@@ -437,7 +449,7 @@ const HeadingTape = memo(function HeadingTape(
 			{/* Pointer and the exact heading: reading a tape to the degree is
 			    slower than reading three digits. */}
 			<polygon points="0,16 -6,26 6,26" fill={STROKE} />
-			<text x={0} y={39} textAnchor="middle" style={{ font: FONT }} fill={STROKE}>
+			<text x={0} y={39} textAnchor="middle" style={{ font: FONT, ...HALO }} fill={STROKE}>
 				{String(Math.round(deg) % 360).padStart(3, "0")}
 			</text>
 		</g>

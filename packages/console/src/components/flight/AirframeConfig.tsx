@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 
-import { Button } from "@/ui/button";
 
 type Airframe = { name: string; path: string; content: string };
 
@@ -30,17 +29,16 @@ function ConfigLine({ line }: { line: string }) {
 	return <div className="text-white/80">{t || " "}</div>;
 }
 
-// A toggle panel showing the PX4 airframe config that PX4 boots the aircraft
+// The PX4 airframe config that PX4 boots the aircraft
 // with — the flight-side counterpart to the physical airframe model. Fetched
 // live from /api/airframe (the committed source of truth), so what you read here
 // is what actually gets installed into PX4.
 export default function AirframeConfig() {
-	const [open, setOpen] = useState(false);
 	const [data, setData] = useState<Airframe | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
-		if (!open || data) return;
+		if (data) return;
 		fetch("/api/airframe")
 			.then(async (r) => {
 				const j = await r.json();
@@ -49,21 +47,13 @@ export default function AirframeConfig() {
 			})
 			.then(setData)
 			.catch((e) => setError(e.message as string));
-	}, [open, data]);
+	}, [data]);
 
 	return (
-		<>
-			<Button
-				onClick={() => setOpen((o) => !o)}
-				variant="ghost"
-				className="h-7 w-64 border border-white/10 bg-black/60 text-xs backdrop-blur"
-			>
-				{open ? "Hide airframe config" : "Airframe config"}
-			</Button>
-
-			{open && (
-				<div className="flex max-h-[80vh] w-[30rem] max-w-[calc(100vw-2rem)] flex-col rounded-md border border-white/10 bg-black/80 backdrop-blur">
-					<div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+		// Drawn directly: the dock owns opening, closing and the frame. This still
+		// had its own show/hide button, so the tab opened onto one button.
+		<div className="flex max-h-[70vh] w-[30rem] max-w-[calc(100vw-5rem)] flex-col">
+					<div className="flex items-center justify-between border-b border-white/10 pb-2">
 						<span className="text-xs font-semibold text-white">
 							PX4 airframe · {data?.name ?? "1100_jsbsim_rev6"}
 						</span>
@@ -71,7 +61,7 @@ export default function AirframeConfig() {
 							source of truth
 						</span>
 					</div>
-					<div className="overflow-auto p-3 font-mono text-[11px] leading-relaxed">
+					<div className="overflow-auto py-2 font-mono text-[11px] leading-relaxed">
 						{error ? (
 							<div className="text-red-400">{error}</div>
 						) : data ? (
@@ -81,12 +71,10 @@ export default function AirframeConfig() {
 						)}
 					</div>
 					{data && (
-						<div className="truncate border-t border-white/10 px-3 py-1.5 text-[10px] text-white/30">
+						<div className="truncate border-t border-white/10 pt-1.5 text-[10px] text-white/30">
 							{data.path}
 						</div>
 					)}
-				</div>
-			)}
-		</>
+		</div>
 	);
 }

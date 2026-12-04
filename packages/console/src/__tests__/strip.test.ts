@@ -52,3 +52,29 @@ describe("deciding whether a cell is actually cut off", () => {
 		expect(isClipped(undefined)).toBe(false);
 	});
 });
+
+describe("net amps is charge-positive, and says so", () => {
+	it("marks a surplus with its plus sign, and a draw with its minus", async () => {
+		const { netAmpsView } = await import("@/lib/strip");
+		expect(netAmpsView(2.14)).toEqual({ value: "+2.1", title: expect.stringMatching(/^charging/) });
+		expect(netAmpsView(-3.46)).toEqual({ value: "-3.5", title: expect.stringMatching(/^discharging/) });
+	});
+	it("does not sign a zero, or invent a reading", async () => {
+		const { netAmpsView } = await import("@/lib/strip");
+		expect(netAmpsView(-0.04).value).toBe("0.0");
+		expect(netAmpsView(0.04).value).toBe("0.0");
+		expect(netAmpsView(undefined).value).toBe("—");
+		expect(netAmpsView(undefined).title).toMatch(/\+ charging/);
+	});
+});
+
+describe("the battery cell takes the autopilot's warning", () => {
+	it("is white until warned, amber when low, red when critical", async () => {
+		const { batteryTone } = await import("@/lib/strip");
+		expect(batteryTone(null)).toBe("text-white");
+		expect(batteryTone(undefined)).toBe("text-white");
+		expect(batteryTone("low")).toMatch(/amber/);
+		expect(batteryTone("critical")).toMatch(/red/);
+		expect(batteryTone("CRITICAL")).toMatch(/red/);
+	});
+});

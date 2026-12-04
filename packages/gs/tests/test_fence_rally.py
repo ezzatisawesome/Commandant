@@ -92,6 +92,8 @@ def _fake_px4_download(port: int, items: list[dict], mtype: int, seen_type: dict
         if msg is None:
             continue
         t = msg.get_type()
+        if t.startswith("MISSION_REQUEST") and getattr(msg, "mission_type", 0) != mtype:
+            continue    # a vehicle answers the plane it was asked for (gs reads the mission on arm too)
         if t == "MISSION_REQUEST_LIST":
             seen_type["list"] = getattr(msg, "mission_type", 0)
             px4.mav.mission_count_send(255, 0, len(items), mtype)

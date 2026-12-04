@@ -37,6 +37,35 @@ export function clampRadius(r: number): number {
 }
 
 /**
+ * The size of the circle a stored radius describes, metres.
+ *
+ * A loiter's radius is SIGNED on the MAVLink wire: param3 below zero is a
+ * counter-clockwise orbit (AircraftSim's own field plan flies -75). The ring on
+ * the globe is the magnitude. Clamping the raw value instead drew a -75 m orbit
+ * as a 5 m ring, labelled "5 m".
+ */
+export function ringRadiusM(stored: number): number {
+	return clampRadius(Math.abs(stored));
+}
+
+/** True when a stored loiter radius means a counter-clockwise orbit. */
+export function isCounterClockwise(stored: number | undefined): boolean {
+	return Number.isFinite(stored) && (stored as number) < 0;
+}
+
+/**
+ * A resized ring's radius, keeping the turn direction the item already had.
+ *
+ * Dragging the ring changes how big the orbit is, not which way round it goes;
+ * writing the bare magnitude back turned every edited counter-clockwise loiter
+ * into a clockwise one, silently, on the next upload.
+ */
+export function resizedRadius(previous: number | undefined, magnitudeM: number): number {
+	const r = clampRadius(Math.abs(magnitudeM));
+	return isCounterClockwise(previous) ? -r : r;
+}
+
+/**
  * Metres of altitude change for a mouse move, by projecting the drag onto the
  * screen-space local vertical.
  *
@@ -86,7 +115,8 @@ export function snap(value: number): number {
  * way, which is the point: the circle you see on the globe is the number.
  */
 export function radiusParamKey(kind: string): string | null {
-	if (kind === "loiter_unlim" || kind === "loiter_time" || kind === "loiter_turns") return "radius";
+	if (kind === "loiter_unlim" || kind === "loiter_time" || kind === "loiter_turns"
+		|| kind === "loiter_to_alt") return "radius";
 	if (kind === "waypoint") return "acceptRadius";
 	return null;
 }

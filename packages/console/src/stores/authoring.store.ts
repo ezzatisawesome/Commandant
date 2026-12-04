@@ -2,6 +2,7 @@ import { computed } from "nanostores";
 
 import { $missionEdit } from "@/stores/mission.store";
 import { $geoEdit } from "@/stores/geo.store";
+import { $opsEdit } from "@/stores/ops.store";
 
 // Is the operator currently authoring something ON the globe?
 //
@@ -15,8 +16,8 @@ import { $geoEdit } from "@/stores/geo.store";
 // over a click; for the dock's purposes either one means "that click was work,
 // not a dismissal".
 export const $globeAuthoring = computed(
-	[$missionEdit, $geoEdit],
-	(mission, geo) => mission || geo,
+	[$missionEdit, $geoEdit, $opsEdit],
+	(mission, geo, ops) => mission || geo || ops,
 );
 
 /**

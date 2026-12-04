@@ -51,8 +51,33 @@ export const CHANNEL_GROUPS: Array<{ ns: string; title: string }> = [
 	{ ns: "bus", title: "Power bus" },
 	{ ns: "power", title: "Power flow" },
 	{ ns: "solar", title: "Solar" },
+	{ ns: "mppt", title: "Solar MPPTs" },
 	{ ns: "derived", title: "Derived" },
 ];
+
+// The Packet Digital MPPTs, as PX4 heard them on DroneCAN (gs MPPT_FIELDS). A
+// slot is a position in ascending node id, and each slot is its own age group,
+// so one MPPT going quiet turns its own cells cold while the other's stay live.
+export const MPPT_SLOTS = 4;
+function mpptFields(): FieldDef[] {
+	const signals: Array<[string, string, string, string | undefined, number, string?]> = [
+		["OutW", "Out", "out_w", "W", 0, "text-yellow-400/80"],
+		["OutV", "Out", "out_v", "V", 2, "text-violet-400/80"],
+		["OutA", "Out", "out_a", "A", 1, "text-rose-400/80"],
+		["InW", "In", "in_w", "W", 0, "text-yellow-300/80"],
+		["InV", "In", "in_v", "V", 2, "text-violet-300/80"],
+		["InA", "In", "in_a", "A", 1, "text-rose-300/80"],
+		["TempC", "Temp", "temp", "°C", 0, "text-orange-300/80"],
+		["Faults", "Faults", "faults", undefined, 0],
+		["Node", "Node", "node", undefined, 0],
+	];
+	return Array.from({ length: MPPT_SLOTS }, (_, i) => i + 1).flatMap((n) =>
+		signals.map(([suffix, label, signal, unit, digits, spark]): FieldDef => ({
+			key: `mppt${n}${suffix}` as keyof TelemetryFrame,
+			label: `MPPT ${n} ${label}`, channel: `mppt.${n}_${signal}`, group: `mppt${n}`,
+			unit, digits, kind: "num", sparkClassName: spark,
+		})));
+}
 
 // Every telemetry field a viewer can choose to show / chart. Numeric fields are
 // chartable; text (mode/armed) and control bars are not.
@@ -73,12 +98,13 @@ export const FIELD_CATALOG: FieldDef[] = [
 	{ key: "rudder", label: "Rudder", channel: "ctl.rudder", group: "actuators", unit: "%", digits: 0, kind: "control" },
 	{ key: "batteryRemaining", label: "Battery", channel: "bus.battery", group: "battery", unit: "%", digits: 0, kind: "num", sparkClassName: "text-emerald-400/80" },
 	{ key: "voltage", label: "Voltage", channel: "bus.voltage", group: "battery", unit: "V", digits: 2, kind: "num", sparkClassName: "text-violet-400/80" },
-	{ key: "current", label: "Net Current", channel: "bus.current", group: "battery", unit: "A", digits: 1, kind: "num", sparkClassName: "text-rose-400/80" },
-	{ key: "genW", label: "Solar Gen", channel: "power.gen", unit: "W", digits: 0, kind: "num", sparkClassName: "text-yellow-400/80" },
+	{ key: "current", label: "Net amps", channel: "bus.current", group: "battery", unit: "A", digits: 1, kind: "num", sparkClassName: "text-rose-400/80" },
+	{ key: "genW", label: "Solar", channel: "power.gen", unit: "W", digits: 0, kind: "num", sparkClassName: "text-yellow-400/80" },
 	{ key: "loadW", label: "Load", channel: "power.load", unit: "W", digits: 0, kind: "num", sparkClassName: "text-orange-400/80" },
 	{ key: "propW", label: "Propulsion", channel: "power.prop", unit: "W", digits: 0, kind: "num", sparkClassName: "text-orange-300/80" },
 	{ key: "motorCurrent", label: "Motor", channel: "power.motor", unit: "A", digits: 1, kind: "num", sparkClassName: "text-rose-400/80" },
-	{ key: "irradiance", label: "Irradiance", channel: "solar.irradiance", unit: "W/m²", digits: 0, kind: "num", sparkClassName: "text-yellow-300/80" },
+	{ key: "irradiance", label: "Irrad.", channel: "solar.irradiance", unit: "W/m²", digits: 0, kind: "num", sparkClassName: "text-yellow-300/80" },
+	...mpptFields(),
 ];
 
 // Derived fields are not on the MAVLink wire; they are computed in
@@ -144,7 +170,7 @@ export const FIELD_BY_KEY: Record<string, FieldDef> = Object.fromEntries(
 );
 
 // Defaults mirror the original hardcoded HUD so first-run looks unchanged.
-const DEFAULT_VISIBLE: string[] = [
+export const DEFAULT_VISIBLE: string[] = [
 	"mode", "armed", "airspeed", "alt", "heading", "throttle",
 	"elevator", "aileron", "rudder", "batteryRemaining", "voltage", "current",
 	"genW", "loadW", "motorCurrent", "irradiance",

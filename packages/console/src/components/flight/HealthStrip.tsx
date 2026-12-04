@@ -8,6 +8,7 @@ import { $linkState } from "@/stores/link.store";
 import { $params, $paramProgress, $paramsStale } from "@/stores/params.store";
 import { $missionItems, $vehicleMission, missionMatchesVehicle } from "@/stores/mission.store";
 import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
+import { heartbeatStaleMs } from "@/lib/strip";
 import { LANDED_LABEL, distanceM, preflightChecks, preflightVerdict } from "@/lib/preflight";
 
 // GPS fix-type labels (GPS_RAW_INT.fix_type).
@@ -40,6 +41,7 @@ function Chip({ label, ok, warn, text, title }: {
 // rules of its own — so the host decides where the chips sit.
 export function HealthStrip() {
 	const f = useStore($hudFrame);
+	const linkState = useStore($linkState);
 
 	// A health chip whose source has STOPPED arriving must not read as healthy.
 	//
@@ -62,6 +64,7 @@ export function HealthStrip() {
 	const fix = gpsCold ? undefined : f?.gpsFix;
 	const sats = gpsCold ? undefined : f?.gpsSats;
 	const fsActive = f?.failsafe === true;
+	const hbStale = heartbeatStaleMs(linkState, f?.dataAgeMs) !== undefined;
 	// A battery warning is a latched bad state, so a stale one still warrants
 	// attention — but say that it is stale rather than presenting it as current.
 	const batt = f?.batteryWarning ?? null;
@@ -87,7 +90,11 @@ export function HealthStrip() {
 					: `${GPS_FIX[fix] ?? fix}${typeof sats === "number" ? ` ${sats}` : ""}`}
 				title={gpsCold ? staleTitle(groupAgeMs(f?.ages, "gps")! / 1000) : undefined}
 			/>
-			<Chip label="FS" ok={f?.failsafe === false} warn={f?.failsafe === undefined} text={fsActive ? "ACTIVE" : f?.failsafe === undefined ? "—" : "clear"} />
+			{/* Failsafe rides the heartbeat: with the link stale, "clear" is what it
+			    was, not what it is. An ACTIVE one stays red, and says it is old. */}
+			<Chip label="FS" ok={f?.failsafe === false && !hbStale} warn={f?.failsafe === undefined || (hbStale && !fsActive)}
+				text={f?.failsafe === undefined ? "—" : fsActive ? (hbStale ? "ACTIVE (stale)" : "ACTIVE") : hbStale ? "stale" : "clear"}
+				title={hbStale ? "no heartbeat from the vehicle: this is the last failsafe state heard, not the current one" : undefined} />
 			{f?.landedState ? (
 				// PX4's own answer to "is it flying", not one guessed from altitude.
 				<Chip label="STATE" ok={!cold("landed")} warn

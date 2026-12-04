@@ -148,11 +148,14 @@ export interface TapeTick {
  */
 export function tapeTicks(
 	value: number, step: number, labelEvery: number,
-	pxPerUnit: number, halfPx: number,
+	pxPerUnit: number, halfPx: number, min = -Infinity,
 ): TapeTick[] {
 	if (!Number.isFinite(value) || step <= 0 || pxPerUnit <= 0) return [];
 	const halfUnits = halfPx / pxPerUnit;
-	const first = Math.ceil((value - halfUnits) / step) * step;
+	// `min` is where the scale itself ends. Airspeed has no negative values, and
+	// a parked aircraft showed "-5" on its speed tape because the window simply
+	// extended ten units below the pointer; the scale now stops at its floor.
+	const first = Math.ceil(Math.max(value - halfUnits, min) / step) * step;
 	const out: TapeTick[] = [];
 	for (let v = first; v <= value + halfUnits; v += step) {
 		// Guard against float drift making an exact multiple read as 9.999…
@@ -166,6 +169,39 @@ export function tapeTicks(
 		});
 	}
 	return out;
+}
+
+/**
+ * How far below the pointer a tape's spine runs, px: the full half-height, or
+ * to the scale's floor when that is nearer. A spine carrying on past the last
+ * tick would still say there is scale down there.
+ */
+export function tapeSpineBottomPx(
+	value: number | null, pxPerUnit: number, halfPx: number, min = -Infinity,
+): number {
+	if (value === null || !Number.isFinite(value) || !Number.isFinite(min)) return halfPx;
+	return Math.max(0, Math.min(halfPx, (value - min) * pxPerUnit));
+}
+
+/** One tape's scale: step between ticks, labelled every, pixels per unit, how
+ *  far it extends either side of the pointer, and the scale's floor if any. */
+export interface TapeSpec {
+	step: number; labelEvery: number; pxPerUnit: number; halfPx: number; min?: number;
+}
+/** `min: 0`: a speed is never negative, so the scale ends at zero. */
+export const SPEED_TAPE: TapeSpec = { step: 1, labelEvery: 5, pxPerUnit: 9, halfPx: 92, min: 0 };
+/** No floor: altitude is MSL, and MSL goes below zero. */
+export const ALT_TAPE: TapeSpec = { step: 2, labelEvery: 10, pxPerUnit: 4.5, halfPx: 92 };
+
+/** Half the height of the boxed readout at a tape's pointer, px. */
+export const TAPE_READOUT_HALF_PX = 10;
+
+/** Whether a tick label at `offsetPx` from the pointer is clear of the readout
+ *  box. The box is translucent, so a label behind it shows through the current
+ *  value; half a line of text (12 px glyphs) is added so a label is either
+ *  wholly outside the box or not drawn. */
+export function tapeLabelClear(offsetPx: number): boolean {
+	return Math.abs(offsetPx) >= TAPE_READOUT_HALF_PX + 6;
 }
 
 // --- compact attitude ball ----------------------------------------------------

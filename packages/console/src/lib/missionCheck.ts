@@ -170,7 +170,7 @@ export function minLegalRunM(items: MissionItem[], param: ParamLookup): number |
  *  goes up as MAV_FRAME_MISSION with lat/lon zero, so checking it would report
  *  every plan as breaching a fence at null island. */
 const POSITIONAL_KINDS = new Set([
-	"takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_turns", "land",
+	"takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_turns", "loiter_to_alt", "land",
 ]);
 
 export function missionBlockers(

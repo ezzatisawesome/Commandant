@@ -1,5 +1,7 @@
 import { Cartesian2, Cartesian3, Color, Event, JulianDate, Material, Matrix4 } from "cesium";
 
+import { dimmed } from "@/lib/overlayLight";
+
 // The geofence wall's look: a chain-link diamond mesh, and a cutaway where the
 // wall stands between the camera and the aircraft.
 //
@@ -144,7 +146,8 @@ export class FenceMaterialProperty {
 	getValue(time: JulianDate, result?: Record<string, unknown>): Record<string, unknown> {
 		const out = result ?? {};
 		const o = this.opts;
-		out.color = o.color;
+		// Dimmed at night with the other unlit overlays (lib/overlayLight).
+		out.color = dimmed(o.color, (out.color as Color | undefined) ?? new Color());
 		out.cellAlpha = o.cellAlpha;
 		out.lineWidth = 1.5;  // wire width, pixels
 		out.repeat = new Cartesian2(

@@ -51,7 +51,7 @@ _STATE_KINDS = ("telemetry",)
 # only on a readback. So after the first uplink drop -- every few minutes on
 # thror, see gs.log -- viewers read "lost" over live telemetry and a new viewer
 # never got the mission or the fence. The newest of each is resent on connect.
-_RESENT_TYPES = ("link", "mission", "fence", "rally")
+_RESENT_TYPES = ("link", "mission", "vehicle_mission", "fence", "rally", "ops", "practice")
 # A failing reconnect is said once, then every this many attempts, so a hub
 # whose uplink is down says so instead of going silent after "lost".
 RECONNECT_SAY_EVERY = 20

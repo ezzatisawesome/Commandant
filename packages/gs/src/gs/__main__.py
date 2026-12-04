@@ -275,6 +275,12 @@ def main() -> int:
                         default=os.environ.get("GS_LOG_FULL_RATE", "") not in ("", "0"),
                         help="log every HIL_ACTUATOR_CONTROLS (190 Hz in HITL, over "
                              "half the log) instead of 10 Hz ($GS_LOG_FULL_RATE=1)")
+    parser.add_argument("--practice", action="store_true",
+                        help="allow a practice session to inject the ops plan's faults "
+                             "(gusts, sensor and link loss). ONLY against a simulated "
+                             "vehicle: gs cannot tell a simulator from an airframe")
+    parser.add_argument("--sim-api", default="http://127.0.0.1:8765", metavar="URL",
+                        help="AircraftSim's API, where --practice sends disturbances")
     parser.add_argument("--flight-id", default="",
                         help="label for this flight on the relay (default: a UTC timestamp)")
     args = parser.parse_args()
@@ -297,6 +303,14 @@ def main() -> int:
               f"({args.relay_hz:g} Hz, outbound only)")
 
     print(f"gs {__version__} — telemetry bridge")
+    if args.practice:
+        # Said at every start, like the missing command token: this flag is the
+        # only thing standing between a drill and a real aircraft.
+        print("[gs] PRACTICE MODE — consoles may inject faults into this vehicle. "
+              f"Sim disturbances go to {args.sim_api}. Never run this against an airframe.")
+        if args.mavlink.startswith("serial:") or args.mavlink.startswith("/dev/"):
+            print("[gs] practice mode on a SERIAL link: that is a HITL board or an aircraft. "
+                  "Be sure it is the former.")
     if args.replay:
         # No live link: a replay serves the console and talks to no vehicle.
         Bridge(
@@ -319,6 +333,8 @@ def main() -> int:
         events_meta=args.events_meta,
         log_max_bytes=int(args.log_max_mb * 1e6) if args.log_max_mb else None,
         log_full_rate=args.log_full_rate,
+        practice=args.practice,
+        sim_api=args.sim_api,
     ).run()
     return 0
 

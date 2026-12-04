@@ -28,7 +28,7 @@ import { TelemetryClient } from "@/services/telemetry";
 import { $aircraftStore, $trailStore, $historyStore, pushFrame } from "@/stores/aircraft.store";
 import { $derived, EMPTY_DERIVED } from "@/stores/derived.store";
 import { Cartesian3 } from "cesium";
-import { $linkState, $commander } from "@/stores/link.store";
+import { $linkState, $commander, $gsReachable } from "@/stores/link.store";
 import { $params, $paramsStale } from "@/stores/params.store";
 import { $missionCurrent, $missionProgress, $missionReached, $missionItems, setMissionItems, $planRead, clearPlanRead, $vehicleMission, setVehicleMission, missionMatchesVehicle } from "@/stores/mission.store";
 import { $statusTexts, clearStatus } from "@/stores/statustext.store";
@@ -59,6 +59,22 @@ describe("message routing", () => {
 		expect($linkState.get()).toBe("alive");
 		ws().recv({ t: 2, connected: true, lat: 5, lon: 2, alt: 3 });
 		expect($aircraftStore.get()?.lat).toBe(5);
+	});
+	it("says whether gs itself is reachable, apart from whether a vehicle is", () => {
+		// "connecting" is both a console dialling a daemon that is not running
+		// and a healthy daemon with no vehicle; the empty state tells them apart.
+		client.connect();
+		expect($gsReachable.get()).toBe(false);
+		ws().open();
+		expect($gsReachable.get()).toBe(true);
+		ws().recv({ type: "telemetry", t: 1, connected: false, linkState: "connecting" });
+		expect($linkState.get()).toBe("connecting");
+		expect($gsReachable.get()).toBe(true);
+		ws().close();
+		expect($gsReachable.get()).toBe(false);
+		vi.advanceTimersByTime(15000);          // the retry dials again
+		expect($linkState.get()).toBe("connecting");
+		expect($gsReachable.get()).toBe(false);
 	});
 	it("drops unknown message types instead of treating them as telemetry", () => {
 		client.connect(); ws().open();

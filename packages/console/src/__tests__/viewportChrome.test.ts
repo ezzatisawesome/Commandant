@@ -17,7 +17,7 @@ const DOCK = readFileSync(
 
 const PANELS = [
 	"MissionPanel", "GeoPanel", "ParamEditor", "AirframeConfig",
-	"ViewControls", "CommandsPanel",
+	"ViewControls", "CommandsPanel", "OpsPanel",
 ];
 
 const FEED = readFileSync(

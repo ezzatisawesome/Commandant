@@ -60,7 +60,8 @@ def test_mavlink_to_ws_decode():
             )
             mav.attitude_send(boot_ms, 0.1, -0.2, 1.57, 0, 0, 0)
             mav.vfr_hud_send(14.2, 15.0, 90, 42, 100.0, 0.0)
-            # voltages[0]=24300 mV -> 24.3 V; current 250 cA -> 2.5 A; 87 %.
+            # voltages[0]=24300 mV -> 24.3 V; current 250 cA = 2.5 A out of the
+            # pack, which the contract writes as -2.5 A (charge-positive); 87 %.
             mav.battery_status_send(
                 0, mavutil.mavlink.MAV_BATTERY_FUNCTION_ALL,
                 mavutil.mavlink.MAV_BATTERY_TYPE_LIPO, 32767,
@@ -123,8 +124,40 @@ def test_mavlink_to_ws_decode():
     assert abs(got["pitch"] - (-0.2)) < 1e-3
     assert abs(got["airspeed"] - 14.2) < 1e-2
     assert abs(got["voltage"] - 24.3) < 1e-3
-    assert abs(got["current"] - 2.5) < 1e-3
+    assert abs(got["current"] - (-2.5)) < 1e-3
     assert got["batteryRemaining"] == 87
     assert abs(got["aileron"] - 50.0) < 1e-6
     assert abs(got["elevator"] - (-100.0)) < 1e-6
     assert got["connected"] is True
+
+
+def _mppt_msg(node: int, name: str = "MPPT", version: float = 1.0, out_w: float = 0.0):
+    # mojave-px4 MPPT_STATUS.hpp: version, faults, degC, in V/A/W, out V/A/W.
+    data = [version, 2.0, 31.0, 23.1, 4.0, 92.4, 25.2, out_w / 25.2, out_w] + [0.0] * 49
+    return mavutil.mavlink.MAVLink_debug_float_array_message(0, name.encode(), node, data)
+
+
+def test_mppts_are_slots_in_node_order_each_with_its_own_age():
+    bridge = Bridge(mavlink_endpoint="udpin:127.0.0.1:0", json_port=0, ws_port=0)
+
+    def hear(now: int, msg) -> None:
+        with bridge._lock:
+            bridge._on_mav_state(now, "DEBUG_FLOAT_ARRAY", msg)
+
+    # The higher node speaks first; it is still slot 2 once the lower one is heard.
+    hear(1000, _mppt_msg(43, out_w=80.0))
+    hear(1500, _mppt_msg(42, out_w=60.0))
+    # PX4's BMS rides the same message under another name, and a layout older
+    # than this one is not this layout: neither is an MPPT.
+    hear(1600, _mppt_msg(7, name="BMS"))
+    hear(1600, _mppt_msg(8, version=0.0))
+    hear(2000, _mppt_msg(43, out_w=85.0))
+
+    L = bridge.latest
+    assert (L["mppt1Node"], L["mppt2Node"]) == (42, 43)
+    assert abs(L["mppt1OutW"] - 60.0) < 1e-3 and abs(L["mppt2OutW"] - 85.0) < 1e-3
+    assert abs(L["mppt1InV"] - 23.1) < 1e-3 and abs(L["mppt1InW"] - 92.4) < 1e-3
+    assert L["mppt1Faults"] == 2 and L["mppt1TempC"] == 31.0
+    assert "mppt3Node" not in L
+    # Node 42 went quiet at 1500 while 43 kept talking: its age says so.
+    assert (bridge._src_at["mppt1"], bridge._src_at["mppt2"]) == (1500, 2000)

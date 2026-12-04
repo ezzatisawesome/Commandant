@@ -132,3 +132,22 @@ describe("radiusParamKey", () => {
 		expect(defaultRadius("waypoint")).toBeLessThan(defaultRadius("loiter_unlim"));
 	});
 });
+
+describe("a loiter radius is signed", () => {
+	it("draws a counter-clockwise orbit at its magnitude, not at the floor", async () => {
+		const { ringRadiusM, RADIUS_MIN_M } = await import("@/lib/grabbers");
+		// AircraftSim's field plan: NAV_LOITER_UNLIM with param3 = -75.
+		expect(ringRadiusM(-75)).toBe(75);
+		expect(ringRadiusM(75)).toBe(75);
+		expect(ringRadiusM(-1)).toBe(RADIUS_MIN_M);
+	});
+	it("keeps the turn direction when the ring is resized", async () => {
+		const { resizedRadius, isCounterClockwise } = await import("@/lib/grabbers");
+		expect(resizedRadius(-75, 120)).toBe(-120);
+		expect(resizedRadius(75, 120)).toBe(120);
+		expect(resizedRadius(undefined, 120)).toBe(120);   // a new loiter is clockwise
+		expect(isCounterClockwise(-75)).toBe(true);
+		expect(isCounterClockwise(0)).toBe(false);
+		expect(isCounterClockwise(undefined)).toBe(false);
+	});
+});

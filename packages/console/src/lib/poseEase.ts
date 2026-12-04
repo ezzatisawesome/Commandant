@@ -12,6 +12,7 @@
 // samples do not move) costs nothing extra.
 
 import { $aircraftStore, hasFix, isNum } from "@/stores/aircraft.store";
+import { $eyeStation } from "@/stores/ops.store";
 import type { TelemetryFrame } from "@/types/app";
 
 export interface Pose {
@@ -37,10 +38,25 @@ let startMs = 0;
 let durMs = 0;
 let lastArrivalMs: number | null = null;
 
+/**
+ * Where the aircraft is. From the ground it is SEEN, not reported: standing at
+ * a station, it is where it really is when a sim says so (gs SCENE_KEYS), so it
+ * flies on through a GPS loss that freezes the instruments. Everywhere else,
+ * and with no sim behind the link, it is where the autopilot says it is.
+ */
+export function seenPosition(f: TelemetryFrame | null): { lat: number; lon: number; alt: number } | null {
+	if (!f) return null;
+	if ($eyeStation.get() !== null && hasFix(f.truthLat, f.truthLon) && isNum(f.truthAlt)) {
+		return { lat: f.truthLat!, lon: f.truthLon!, alt: f.truthAlt! };
+	}
+	return hasFix(f.lat, f.lon) && isNum(f.alt) ? { lat: f.lat!, lon: f.lon!, alt: f.alt } : null;
+}
+
 function poseOf(f: TelemetryFrame | null): Pose | null {
-	if (!f || !hasFix(f.lat, f.lon) || !isNum(f.alt)) return null;
+	const at = seenPosition(f);
+	if (!f || !at) return null;
 	return {
-		lat: f.lat!, lon: f.lon!, alt: f.alt,
+		...at,
 		roll: isNum(f.roll) ? f.roll : 0,
 		pitch: isNum(f.pitch) ? f.pitch : 0,
 		yaw: isNum(f.yaw) ? f.yaw : 0,

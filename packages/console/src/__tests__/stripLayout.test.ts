@@ -76,7 +76,7 @@ describe("field catalog", () => {
 	it("names every option as a dotted channel under a known subsystem", () => {
 		const known = new Set(CHANNEL_GROUPS.map((g) => g.ns));
 		for (const o of allFieldOptions()) {
-			expect(o.channel, o.key).toMatch(/^[a-z]+\.[a-z_]+$/);
+			expect(o.channel, o.key).toMatch(/^[a-z]+\.[a-z0-9_]+$/);
 			expect(o.channel.startsWith(`${o.group}.`), o.channel).toBe(true);
 			expect(known, o.channel).toContain(o.group);
 		}
@@ -104,5 +104,74 @@ describe("field catalog", () => {
 		expect(isDerivedKey("aglFt")).toBe(true);
 		expect(isDerivedKey("wind")).toBe(true);
 		expect(isDerivedKey("airspeed")).toBe(false);
+	});
+});
+
+describe("state cells are never squeezed below their own text", () => {
+	// 16 px per rem. The numbers come from gs's mode table (bridge.py _MAIN /
+	// _AUTO_SUB): AUTO.PRECLAND is the longest mode PX4 can report.
+	const REM = 16;
+	it("reserves room for the longest flight mode", async () => {
+		const { cellMinRem, cellTextPx } = await import("@/lib/strip");
+		for (const mode of ["AUTO.PRECLAND", "AUTO.MISSION", "AUTO.TAKEOFF", "STABILIZED"]) {
+			expect(cellMinRem("mode") * REM, mode).toBeGreaterThanOrEqual(cellTextPx(mode));
+		}
+	});
+	it("reserves room for DISARMED, which the default floor truncates", async () => {
+		const { cellMinRem, cellTextPx, CELL_MIN_REM_DEFAULT } = await import("@/lib/strip");
+		expect(cellMinRem("armed") * REM).toBeGreaterThanOrEqual(cellTextPx("DISARMED"));
+		// The reason the two state cells have a floor of their own.
+		expect(CELL_MIN_REM_DEFAULT * REM).toBeLessThan(cellTextPx("DISARMED"));
+		expect(cellMinRem("voltage")).toBe(CELL_MIN_REM_DEFAULT);
+	});
+});
+
+describe("cell formatting", () => {
+	it("never prints minus zero", async () => {
+		const { fmtNum, NO_VALUE } = await import("@/lib/strip");
+		// Seen on a live flight: "AILERON -0 %".
+		expect(fmtNum(-0.3, 0)).toBe("0");
+		expect(fmtNum(-0.04, 1)).toBe("0.0");
+		expect(fmtNum(-0.5, 1)).toBe("-0.5");
+		expect(fmtNum(-2, 0)).toBe("-2");
+		expect(fmtNum(24.456, 2)).toBe("24.46");
+		expect(fmtNum(undefined)).toBe(NO_VALUE);
+		expect(fmtNum(NaN)).toBe(NO_VALUE);
+	});
+	it("skips a cell whose view draws the same thing", async () => {
+		const { sameCellView } = await import("@/lib/strip");
+		const v: Record<string, unknown> = { label: "Voltage", value: "24.46", unit: "V", tone: "text-white" };
+		expect(sameCellView(v, { ...v })).toBe(true);
+		expect(sameCellView(v, { ...v, value: "24.45" })).toBe(false);
+		expect(sameCellView(v, { ...v, staleMs: 6000 })).toBe(false);
+		expect(sameCellView({ ...v, staleMs: 6000 }, v)).toBe(false);
+	});
+});
+
+describe("mode, armed and failsafe are as old as the heartbeat", () => {
+	it("are current only while the link is alive and data is arriving", async () => {
+		const { heartbeatStaleMs, STALE_DATA_MS } = await import("@/lib/strip");
+		expect(heartbeatStaleMs("alive", 120)).toBeUndefined();
+		// Seen live: link "stale 61s" beside a filled ARMED and a green FS clear.
+		expect(heartbeatStaleMs("stale", 61_000)).toBe(61_000);
+		expect(heartbeatStaleMs("lost", 61_000)).toBe(61_000);
+		// The frame can be frozen before gs has changed the link state.
+		expect(heartbeatStaleMs("alive", STALE_DATA_MS + 1)).toBe(STALE_DATA_MS + 1);
+		// The console's own socket dropped: no age on the last frame, still old.
+		expect(heartbeatStaleMs("lost", undefined)).toBe(STALE_DATA_MS);
+		expect(heartbeatStaleMs("connecting", undefined)).toBeUndefined();
+	});
+});
+
+describe("the default strip fits a 1280 px laptop without scrolling", () => {
+	it("needs no more than 1280 px for its first row", async () => {
+		const { stripRowMinPx } = await import("@/lib/strip");
+		const { DEFAULT_VISIBLE } = await import("@/stores/displayConfig.store");
+		// It was 1337 px: the row scrolled sideways and "Irradiance" was cut off.
+		expect(stripRowMinPx(DEFAULT_VISIBLE)).toBeLessThanOrEqual(1280);
+	});
+	it("still leaves a numeric cell room for a six-character reading", async () => {
+		const { cellMinRem, cellTextPx } = await import("@/lib/strip");
+		expect(cellMinRem("alt") * 16).toBeGreaterThanOrEqual(cellTextPx("1234.5"));
 	});
 });

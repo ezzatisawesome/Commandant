@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import socket
 import sys
 import threading
 import time
@@ -27,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.dirname(__file__))
 os.environ.setdefault("MAVLINK20", "1")
 
-from radio_soak import SIK_57600_BPS, SimAutopilot  # noqa: E402
+from radio_soak import SimAutopilot  # noqa: E402
 
 from gs.bridge import Bridge  # noqa: E402
 
@@ -40,11 +39,18 @@ def main() -> int:
     ap.add_argument("--bps", type=float, default=1_000_000.0)
     ap.add_argument("--latency", type=float, default=0.0)
     ap.add_argument("--loss", type=float, default=0.0)
+    ap.add_argument("--site", type=float, nargs=3, metavar=("LAT", "LON", "ALT_MSL"),
+                    default=(37.4, -122.1, 120.0),
+                    help="where the stand-in reports itself, e.g. over the field: "
+                         "--site 37.39983 -122.15328 120")
+    ap.add_argument("--practice", action="store_true",
+                    help="let a practice session inject faults (the vehicle here is a stand-in)")
     a = ap.parse_args()
 
-    px4 = SimAutopilot(a.mav_port, (a.bps, a.latency, a.loss)).start()
+    px4 = SimAutopilot(a.mav_port, (a.bps, a.latency, a.loss), site=tuple(a.site)).start()
     b = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{a.mav_port}",
-               json_port=a.json_port, ws_port=a.ws_port, budget_bps=a.bps)
+               json_port=a.json_port, ws_port=a.ws_port, budget_bps=a.bps,
+               practice=a.practice)
     # Bridge.run() starts the mav and JSON loops itself. Starting them here too
     # ran two mav loops in one process, both binding the same UDP port -- the
     # second logged "Address already in use" every ten seconds forever, which

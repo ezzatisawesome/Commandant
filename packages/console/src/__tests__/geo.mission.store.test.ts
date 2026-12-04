@@ -273,3 +273,40 @@ describe("one globe, one click, one placing target", () => {
 		}
 	});
 });
+
+describe("a plan read back with commands this console has no kind for", () => {
+	it("does not place them on the globe", async () => {
+		const { kindHasPosition, isKnownKind } = await import("@/stores/mission.store");
+		// gs reports DO_CHANGE_SPEED as cmd_178 with lat = lon = 0: plotted, it
+		// drew a marker at 0 N 0 E and ran the route through it.
+		expect(kindHasPosition("cmd_178")).toBe(false);
+		expect(isKnownKind("cmd_178")).toBe(false);
+		expect(kindHasPosition("rtl")).toBe(false);
+		expect(isKnownKind("rtl")).toBe(true);
+		for (const k of ["takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_turns", "land"]) {
+			expect(kindHasPosition(k), k).toBe(true);
+		}
+	});
+	it("describes a loiter's orbit: radius, direction, and how long", async () => {
+		const { loiterSummary } = await import("@/stores/mission.store");
+		expect(loiterSummary({ seq: 1, kind: "loiter_unlim", params: { radius: -75 } })).toBe("r 75 m CCW");
+		expect(loiterSummary({ seq: 2, kind: "loiter_turns", params: { radius: 100, turns: 3 } })).toBe("r 100 m · 3 turns");
+		expect(loiterSummary({ seq: 3, kind: "loiter_time", params: { radius: 60, seconds: 120 } })).toBe("r 60 m · 120 s");
+		expect(loiterSummary({ seq: 4, kind: "waypoint", params: { acceptRadius: 20 } })).toBe("");
+		expect(loiterSummary({ seq: 5, kind: "loiter_unlim" })).toBe("");
+	});
+});
+
+describe("items stacked over one point", () => {
+	it("counts the earlier items at the same place, so their labels can be laid out in a column", async () => {
+		const { stackIndex } = await import("@/stores/mission.store");
+		const items = [
+			{ seq: 0, kind: "takeoff" as const, lat: 37.4, lon: -122.1, alt: 60 },
+			{ seq: 1, kind: "loiter_turns" as const, lat: 37.41, lon: -122.1, alt: 150 },
+			{ seq: 2, kind: "loiter_turns" as const, lat: 37.41, lon: -122.1, alt: 120 },
+			{ seq: 3, kind: "rtl" as const },
+			{ seq: 4, kind: "loiter_time" as const, lat: 37.41, lon: -122.1, alt: 90 },
+		];
+		expect([0, 1, 2, 3, 4].map((s) => stackIndex(items, s))).toEqual([0, 0, 1, 0, 2]);
+	});
+});

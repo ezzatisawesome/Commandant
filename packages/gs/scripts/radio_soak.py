@@ -98,7 +98,8 @@ class SimAutopilot:
     deliberately indistinguishable from HITL or a real airframe, which is the
     property gs is built on."""
 
-    def __init__(self, gs_port: int, radio: tuple[float, float, float], n_params: int = 400):
+    def __init__(self, gs_port: int, radio: tuple[float, float, float], n_params: int = 400,
+                 site: tuple[float, float, float] = (37.4, -122.1, 120.0)):
         self.conn = mavutil.mavlink_connection(
             f"udpout:127.0.0.1:{gs_port}", source_system=1, source_component=1)
         self.radio = Radio(self.conn, *radio)
@@ -114,6 +115,11 @@ class SimAutopilot:
         self.reboot_now = False                  # set to restart the uptime clock
         self.mission_seq = 0
         self.params = {f"P_{i:03d}": float(i) for i in range(n_params)}
+        # Where it reports itself: lat, lon (deg), alt (m MSL). The default is
+        # an arbitrary point the protocol tests never look at; the browser
+        # fixture puts it over the team's field so the globe shows the real site.
+        self.lat_e7, self.lon_e7 = int(site[0] * 1e7), int(site[1] * 1e7)
+        self.alt_mm = int(site[2] * 1000)
         self._stop = threading.Event()
 
     def start(self):
@@ -147,11 +153,11 @@ class SimAutopilot:
                 if boot % 1000 < 250 and self.mission_seq < len(self.stored) - 1:
                     self.radio.send("mission_item_reached_send", self.mission_seq)
                     self.mission_seq += 1
-            self.radio.send("global_position_int_send", boot, 374000000, -1221000000,
-                            120000, 9000, 1500, 0, 0, 9000)
+            self.radio.send("global_position_int_send", boot, self.lat_e7, self.lon_e7,
+                            self.alt_mm, 9000, 1500, 0, 0, 9000)
             self.radio.send("attitude_send", boot, 0.02, 0.05, 1.57, 0.0, 0.0, 0.0)
-            self.radio.send("gps_raw_int_send", boot * 1000, 3, 374000000,
-                            -1221000000, 120000, 120, 150, 1400, 9000, 14)
+            self.radio.send("gps_raw_int_send", boot * 1000, 3, self.lat_e7,
+                            self.lon_e7, self.alt_mm, 120, 150, 1400, 9000, 14)
             # An estimator report and a health word, so a rehearsal that waits
             # for the vehicle to be armable has something to wait for here too.
             self.radio.send("ekf_status_report_send", 0xFFFF, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1)

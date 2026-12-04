@@ -52,6 +52,7 @@ describe("opening a .plan", () => {
 	});
 
 	it("refuses what the console cannot represent, with a reason, never partially", () => {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any -- a plan being broken on purpose
 		const cases: [string, (p: any) => void, RegExp][] = [
 			["a survey", (p) => p.mission.items.push({ type: "ComplexItem", complexItemType: "survey" }), /survey/],
 			["an ArduPilot plan", (p) => { p.mission.firmwareType = 3; }, /not PX4/],

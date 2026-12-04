@@ -15,6 +15,7 @@ import {
 	EllipsoidGeodesic,
 	Entity,
 	HeightReference,
+	HorizontalOrigin,
 	LabelStyle,
 	Math as CesiumMath,
 	SceneTransforms,
@@ -32,7 +33,11 @@ import {
 	missionMatchesVehicle,
 	$missionEdit,
 	addWaypoint,
+	isLoiterKind,
 	kindHasPosition,
+	loiterSummary,
+	speedNote,
+	stackIndex,
 	moveItemPosition,
 	updateItem,
 } from "@/stores/mission.store";
@@ -42,6 +47,8 @@ import {
 	clampRadius,
 	defaultRadius,
 	radiusParamKey,
+	resizedRadius,
+	ringRadiusM,
 	snap,
 	altDeltaFromDrag,
 } from "@/lib/grabbers";
@@ -51,6 +58,7 @@ import { landingGeometry, landingSlopeLimit, lookupFrom, minLegalRunM } from "@/
 import { authoringAltM, drawHeightM, homeAltM } from "@/lib/altFrames";
 import { ALT_HANDLE_MISSION, ALT_HANDLE_OFFSET_PX, ALT_HANDLE_PX } from "@/lib/altHandle";
 import { $aircraftStore } from "@/stores/aircraft.store";
+import { $eyeStation, $opsEdit } from "@/stores/ops.store";
 import { endHandleDrag, setHandleDrag } from "@/stores/drag.store";
 import { openRadiusEntry } from "@/stores/radiusEntry.store";
 import { enuBearing, enuOffset } from "@/lib/enu";
@@ -78,6 +86,12 @@ import type { MissionItem } from "@/types/app";
 //
 // Kept separate from Aircraft.tsx so the plane overlay and the mission overlay
 // own their own entities/handlers independently.
+/** Straight segments in a drawn orbit. 72 is 5 degrees each: round at any zoom
+ *  the plan is read at, and built once per orbit rather than per frame. */
+const RING_SEGMENTS = 72;
+/** Height of one line of marker label, px, for stacking co-located items. */
+const LABEL_LINE_PX = 18;
+
 export default function MissionLayer() {
 	const $viewer = useStore($viewerStore);
 
@@ -107,7 +121,8 @@ export default function MissionLayer() {
 			const key = radiusParamKey(it.kind);
 			if (!key) return null;
 			const v = it.params?.[key];
-			return Number.isFinite(v) ? clampRadius(v as number) : null;
+			// The magnitude: a loiter radius is signed (negative = counter-clockwise).
+			return Number.isFinite(v) && v !== 0 ? ringRadiusM(v as number) : null;
 		};
 
 		// World position of an item, at its own altitude.
@@ -227,7 +242,8 @@ export default function MissionLayer() {
 		let structure = "";
 		const rebuildMarkers = () => {
 			const sig = $missionItems.get()
-				.map((it) => `${it.seq}:${it.kind}:${kindHasPosition(it.kind) && it.lat !== undefined ? 1 : 0}`)
+				.map((it) => `${it.seq}:${it.kind}:${kindHasPosition(it.kind) && it.lat !== undefined ? 1 : 0}`
+					+ `:${stackIndex($missionItems.get(), it.seq)}`)
 				.join(",") + `|${editing() ? 1 : 0}`;
 			if (sig === structure) return;
 			structure = sig;
@@ -320,7 +336,17 @@ export default function MissionLayer() {
 						// The authored altitude, above home — the number the table shows
 						// and the one PX4 flies. Showing the MSL height it is DRAWN at
 						// would disagree with the table by home's elevation.
-						text: new CallbackProperty(() => `${Math.round(relAltOf(itemOf(seq)))} m`, false),
+						// A loiter adds its orbit: the route line only joins the
+						// centres, so radius, direction and how long it stays are
+						// otherwise invisible outside edit mode.
+						text: new CallbackProperty(() => {
+							const cur = itemOf(seq);
+							const orbit = loiterSummary(cur);
+							// A speed change has no place of its own: it is written on
+							// the item the aircraft sets off for at that speed.
+							const speed = speedNote($missionItems.get(), seq);
+							return `${Math.round(relAltOf(cur))} m${orbit ? ` · ${orbit}` : ""}${speed ? ` · ${speed}` : ""}`;
+						}, false),
 						font: "bold 12px ui-monospace, Menlo, monospace",
 						fillColor: Color.WHITE,
 						style: LabelStyle.FILL,
@@ -328,10 +354,50 @@ export default function MissionLayer() {
 						backgroundColor: Color.BLACK.withAlpha(0.55),
 						backgroundPadding: new Cartesian2(5, 3),
 						verticalOrigin: VerticalOrigin.CENTER,
-						pixelOffset: new Cartesian2(16, 12),
+						// Left-anchored so the text starts beside the marker instead
+						// of being centred over it, and one line lower for each
+						// earlier item at the same place: a stack of circles over
+						// one point printed its labels on top of each other.
+						horizontalOrigin: HorizontalOrigin.LEFT,
+						pixelOffset: new Cartesian2(12, 12 + LABEL_LINE_PX * stackIndex($missionItems.get(), seq)),
 						disableDepthTestDistance: Number.POSITIVE_INFINITY,
 					},
 				}));
+
+				// --- a loiter's orbit, always ---------------------------------
+				// The ring used to exist only as an edit-mode grabber, so a plan of
+				// stacked circles was drawn as a row of dots when monitoring: the
+				// thing the aircraft was about to fly was not on the globe. It is a
+				// polyline rather than an ellipse outline because an outline is one
+				// pixel wide whatever is asked for, and it takes the item's
+				// execution colour, so the orbit being flown is the yellow one.
+				if (isLoiterKind(it.kind)) {
+					let ringKey = "";
+					let ringPts: Cartesian3[] | undefined;
+					markers.push($viewer.entities.add({
+						polyline: {
+							positions: new CallbackProperty(() => {
+								const cur = itemOf(seq);
+								const centre = posOf(seq);
+								if (!cur || !centre) return undefined;
+								const r = radiusOf(cur) ?? defaultRadius(cur.kind);
+								// Rebuilt only when the orbit itself changes, not per frame.
+								const key = `${cur.lat},${cur.lon},${altOf(cur)},${r}`;
+								if (key !== ringKey) {
+									ringKey = key;
+									ringPts = Array.from({ length: RING_SEGMENTS + 1 }, (_, i) => {
+										const a = (i / RING_SEGMENTS) * 2 * Math.PI;
+										return enuOffset(centre, r * Math.cos(a), r * Math.sin(a), 0);
+									});
+								}
+								return ringPts;
+							}, false),
+							width: 2,
+							material: new ColorMaterialProperty(new CallbackProperty(colour, false)),
+							arcType: ArcType.NONE,
+						},
+					}));
+				}
 
 				if (!editing()) continue;
 
@@ -474,6 +540,8 @@ export default function MissionLayer() {
 		$viewer.screenSpaceEventHandler.removeInputAction(ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
 		handler.setInputAction((m: { position: Cartesian2 }) => {
 			if (IS_VIEW || didDrag) return;
+			// Placing crew stations, or standing at one: the click is not for us.
+			if ($opsEdit.get() || $eyeStation.get()) return;
 			// Never on top of an existing marker or grabber: a double-click there
 			// is aimed at that waypoint, not at the ground behind it.
 			const onHandle = firstTaggedId(
@@ -564,7 +632,8 @@ export default function MissionLayer() {
 				const geodesic = new EllipsoidGeodesic(centre, cursor, Ellipsoid.WGS84);
 				didDrag = true;
 				updateItem(drag.seq, {
-					params: { ...it.params, [key]: snap(clampRadius(geodesic.surfaceDistance)) },
+					// Keeps the item's turn direction: the ring is resized, not reversed.
+					params: { ...it.params, [key]: resizedRadius(it.params?.[key], snap(clampRadius(geodesic.surfaceDistance))) },
 				});
 				$viewer.scene.requestRender();
 				return;
@@ -599,7 +668,7 @@ export default function MissionLayer() {
 				radiusM: radiusOf(it) ?? defaultRadius(it.kind),
 				apply: (r) => {
 					const cur = itemOf(seq);
-					if (cur) updateItem(seq, { params: { ...cur.params, [key]: r } });
+					if (cur) updateItem(seq, { params: { ...cur.params, [key]: resizedRadius(cur.params?.[key], r) } });
 					$viewer.scene.requestRender();
 				},
 			});

@@ -16,7 +16,15 @@ export interface Satellite extends ClassicalOrbitalElements {
 // One decoded telemetry frame emitted by the MAVLink->WS bridge (server/bridge.ts).
 // Fields are the latest-known value for each MAVLink source message; any may be
 // undefined until its first message arrives.
-export interface TelemetryFrame {
+// The Packet Digital MPPTs PX4 hears on DroneCAN (gs MPPT_FIELDS), slot 1..4 in
+// ascending node id: `mppt1OutW`, `mppt2InV`, ... `Node` is the DroneCAN node id,
+// `Faults` a bitmask (1 over-voltage, 2 under-voltage, 4 over-current, 8
+// over-temperature), In* the array side, Out* the bus side.
+type MpptFrame = {
+    [K in `mppt${1 | 2 | 3 | 4}${"Node" | "Faults" | "TempC" | "InV" | "InA" | "InW" | "OutV" | "OutA" | "OutW"}`]?: number
+};
+
+export interface TelemetryFrame extends MpptFrame {
     t: number,              // bridge timestamp (ms epoch)
     lat?: number,           // deg   (GLOBAL_POSITION_INT)
     lon?: number,           // deg
@@ -36,7 +44,7 @@ export interface TelemetryFrame {
     aileron?: number,       // %
     rudder?: number,        // %
     voltage?: number,       // V     (BATTERY_STATUS)
-    current?: number,       // A     NET pack current after solar
+    current?: number,       // A     NET pack current after solar: + charging, - discharging
     batteryRemaining?: number, // %
     // Power decomposition (sim `flightlink` JSON path): solar vs load vs the
     // gross propulsion draw, so a near-zero net current in daylight is legible.
@@ -48,13 +56,21 @@ export interface TelemetryFrame {
     loadFactor?: number,    // g     body-z specific force from PX4's IMU (HIGHRES_IMU), smoothed
     irradiance?: number,    // W/m^2 usable flux (incl. bank tilt)
     sunEpochMs?: number,    // ms    simulated instant (UTC epoch) for the sun/day-night clock
+    // What someone outside would SEE (gs SCENE_KEYS, from a sim): drawn in the 3D
+    // scene only, never shown as a reading.
+    truthLat?: number,      // deg   where the aircraft really is (the sim's truth)
+    truthLon?: number,      // deg
+    truthAlt?: number,      // m MSL
+    daylight?: number,      // 0..1  how much daylight there is (0 = night)
+    cloudCover?: number,    // 0..1  how much of the sun cloud hides
     armed?: boolean,        // HEARTBEAT
     mode?: string,          // flight mode string
     // Autopilot's commanded position setpoint (POSITION_TARGET_GLOBAL_INT) — the
     // "what it wants to do" path, overlaid against the actual track.
     targetLat?: number,     // deg
     targetLon?: number,     // deg
-    targetAlt?: number,     // m (frame-dependent; horizontal path is the useful part)
+    targetAlt?: number,     // m, measured from `targetAltFrame`
+    targetAltFrame?: "amsl" | "home" | "terrain", // absent when the source does not say (the sim's feed)
     connected: boolean,     // bridge <-> MAVLink link alive
     linkState?: LinkState,
     // Age of the newest VEHICLE data in ms (null before any arrives). A live
@@ -102,10 +118,14 @@ export interface TelemetryFrame {
      *  Carried on every frame rather than announced once, so a console that
      *  joins mid-replay cannot mistake it for a live aircraft. */
     replay?: boolean,
+    /** Present and true when gs was started with --practice: a practice session
+     *  may inject faults into what this frame describes. On every frame, as
+     *  `replay` is. */
+    practice?: boolean,
     // Health / status (see docs/ws-contract.md), merged into the frame by gs.
     ekfOk?: boolean,        // EKF_STATUS_REPORT flags nominal
     gpsFix?: number,        // GPS_RAW_INT.fix_type (0 none … 3 3D … 6 RTK-fixed)
-    gpsSats?: number,       // satellites visible
+    gpsSats?: number | null, // satellites visible; null when the receiver does not say (MAVLink 255)
     failsafe?: boolean,     // vehicle in a failsafe
     sysHealthy?: boolean,   // SYS_STATUS: all enabled sensors healthy
     batteryWarning?: string | null, // e.g. "LOW" / "CRITICAL", else null
@@ -212,14 +232,18 @@ export interface StreamMessage {
 // --- missions (Phase 4), see docs/ws-contract.md -----------------------------
 // Console-friendly item; gs maps each `kind` to a MISSION_ITEM_INT.
 export type MissionKind =
-    | "takeoff" | "waypoint" | "loiter_unlim" | "loiter_time" | "loiter_turns" | "rtl" | "land";
+    | "takeoff" | "waypoint" | "loiter_unlim" | "loiter_time" | "loiter_turns" | "loiter_to_alt"
+    | "change_speed" | "rtl" | "land";
 export interface MissionItem {
     seq: number,
     kind: MissionKind,
-    lat?: number,           // deg (omitted for rtl)
+    lat?: number,           // deg (omitted for rtl and change_speed: a command has no place)
     lon?: number,           // deg
     alt?: number,           // m (relative-to-home)
-    params?: Record<string, number>, // kind-specific: radius / seconds / turns
+    // kind-specific: radius / seconds / turns; change_speed: speed (m/s),
+    // speedType (0 airspeed, 1 groundspeed), throttle (%); loiter_to_alt:
+    // radius, headingRequired, exitXtrack
+    params?: Record<string, number>,
 }
 export interface MissionPushMessage {
     type: "mission_push",
@@ -320,6 +344,9 @@ export interface ParamAckMessage {
 }
 
 export interface MissionMessage { type: "mission", count: number, items: MissionItem[] }
+// What the vehicle holds, read by gs on its own account (on arm, when PX4 says
+// the mission changed, after an upload). Never replaces an edited draft.
+export interface VehicleMissionMessage { type: "vehicle_mission", count: number, items: MissionItem[] }
 export interface MissionProgressMessage {
     type: "mission_progress",
     phase: "upload" | "download",
@@ -344,7 +371,7 @@ export interface RallyAckMessage { type: "rally_ack", id: string, ok: boolean, r
 export type ServerMessage =
     | TelemetryMessage | AckMessage | LinkMessage | StatusTextMessage
     | ParamValueMessage | ParamsBatchMessage | ParamProgressMessage | ParamAckMessage
-    | MissionMessage | MissionProgressMessage | MissionAckMessage
+    | MissionMessage | VehicleMissionMessage | MissionProgressMessage | MissionAckMessage
     | MissionCurrentMessage | MissionReachedMessage
     | FenceMessage | RallyMessage | FenceAckMessage | RallyAckMessage
     | VehicleRebootMessage

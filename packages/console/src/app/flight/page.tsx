@@ -1,13 +1,15 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { Shield, Terminal, Eye, Route, Sliders } from "lucide-react";
+import { Shield, Terminal, Eye, Route, Sliders, Users } from "lucide-react";
 import { Saira_Condensed } from "next/font/google";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { IS_VIEW } from "@/lib/envs";
 import { Dock, type DockItem } from "@/components/flight/Dock";
 import { PanelTabs } from "@/components/flight/PanelTabs";
+import { useStore } from "@nanostores/react";
+import { $missionItems, $vehicleMission, draftDiffersFromVehicle } from "@/stores/mission.store";
 
 const saira = Saira_Condensed({ subsets: ["latin"], weight: ["600"] });
 
@@ -32,6 +34,15 @@ const RadiusEntry = dynamic(() => import("@/components/flight/RadiusEntry"), { s
 const SituationLayer = dynamic(() => import("@/components/flight/SituationLayer"), { ssr: false });
 const GeoPanel = dynamic(() => import("@/components/flight/GeoPanel"), { ssr: false });
 const CursorGround = dynamic(() => import("@/components/flight/CursorGround"), { ssr: false });
+const OpsLayer = dynamic(() => import("@/components/flight/OpsLayer"), { ssr: false });
+const SkyLayer = dynamic(() => import("@/components/flight/SkyLayer"), { ssr: false });
+const PhotorealLayer = dynamic(() => import("@/components/flight/PhotorealLayer"), { ssr: false });
+const NavLights = dynamic(() => import("@/components/flight/NavLights"), { ssr: false });
+const OpsPanel = dynamic(() => import("@/components/flight/OpsPanel"), { ssr: false });
+const EyeView = dynamic(() => import("@/components/flight/EyeView"), { ssr: false });
+const FaultPalette = dynamic(() => import("@/components/flight/FaultPalette"), { ssr: false });
+const PracticeBanner = dynamic(() => import("@/components/flight/PracticeBanner"), { ssr: false });
+const LinkEmptyState = dynamic(() => import("@/components/flight/LinkEmptyState"), { ssr: false });
 const LogFeed = dynamic(() => import("@/components/flight/LogFeed").then((m) => m.LogFeed), { ssr: false });
 
 const ICON = "h-4 w-4";
@@ -63,6 +74,9 @@ export default function FlightPage() {
 	// screen can simply show), and the pairs that do the same job —
 	// mission/geofence, parameters/airframe — share one icon with tabs, since the
 	// dock only ever shows one panel anyway.
+	// A draft that is not what the vehicle holds: said on the dock, where it is
+	// seen with the panel closed, and in no way that interrupts.
+	const planDiffers = draftDiffersFromVehicle(useStore($missionItems), useStore($vehicleMission));
 	const items: DockItem[] = [
 		{ key: "cmd", label: "Commands", icon: <Terminal className={ICON} />, panel: <ErrorBoundary name="Commands"><CommandsPanel /></ErrorBoundary> },
 		// Authoring and parameter writing are cockpit-only. The globe still draws
@@ -70,6 +84,7 @@ export default function FlightPage() {
 		...(IS_VIEW ? [] : [
 			{
 				key: "mission", label: "Mission and geofence", icon: <Route className={ICON} />,
+				notice: planDiffers ? "the vehicle holds a different plan than your draft" : null,
 				panel: (
 					<PanelTabs tabs={[
 						{ key: "wp", label: "Waypoints", content: <ErrorBoundary name="Mission"><MissionPanel /></ErrorBoundary> },
@@ -87,6 +102,10 @@ export default function FlightPage() {
 				),
 			},
 		]),
+		// The day's plan and its rehearsal: on both builds, because a spectator
+		// standing at the edge of the field wants to see it from there too. The
+		// view build gets the shared plan read-only.
+		{ key: "ops", label: "Operations and practice", icon: <Users className={ICON} />, panel: <ErrorBoundary name="Operations"><OpsPanel /></ErrorBoundary> },
 		{ key: "view", label: "View and overlays", icon: <Eye className={ICON} />, panel: <ErrorBoundary name="View controls"><ViewControls /></ErrorBoundary> },
 	];
 
@@ -97,6 +116,11 @@ export default function FlightPage() {
 			<MissionLayer />
 			<GeoLayer />
 			<SituationLayer />
+			{/* Crew stations, VLOS rings, sight lines, and the ground eye camera. */}
+			<OpsLayer />
+			<SkyLayer />
+			<PhotorealLayer />
+			<NavLights />
 			{/* The cursor's plumb line to the ground. Globe entities only; it adds
 			    no chrome and takes no clicks. */}
 			<CursorGround />
@@ -131,6 +155,9 @@ export default function FlightPage() {
 				) : null}
 			</div>
 
+			{/* Only renders with nothing to fly: no ground station, or no vehicle. */}
+			<ErrorBoundary name="LinkEmptyState"><LinkEmptyState /></ErrorBoundary>
+
 			{/* Autopilot warnings and failsafes, in front of everything. The
 			    status log keeps the full record; this is what interrupts. */}
 			<ErrorBoundary name="Alerts"><Alerts /></ErrorBoundary>
@@ -140,6 +167,11 @@ export default function FlightPage() {
 			<ErrorBoundary name="MapStatus"><MapStatus /></ErrorBoundary>
 			{/* Only renders while gs is serving a recorded flight. */}
 			<ErrorBoundary name="ReplayBanner"><ReplayBanner /></ErrorBoundary>
+			{/* Only renders while gs runs with --practice. */}
+			<ErrorBoundary name="PracticeBanner"><PracticeBanner /></ErrorBoundary>
+			{/* Only renders while the camera stands at a crew station. */}
+			<ErrorBoundary name="EyeView"><EyeView /></ErrorBoundary>
+			<ErrorBoundary name="FaultPalette"><FaultPalette /></ErrorBoundary>
 
 			<Dock items={items} />
 		</>

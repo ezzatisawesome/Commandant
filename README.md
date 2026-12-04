@@ -78,6 +78,48 @@ Open http://localhost:4300 → redirects to `/flight` and autoconnects. In the
 field the console is served by the Pi hub and the WS endpoint is host-relative
 (`commandant.local`), so no configuration is needed on a phone or laptop.
 
+## Planning a day, and practising it
+
+The **Operations** dock panel (the people icon) is the day written down:
+
+- **Crew.** Place the pilot in command, visual observers, the ground station,
+  the launch crew and the spectator area on the globe. Each one is checked
+  against the mission: the farthest the aircraft gets from them, how small it
+  looks there, and which waypoints go past the VLOS limit or behind terrain.
+  **Look** puts the camera where that person will stand, at eye height, with the
+  aircraft at its true size. It follows the aircraft until you drag to look
+  around (arrow keys too); the wheel zooms to 20×, with 7× binoculars a click
+  away, and T looks back at the aircraft. Sight lines from each pilot and
+  observer to the aircraft go amber past the limit and red behind a hill.
+- **Run.** A timeline of the session: what is due when, sliding toward a
+  "now" line as the clock runs (the wheel looks ahead). The faults are a
+  script, one line each, loaded from a text file or edited in place:
+  `at 2:00  gust 8 m/s from 270  expect RTL within 20s  -- PIC takes it`.
+  Start a session, watch each response graded, and copy the debrief.
+- **Break something live.** Press `/` anywhere on the flight page: `/gust`,
+  `/gps`, `/link 45s`, `/gust 12 from 90`, then Enter. One-click buttons for
+  each fault are in the Run tab. `/clear` undoes everything,
+  `/stop` ends the session, `/take` takes command from another console.
+
+There is no Share step: the console holding command hands its plan to gs as
+it is edited, and gs hands it to every console on the hub and the public
+viewer. Save/Open keep it as a `.ops.json` file.
+
+Practice needs gs started with `--practice`. Without the flag gs still holds
+and shares the plan, but refuses to inject anything, because it cannot tell a
+simulator from the aircraft:
+
+```sh
+uv run python -m gs --practice                 # against PX4 SITL / AircraftSim
+```
+
+Wind, solar and power faults go through AircraftSim's API, which is only up
+when the run is started through it (`make dev` in AircraftSim, then start the
+run from its UI). GPS and airspeed faults are PX4's own failure injection and
+need `SYS_FAILURE_EN = 1`. A link-loss drill is gs going silent on MAVLink;
+what PX4 then does is `NAV_DLL_ACT`'s call. The Run tab checks all of this
+before you start.
+
 ## Two deployments of one app
 
 | Build | Where | Authority |
@@ -99,10 +141,10 @@ split dev setup. The console↔gs message contract is `docs/ws-contract.md`.
 ## Tests
 
 ```sh
-cd packages/gs      && uv run pytest -q   # 301 — protocol state machines vs a fake PX4, and what it refuses to believe
+cd packages/gs      && uv run pytest -q   # 410 — protocol state machines vs a fake PX4, and what it refuses to believe
 cd packages/relay   && uv run pytest -q   # 23 — fan-out, slow-viewer shedding, read-only guarantee
-cd packages/cli     && uv run --group dev pytest -q   # 77 — hub installer, the systemd units, the lifecycle verbs
-cd packages/console && npm test           # 455 — stores, WS client, validation (vitest)
+cd packages/cli     && uv run --group dev pytest -q   # 92 — hub installer, the systemd units, the lifecycle verbs
+cd packages/console && npm test           # 606 — stores, WS client, validation (vitest)
 cd packages/console && npm run typecheck
 ```
 
@@ -130,6 +172,9 @@ and run the mission from the command bar. 29 checks; exits nonzero.
 ```sh
 cd packages/console && node scripts/e2e-functional.mjs      # starts everything
 HEADED=1 node scripts/e2e-functional.mjs                    # watch it
+# beside a running gs and dev server (which hold 8790, 14550, 14555 and .next):
+E2E_WS_PORT=8891 E2E_MAV_PORT=14650 E2E_JSON_PORT=14655 \
+  NEXT_DIST_DIR=.next-prod node scripts/e2e-functional.mjs
 ```
 
 Two things the unit suites cannot ask, both against a simulated autopilot behind

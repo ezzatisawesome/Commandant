@@ -28,6 +28,8 @@ import struct
 import threading
 import time
 import traceback
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import websockets
@@ -51,6 +53,7 @@ from . import host as _host
 from .events import EventDecoder, find_metadata
 from .flightlog import FlightLog
 from .ftp import FtpRead
+from .practice import KIND_NAMES, OpsPlanError, Practice, inject_command, post_json, sim_records, duration_ms
 from .track import RunTrack
 from .watchdog import Watchdog
 
@@ -182,6 +185,7 @@ _AGE_GROUPS = {
 # gs ignored this message although PX4 streams it on the GCS link, so neither gs
 # nor the console could say whether the aircraft was in the air: a rehearsal
 # that guessed from relative altitude read EKF drift on the runway as flight.
+GPS_SATS_UNKNOWN = 255      # GPS_RAW_INT.satellites_visible: UINT8_MAX = not known
 _LANDED_STATES = {1: "on_ground", 2: "in_air", 3: "takeoff", 4: "landing"}
 
 # Command TX: who we address, and the retry policy for COMMAND_ACK tracking.
@@ -253,7 +257,7 @@ PARAM_BATCH_MAX = 64
 # flight. For 1000 params on that radio the trade is 10.7 s using 100 % of the
 # link (and commands failing) against 35.7 s using 30 % (and commands working),
 # which for a ground station is not a close call.
-PARAM_PACED_BELOW_BPS = 20_000
+PARAM_PACED_BELOW_BPS = 20_000   # narrower than this => pace, don't flood
 # How long a client that is NOT the commander must wait between full parameter
 # walks. A walk costs ~10 s of 30% of a 57600 link, which is fine occasionally
 # and is a standing tax if anyone may re-trigger it on completion. The commander
@@ -294,7 +298,7 @@ STREAM_REQ_MAX_MS = 60_000
 STREAM_STALE_MS = 5_000
 # Parameter TYPES remembered from PARAM_VALUE, so a write cannot be dropped for
 # a type mismatch. PX4 has ~720; the cap is for a vehicle that invents names.
-PARAM_TYPES_MAX = 4_000   # narrower than this => pace, don't flood
+PARAM_TYPES_MAX = 4_000
 PARAM_LINK_SHARE = 0.30          # of the link a paced refresh may use
 PARAM_READ_BURST = 8             # max reads issued in one service tick
 PARAM_READ_RETRY_MS = 3000       # re-request an index that never answered
@@ -617,6 +621,10 @@ _GLOBAL_FRAMES = frozenset({
     mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT,          # 10
     mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT_INT,      # 11
 })
+# What `targetAlt` is measured from, by the setpoint's frame (`targetAltFrame`).
+# The number was passed through alone: 120 could be 120 m above sea level or
+# 120 m above home, and nothing in the frame said which.
+_ALT_FRAME = {0: "amsl", 5: "amsl", 3: "home", 6: "home", 10: "terrain", 11: "terrain"}
 # type_mask bits 0/1 = X/Y position IGNORE. Either set means there is no position
 # setpoint in this message, whatever lat_int/lon_int happen to contain.
 _POS_IGNORE_BITS = 0b11
@@ -806,6 +814,8 @@ _KIND_TO_CMD = {
     "loiter_unlim": mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM,
     "loiter_time": mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME,
     "loiter_turns": mavutil.mavlink.MAV_CMD_NAV_LOITER_TURNS,
+    "loiter_to_alt": mavutil.mavlink.MAV_CMD_NAV_LOITER_TO_ALT,
+    "change_speed": mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
     "rtl": mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
     "land": mavutil.mavlink.MAV_CMD_NAV_LAND,
     # Geofence + rally (uploaded on the FENCE / RALLY mission_type planes).
@@ -819,6 +829,11 @@ _CMD_TO_KIND = {v: k for k, v in _KIND_TO_CMD.items()}
 
 _FENCE_POLY_KINDS = ("fence_inclusion", "fence_exclusion")
 _FENCE_CIRCLE_KINDS = ("fence_circle_inclusion", "fence_circle_exclusion")
+# Kinds that are a command, not a place: no lat/lon/alt, MAV_FRAME_MISSION.
+_COMMAND_ONLY_KINDS = ("rtl", "change_speed")
+# DO_CHANGE_SPEED param1 (MAVLink SPEED_TYPE): the two PX4 acts on.
+SPEED_TYPE_AIRSPEED = mavutil.mavlink.SPEED_TYPE_AIRSPEED          # 0
+SPEED_TYPE_GROUNDSPEED = mavutil.mavlink.SPEED_TYPE_GROUNDSPEED    # 1
 
 # Maps a push/pull WS message type to its MAVLink mission plane: the mission_type
 # on the wire, the download response message type, and the ack message type. One
@@ -847,12 +862,12 @@ def mission_item_fields(seq: int, item: dict[str, Any]) -> dict[str, Any]:
     """Map a console mission item (see docs/ws-contract.md) to MISSION_ITEM_INT
     fields: lat/lon -> int*1e7, relative-alt frame (PX4 mission convention)."""
     m = mavutil.mavlink
+    if not isinstance(item, dict):
+        raise ValueError("mission item must be an object")
     kind = item.get("kind", "waypoint")
     cmd = _KIND_TO_CMD.get(kind)
     if cmd is None:
         raise ValueError(f"unknown mission kind '{kind}'")
-    if not isinstance(item, dict):
-        raise ValueError("mission item must be an object")
     p = item.get("params") or {}
     if not isinstance(p, dict):
         raise ValueError("params must be an object")
@@ -873,11 +888,11 @@ def mission_item_fields(seq: int, item: dict[str, Any]) -> dict[str, Any]:
     # MAV_FRAME_MISSION and carries nothing. A waypoint, a loiter, a fence
     # vertex or a rally point at 0/0 is meaningless in every case, so those are
     # where a missing coordinate is a client bug rather than a convention.
-    needs_position = kind not in ("rtl", "takeoff", "land")
+    needs_position = kind not in ("rtl", "change_speed", "takeoff", "land")
     # Altitude likewise: a land item's altitude is the ground, and fence
     # vertices and rally points are lat/lon-only (see the frame choice below).
     needs_alt = kind in ("takeoff", "waypoint", "loiter_unlim",
-                         "loiter_time", "loiter_turns")
+                         "loiter_time", "loiter_turns", "loiter_to_alt")
 
     def _coord(name: str, limit: float, required: bool) -> float:
         v = item.get(name)
@@ -905,7 +920,44 @@ def mission_item_fields(seq: int, item: dict[str, Any]) -> dict[str, Any]:
         # item said the same thing and was sent.
         raise ValueError(f"item {seq} (takeoff): alt must be above 0, got {alt:g}")
     p1 = p2 = p3 = p4 = 0.0
-    if kind == "waypoint":
+
+    def _num(name: str, default: float) -> float:
+        """A kind-specific number that decides how the aircraft flies: refused
+        when it is not one, never coerced (the `or 0` idiom below would turn a
+        mistyped speed into "no change")."""
+        v = p.get(name)
+        if v is None:
+            return default
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError(f"item {seq} ({kind}): {name} must be a finite number")
+        return float(v)
+
+    if kind == "change_speed":
+        # MAV_CMD_DO_CHANGE_SPEED: p1 speed type, p2 speed (m/s; -1 = leave it),
+        # p3 throttle (%; -1 = leave it). PX4 applies it from this item on.
+        p1 = _num("speedType", float(SPEED_TYPE_AIRSPEED))
+        if p1 not in (SPEED_TYPE_AIRSPEED, SPEED_TYPE_GROUNDSPEED):
+            raise ValueError(f"item {seq} (change_speed): speedType must be 0 (airspeed) "
+                             f"or 1 (groundspeed), got {p1:g}")
+        p3 = _num("throttle", -1.0)
+        if p3 != -1.0 and not 0.0 <= p3 <= 100.0:
+            raise ValueError(f"item {seq} (change_speed): throttle must be 0..100 % "
+                             f"or -1 (no change), got {p3:g}")
+        if p.get("speed") is None:
+            raise ValueError(f"item {seq} (change_speed): speed is required")
+        p2 = _num("speed", -1.0)
+        # -1 is MAVLink's "no change", meaningful only beside a throttle; any
+        # other speed must be a speed. 0 would upload and change nothing.
+        if not (p2 > 0.0 or (p2 == -1.0 and p3 != -1.0)):
+            raise ValueError(f"item {seq} (change_speed): speed must be above 0 m/s, got {p2:g}")
+    elif kind == "loiter_to_alt":
+        # MAV_CMD_NAV_LOITER_TO_ALT: the radius is param2 here, NOT param3 as
+        # on the other loiters. p1 = leave on the heading to the next item,
+        # p4 = exit from the tangent point rather than the centre.
+        p1 = 1.0 if _num("headingRequired", 0.0) else 0.0
+        p2 = _num("radius", 0.0)
+        p4 = 1.0 if _num("exitXtrack", 0.0) else 0.0
+    elif kind == "waypoint":
         p2 = float(p.get("acceptRadius", p.get("radius", 0)) or 0)
     elif kind == "loiter_unlim":
         p3 = float(p.get("radius", 0) or 0)
@@ -925,8 +977,9 @@ def mission_item_fields(seq: int, item: dict[str, Any]) -> dict[str, Any]:
     # MAV_FRAME_MISSION or PX4 NAKs the whole mission as UNSUPPORTED (live-SITL
     # finding); fence vertices/circles are lat/lon-only (no alt) -> MAV_FRAME_GLOBAL;
     # everything else positional -> global relative-alt.
-    if kind == "rtl":
+    if kind in _COMMAND_ONLY_KINDS:
         frame = m.MAV_FRAME_MISSION
+        lat = lon = alt = 0.0     # a command carries no place, whatever was sent
     elif kind in _FENCE_POLY_KINDS or kind in _FENCE_CIRCLE_KINDS:
         frame = m.MAV_FRAME_GLOBAL
     else:
@@ -1003,24 +1056,131 @@ def validate_fence_plan(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _f32(v: float) -> float:
+    """A float32 off the wire as the decimal it was sent as: 9.7 arrives as
+    9.699999809265137, which is noise in a table and in a comparison."""
+    return float(f"{float(v):.7g}")
+
+
+# --- The vehicle's plan, read without anyone asking ---------------------------
+# gs reads the mission when the vehicle arms, when PX4 says the mission changed
+# (MISSION_CURRENT's mission_id / total) and when another station finishes an
+# upload on a shared link, and hands it to every console as `vehicle_mission`.
+#
+# PX4 serves ONE mission transfer at a time, and on a shared link (HITL: the
+# AircraftSim host uploads its plan and reads it back at start) gs sees PX4's
+# half of the other station's transfer. gs waits for that traffic to go quiet
+# before asking, so it never interleaves with a transfer that is not its own.
+PLAN_AUTO_QUIET_MS = 3_000    # no other station's mission traffic for this long
+PLAN_AUTO_RETRY_MS = 5_000    # an automatic read that failed is retried after this
+PLAN_AUTO_TRIES = 3           # ...this many times, then left until the next trigger
+MISSION_TOTAL_UNKNOWN = 65535  # MISSION_CURRENT.total when PX4 does not say
+_MISSION_PROTOCOL = frozenset({
+    "MISSION_REQUEST_INT", "MISSION_REQUEST", "MISSION_COUNT",
+    "MISSION_ITEM_INT", "MISSION_ACK",
+})
+_MAVLINK2_HEADER = 10
+_MISSION_CURRENT_ID_AT = 6    # seq u16, total u16, state u8, mode u8, mission_id u32
+
+
+def mission_current_id(msg: Any) -> int:
+    """MISSION_CURRENT.mission_id (PX4 1.15+: a checksum of the stored mission),
+    or 0 when the vehicle does not send one. pymavlink 2.4.50 does not decode
+    the extension fields, so it is read from the frame itself; MAVLink 2
+    truncates trailing zero bytes, so a short payload is an id of 0."""
+    try:
+        buf = bytes(msg.get_msgbuf())
+    except Exception:
+        return 0
+    if len(buf) < _MAVLINK2_HEADER or buf[0] != 0xFD:
+        return 0
+    payload = buf[_MAVLINK2_HEADER:_MAVLINK2_HEADER + buf[1]]
+    raw = payload[_MISSION_CURRENT_ID_AT:_MISSION_CURRENT_ID_AT + 4]
+    return int.from_bytes(raw.ljust(4, b"\x00"), "little") if raw else 0
+
+
+def sent_item_to_console(seq: int, f: dict[str, Any]) -> dict[str, Any]:
+    """The console item a readback of exactly these wire fields would produce:
+    what gs expects the vehicle to hold after an upload."""
+    return mission_item_to_console(SimpleNamespace(
+        seq=seq, command=f["command"], frame=f["frame"],
+        param1=_wire_f32(f["param1"]), param2=_wire_f32(f["param2"]),
+        param3=_wire_f32(f["param3"]), param4=_wire_f32(f["param4"]),
+        x=f["x"], y=f["y"], z=_wire_f32(f["z"])))
+
+
+def _wire_f32(v: float) -> float:
+    """A float as MISSION_ITEM_INT carries it (float32)."""
+    return struct.unpack("<f", struct.pack("<f", float(v)))[0]
+
+
+def plan_difference(sent: list[dict[str, Any]], got: list[dict[str, Any]]) -> str | None:
+    """Why the plan read back is not the plan that was sent, or None when it is.
+
+    Compared as console items (kind, position, altitude, every kind-specific
+    param), at the wire's precision: lat/lon are 1e-7 deg integers, the rest
+    float32. An accepted upload says PX4 took the transfer; only this says the
+    aircraft holds what the operator sent."""
+    if len(sent) != len(got):
+        return f"sent {len(sent)} items, the vehicle holds {len(got)}"
+
+    def differs(a: Any, b: Any, tol: float, rel: float = 1e-6) -> bool:
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            if not (math.isfinite(a) and math.isfinite(b)):
+                return not (math.isnan(a) and math.isnan(b))
+            return abs(a - b) > tol + rel * abs(a)
+        return a != b
+
+    for i, (s, g) in enumerate(zip(sent, got)):
+        if s.get("kind") != g.get("kind"):
+            return f"item {i}: sent {s.get('kind')}, the vehicle holds {g.get('kind')}"
+        for key, tol, rel in (("lat", 2e-7, 0.0), ("lon", 2e-7, 0.0), ("alt", 1e-3, 1e-6)):
+            if differs(s.get(key), g.get(key), tol, rel):
+                return (f"item {i} ({s['kind']}): {key} sent {s.get(key)}, "
+                        f"read back {g.get(key)}")
+        sp, gp = s.get("params") or {}, g.get("params") or {}
+        for key in sorted(set(sp) | set(gp)):
+            if differs(sp.get(key), gp.get(key), 1e-4):
+                return (f"item {i} ({s['kind']}): {key} sent {sp.get(key)}, "
+                        f"read back {gp.get(key)}")
+    return None
+
+
 def mission_item_to_console(msg: Any) -> dict[str, Any]:
     """Reverse-map a downloaded MISSION_ITEM_INT to the console item shape."""
     kind = _CMD_TO_KIND.get(msg.command, f"cmd_{msg.command}")
+    if kind == "change_speed":
+        # No position: lat/lon/alt are left out rather than sent as 0/0/0, which
+        # a client would have to know not to plot. Every param PX4 keeps is
+        # reported, so a readback says exactly what was stored.
+        params = {"speedType": int(msg.param1), "speed": _f32(msg.param2)}
+        if msg.param3 != -1:
+            params["throttle"] = _f32(msg.param3)
+        return {"seq": msg.seq, "kind": kind, "params": params}
     item: dict[str, Any] = {"seq": msg.seq, "kind": kind,
-                            "lat": msg.x / 1e7, "lon": msg.y / 1e7, "alt": msg.z}
+                            "lat": msg.x / 1e7, "lon": msg.y / 1e7, "alt": _f32(msg.z)}
     params: dict[str, Any] = {}
+    if kind == "loiter_to_alt":
+        if msg.param2:
+            params["radius"] = _f32(msg.param2)
+        if msg.param1:
+            params["headingRequired"] = 1
+        if msg.param4 and math.isfinite(msg.param4):
+            params["exitXtrack"] = 1
     if kind == "waypoint" and msg.param2:
-        params["acceptRadius"] = msg.param2
+        params["acceptRadius"] = _f32(msg.param2)
     if kind in ("loiter_unlim", "loiter_time", "loiter_turns") and msg.param3:
-        params["radius"] = msg.param3
+        params["radius"] = _f32(msg.param3)
     if kind == "loiter_time" and msg.param1:
-        params["seconds"] = msg.param1
+        params["seconds"] = _f32(msg.param1)
     if kind == "loiter_turns" and msg.param1:
-        params["turns"] = msg.param1
+        params["turns"] = _f32(msg.param1)
+    if kind == "takeoff" and msg.param1:
+        params["pitch"] = _f32(msg.param1)
     if kind in _FENCE_POLY_KINDS and msg.param1:
         params["vertexCount"] = int(msg.param1)
     if kind in _FENCE_CIRCLE_KINDS and msg.param1:
-        params["radius"] = msg.param1
+        params["radius"] = _f32(msg.param1)
     if params:
         item["params"] = params
     return item
@@ -1062,6 +1222,41 @@ OUTPUT_MAP_PARAMS = tuple(
 OUTPUT_MAP_RETRY_MS = 2000   # re-ask for map params still missing this often
 OUTPUT_MAP_TRIES = 10        # ...this many times per vehicle boot
 HIL_CONTROLS_FRESH_MS = 1000  # HIL_ACTUATOR_CONTROLS this recent outrank PWM
+
+# The Packet Digital solar MPPTs. PX4 reads each one's mppt::Stream off DroneCAN
+# and sends it as the standard DEBUG_FLOAT_ARRAY, name "MPPT", array_id = the
+# MPPT's DroneCAN node id, at the 1 Hz the MPPT speaks (mojave-px4
+# src/modules/mavlink/streams/MPPT_STATUS.hpp, whose data[] layout this is).
+# data[0] is the layout version; the layout is append-only, so a newer one still
+# reads here and an older one (or another sender's "MPPT") is refused.
+MPPT_ARRAY_NAME = "MPPT"
+MPPT_LAYOUT_VERSION = 1
+MPPT_SLOTS = 4               # PX4's mppt_status MAX_INSTANCES
+# frame key suffix -> index in data[]: `mppt<slot><suffix>`, slot 1..MPPT_SLOTS
+MPPT_FIELDS = {
+    "Faults": 1,             # bitmask: 1 over-voltage, 2 under-voltage, 4 over-current, 8 over-temperature
+    "TempC": 2,
+    "InV": 3, "InA": 4, "InW": 5,       # array side
+    "OutV": 6, "OutA": 7, "OutW": 8,    # bus side
+}
+MPPT_KEYS = ("Node", *MPPT_FIELDS)
+
+
+def mppt_frame(nodes: dict[int, tuple[int, dict[str, float]]]) -> tuple[dict[str, Any], dict[str, int]]:
+    """The MPPTs heard so far as flat frame keys and their age groups.
+
+    A slot is a position in ascending node id, so the same MPPT is the same slot
+    on every run whichever one speaks first, and `mppt<slot>Node` says which node
+    it is. Each slot is its own age group (`mppt<slot>`): one MPPT going quiet
+    must not be hidden by the other still talking."""
+    keys: dict[str, Any] = {}
+    ages: dict[str, int] = {}
+    for slot, node in enumerate(sorted(nodes)[:MPPT_SLOTS], start=1):
+        at, values = nodes[node]
+        keys[f"mppt{slot}Node"] = node
+        keys.update({f"mppt{slot}{k}": v for k, v in values.items()})
+        ages[f"mppt{slot}"] = at
+    return keys, ages
 
 
 def surface_channels(omap: dict, prefix: str) -> dict:
@@ -1128,6 +1323,9 @@ JSON_KEYS = {
     # wind is not reaching the FDM, which is a sim-configuration bug worth
     # seeing, not a reading to put on the HUD.
     "windN", "windE", "windD",
+    # What someone standing outside would SEE (SCENE_KEYS): the aircraft where
+    # it really is, the daylight, the cloud.
+    "truthLat", "truthLon", "truthAlt", "daylight", "cloudCover",
 }
 
 # The JSON feed is an UNAUTHENTICATED UDP socket. The command websocket has a
@@ -1167,6 +1365,10 @@ _JSON_RANGES: dict[str, tuple[float, float]] = {
     # to the hub's own clock: a run set at noon on the solstice drew whatever
     # time it was on the bench. 1970 to 2100.
     "sunEpochMs": (0.0, 4.1e12),
+    "truthLat": (-90.0, 90.0),
+    "truthLon": (-180.0, 180.0),
+    "daylight": (0.0, 1.0),
+    "cloudCover": (0.0, 1.0),
 }
 
 
@@ -1286,6 +1488,8 @@ JSON_ONLY_KEYS = {
     # and its own wind.
     "genW", "loadW", "propW", "motorCurrent", "motorRpm", "irradiance", "sunEpochMs",
     "windN", "windE", "windD",
+    # The scene: no MAVLink carrier, and nothing to arbitrate (see SCENE_KEYS).
+    "truthLat", "truthLon", "truthAlt", "daylight", "cloudCover",
     # The feed's battery, over PX4's. MEASURED 2026-11-11: PX4 SITL reported
     # its own simulated battery (16.2 V, flat) because AircraftSim injected the
     # pack from sysid 100, which PX4 drops. AircraftSim now injects it as the
@@ -1297,6 +1501,31 @@ JSON_ONLY_KEYS = {
     # Already TTL-arbitrated against POSITION_TARGET_GLOBAL_INT in _on_mav_state.
     "targetLat", "targetLon", "targetAlt",
 }
+
+
+# A crew drilling against a sim is told what it would know in the air, and no
+# more. That comes by two channels:
+#
+#   instruments -- what the aircraft's sensors measure and send. In the air
+#     there is no truth about the weather beyond them: a gust has to be found
+#     in PX4's wind estimate and the airspeed, a cloud in the solar power, a
+#     jammed surface in an output that runs to its stop while the attitude does
+#     not follow. So the sim's own values that no sensor on board measures
+#     (SIM_TRUTH_KEYS) are left out of a crew console's frames.
+#   eyes -- what someone standing outside sees: where the aircraft really is,
+#     whether it is day, whether cloud has come over (SCENE_KEYS). Every console
+#     gets these, and the console draws them in its 3D scene only, never as a
+#     reading: the ground view shows the aircraft flying on through a GPS loss
+#     that freezes the instruments.
+#
+# The commander, who plants the faults, gets everything. Take a key out of
+# SIM_TRUTH_KEYS once the aircraft carries a sensor that sends it; both sets
+# are the sim's side channel (JSON_ONLY_KEYS), never anything PX4 reports.
+SIM_TRUTH_KEYS = frozenset({
+    "windN", "windE", "windD",            # the sim's modelled wind
+    "irradiance",                         # no irradiance sensor on board
+})
+SCENE_KEYS = frozenset({"truthLat", "truthLon", "truthAlt", "sunEpochMs", "daylight", "cloudCover"})
 
 
 _MONO_EPOCH = time.monotonic()   # daemon start, for _mono_ms
@@ -1366,6 +1595,23 @@ def _json_safe(obj: Any) -> Any:
     return obj
 
 
+def _drain(q: "queue.Queue[Any]") -> Iterator[Any]:
+    """Everything waiting in `q` now, without blocking.
+
+    The mav loop drains four of these once per received message, and they are
+    almost always empty. `get_nowait` on an empty queue takes the mutex and
+    raises; peeking at the underlying deque first does neither. MEASURED on a
+    recorded HITL flight (450 msg/s): 1250 -> 150 ns per empty drain, and the
+    loop's own cost per message 6.1 -> 3.8 us of thread CPU. The peek is
+    unlocked, which is safe here: an item put a moment later is picked up on
+    the next pass, one message or at most 0.5 s away."""
+    while q.queue:
+        try:
+            yield q.get_nowait()
+        except queue.Empty:
+            return
+
+
 def dumps(obj: Any) -> str:
     """json.dumps that never emits NaN/Infinity. Fast path first; only the rare
     frame that actually carries a non-finite value pays for the sanitizing walk."""
@@ -1392,6 +1638,8 @@ class Bridge:
         events_meta: str | None = None,
         log_max_bytes: int | None = None,
         log_full_rate: bool = False,
+        practice: bool = False,
+        sim_api: str = "http://127.0.0.1:8765",
     ) -> None:
         self.mavlink_endpoint = mavlink_endpoint
         self.json_port = json_port
@@ -1471,6 +1719,8 @@ class Bridge:
         # While this is fresh, the JSON feed's target is ignored.
         self._mav_target_at = 0
         self._json_battery_at = 0
+        # Each pack PX4 reports, by BATTERY_STATUS.id: (V, A charge-positive, %).
+        self._packs: dict[int, tuple] = {}
         self._last_target_at = 0
         self._last_req_at: dict[int, int] = {}
         # Attempts per message id, for the backoff in _request_message.
@@ -1482,6 +1732,8 @@ class Bridge:
         self._outmap_asked_at = -OUTPUT_MAP_RETRY_MS
         self._outmap_tries = 0
         self._hil_controls_at = -HIL_CONTROLS_FRESH_MS
+        # MPPT DroneCAN node id -> (when last heard, its readings). See mppt_frame.
+        self._mppt: dict[int, tuple[int, dict[str, float]]] = {}
         # Backoff state for asking PX4 to STOP sending something. Separate from
         # _req_tries, whose reset-on-arrival rule is the opposite of this one's.
         self._trim_at: dict[int, int] = {}
@@ -1532,8 +1784,6 @@ class Bridge:
         # Set by _on_mav_state when the vehicle's uptime clock jumps backward
         # (a reboot); acted on in _on_mav_protocol, which may transmit.
         self._reboot_pending: int | None = None
-        # A backward uptime jump too small to be unambiguous, held for one frame
-        # so the next one can say whether it was a reorder or a reboot.
         self._param_refresh_opened_at = 0   # see PARAM_REFRESH_COOLDOWN_MS
         self._plan_pull_opened_at = 0        # see PLAN_PULL_COOLDOWN_MS
         self.clients_dropped = 0            # see _drop_slow_clients
@@ -1547,6 +1797,8 @@ class Bridge:
         self._mode_verify: dict[str, dict[str, Any]] = {}
         # Partially-received chunked status messages, keyed by STATUSTEXT id.
         self._text_runs: dict[int, dict[str, Any]] = {}
+        # A backward uptime jump too small to be unambiguous, held for one frame
+        # so the next one can say whether it was a reorder or a reboot.
         self._boot_suspect: int | None = None
         # Where position frames arrive FROM, counted per peer. On a UDP or TCP
         # link pymavlink exposes the sender's address, and when two sources
@@ -1604,6 +1856,32 @@ class Bridge:
         # connects later, as the track is: a page opened after the arm-time read
         # otherwise drew no boundary. Cleared on a reboot.
         self._last_fence: dict[str, Any] | None = None
+        # The mission the vehicle holds, as last read (a `vehicle_mission`
+        # message), handed to late consoles the same way. See PLAN_AUTO_QUIET_MS.
+        self._last_mission: dict[str, Any] | None = None
+        # An automatic read gs owes: {"at": mono ms to try, "tries": n}. Mav thread.
+        self._plan_want: dict[str, Any] | None = None
+        self._plan_gave_up = False      # the reads failed; wait for the next trigger
+        # When another station's mission transfer was last heard on this link.
+        self._foreign_mission_at = 0
+        # MISSION_CURRENT's mission_id for the plan in `_last_mission` (None:
+        # not known yet), and the newest one PX4 has sent (0: it sends none).
+        self._held_mission_id: int | None = None
+        self._seen_mission_id = 0
+        # --- ops plan + practice (practice.py) ------------------------------
+        # The plan is held for every daemon; injecting its faults needs
+        # --practice, a person's statement that the vehicle is simulated.
+        self.practice = Practice(practice, sim_api, execute=self._practice_execute,
+                                 changed=self._practice_changed)
+        # The current mission item, for waypoint-triggered faults. Mav thread
+        # writes, asyncio thread reads; an int, so no lock.
+        self._mission_seq: int | None = None
+        # A link_loss drill: until this monotonic ms, gs neither hears nor
+        # speaks on the MAVLink link (0 = off). A deadline rather than a flag,
+        # so the blackout ends on time even if the tick that clears it stalls.
+        self._blackout_until = 0
+        # Command ids gs issued for a fault -> (fault id, "fire" | "clear").
+        self._practice_cmds: dict[str, tuple[str, str]] = {}
 
     # --- MAVLink ingest ------------------------------------------------------
     def _on_reopen(self) -> None:
@@ -1631,13 +1909,20 @@ class Bridge:
         # was re-sent on the new link, addressed to TARGET_SYSTEM because the
         # sysid lock had just been dropped. The client was then told
         # accepted/timeout about an aircraft it never aimed at.
-        aborted = self._abandon_in_flight("link reopened")
+        aborted = (self._abandon_in_flight("link reopened")
+                   + self._refuse_queued_writes("not sent: the link was down"))
         if aborted:
             print(f"[gs] link reopen abandoned: {', '.join(aborted)}")
         self._last_pos_boot_ms = -1
         self._boot_suspect = None
         self._reboot_times.clear()
         self._storm_reported = False
+        # The track, the fence and mission read from the vehicle and the table of
+        # position senders all describe the aircraft that was on the old link.
+        # Kept, a console opened after the radio moved to another airframe was
+        # handed the first one's track and fence as this one's.
+        self._forget_run()
+        self._pos_peers.clear()
         self._last_req_at.clear()   # re-request the extra streams on the new link
         self._req_tries.clear()     # ...promptly, not at the backed-off rate
         self._param_types.clear()   # a different airframe may type names differently
@@ -1653,6 +1938,11 @@ class Bridge:
         with self._lock:
             self._vehicle = None
             self._src_at.clear()    # the new link's streams have their own ages
+            self._mppt.clear()      # ...and the next vehicle its own MPPTs
+            self._packs.clear()     # ...and its own packs
+            for slot in range(1, MPPT_SLOTS + 1):
+                for k in MPPT_KEYS:
+                    self.latest.pop(f"mppt{slot}{k}", None)
         # The next vehicle may run other firmware: read its metadata again. The
         # current decoder stays until that copy replaces it.
         for cid in list(self._mode_verify):
@@ -1751,6 +2041,8 @@ class Bridge:
             return
 
         def logged_write(buf):
+            if self._blacked_out():
+                return len(buf)     # a link_loss drill: the radio is "dead"
             if self.flight_log is not None:
                 try:
                     self.flight_log.write(buf)
@@ -1786,6 +2078,8 @@ class Bridge:
                 continue
             try:
                 msg = conn.recv_match(blocking=True, timeout=0.5)
+                if msg is not None and self._blacked_out():
+                    msg = None      # a link_loss drill: nothing arrives
                 if self.flight_log is not None and msg is not None:
                     # The raw frame, not a re-encode: a log is evidence, and a
                     # re-encode records what gs believes rather than what the
@@ -1877,11 +2171,7 @@ class Bridge:
         out those that never got a COMMAND_ACK. Never fire-and-forget."""
         now = _mono_ms()
         # 1. Admit new commands from the WS thread.
-        while True:
-            try:
-                item = self._cmd_queue.get_nowait()
-            except queue.Empty:
-                break
+        for item in _drain(self._cmd_queue):
             self._pending[item["id"]] = {**item, "tries": 0, "last_send_ms": 0,
                                          "expect_mode": expected_mode(item["mav_cmd"], item["params"])}
         # 2. Mode commands PX4 accepted but has not (yet) carried out.
@@ -2001,11 +2291,11 @@ class Bridge:
             self.relay.offer(payload, kind)
 
     def _report_param_ack(self, job: dict[str, Any], ok: bool, text: str) -> None:
+        """Route a param_set result back to the originating client."""
         if ok and job.get("retyped"):
             # Worth saying: the client's idea of this parameter's type was
             # wrong, and silently fixing it would leave that bug in place.
             text = f"{text} (sent as the vehicle's own type)"
-        """Route a param_set result back to the originating client."""
         loop = self._loop
         if loop is not None:
             loop.call_soon_threadsafe(self._emit_param_ack, {
@@ -2038,15 +2328,6 @@ class Bridge:
             "t": _now_ms()})
         return cap
 
-    # --- misc fire-and-forget sends (legacy stream control) ------------------
-    # The unacked `{type:"stream"}` message, kept for clients written against
-    # the Phase 5 contract. The console now sends stream changes as a tracked
-    # `set_message_interval` command instead, so it learns whether PX4 took
-    # the rate; anything arriving here still gets the old best-effort send.
-    #
-    # The Hz -> microseconds mapping is NOT repeated here: it comes from
-    # build_command, so the two paths cannot drift into disagreeing about what
-    # "0 Hz" means.
     def _service_event_metadata(self, conn: Any) -> None:
         """Read the vehicle's own event metadata over MAVLink FTP (see ftp.py),
         unless the operator named a file. One request in flight at a time, so
@@ -2085,12 +2366,17 @@ class Bridge:
             print(f"[gs] could not read event metadata from the vehicle: {job.error}; "
                   f"retrying in {backoff / 1000:.0f} s")
 
+    # --- misc fire-and-forget sends (legacy stream control) ------------------
+    # The unacked `{type:"stream"}` message, kept for clients written against
+    # the Phase 5 contract. The console now sends stream changes as a tracked
+    # `set_message_interval` command instead, so it learns whether PX4 took
+    # the rate; anything arriving here still gets the old best-effort send.
+    #
+    # The Hz -> microseconds mapping is NOT repeated here: it comes from
+    # build_command, so the two paths cannot drift into disagreeing about what
+    # "0 Hz" means.
     def _service_misc(self, conn: Any) -> None:
-        while True:
-            try:
-                item = self._misc_queue.get_nowait()
-            except queue.Empty:
-                break
+        for item in _drain(self._misc_queue):
             if item.get("kind") == "stream":
                 # The clamp runs on the REQUEST, in Hz, before build_command
                 # turns it into a period: the budget is expressed in Hz and the
@@ -2146,11 +2432,7 @@ class Bridge:
     def _service_params(self, conn: Any) -> None:
         now = _mono_ms()
         # 1. Admit new param jobs from the WS thread.
-        while True:
-            try:
-                item = self._param_queue.get_nowait()
-            except queue.Empty:
-                break
+        for item in _drain(self._param_queue):
             if item["kind"] == "refresh":
                 if self._param_refresh_active:
                     # Two tabs clicking Refresh must not double the radio load.
@@ -2225,7 +2507,7 @@ class Bridge:
                             pass
                     self._param_last_rx_ms = now  # back off before the next sweep
 
-        # 3. Retry / time out pending param_sets awaiting their echoed PARAM_VALUE.
+        # 4. Retry / time out pending param_sets awaiting their echoed PARAM_VALUE.
         for name, job in list(self._param_set_pending.items()):
             if now - job["last_send_ms"] < PARAM_SET_TIMEOUT_MS:
                 continue
@@ -2268,8 +2550,7 @@ class Bridge:
                 self._report_mission_ack(op.get("id"), ok=False, result=-1,
                                          text=reason, ack_type=op["ack_type"])
             else:
-                self._broadcast({"type": op["ack_type"], "ok": False,
-                                 "result": -1, "text": reason})
+                self._download_failed(op, reason, retry=False)
             aborted.append(f"{op['rtype']} {op['op']}")
         # Commands in flight are addressed to a vehicle that never saw them.
         for cid in list(self._pending):
@@ -2277,6 +2558,61 @@ class Bridge:
             self._report(cid, ok=False, result=-1, text=reason)
             aborted.append("command")
         return aborted
+
+    def _refuse_queued_writes(self, reason: str) -> list[str]:
+        """Answer every WRITE still waiting in a queue with `reason`, unsent.
+
+        The queues are drained only while a link is open: with the radio
+        unplugged the mav thread sits in _open_with_retry, and what a console
+        sent meanwhile waited here for as long as the outage lasted and went
+        out the moment a link came up -- an arm pressed at a dead link, carried
+        out minutes later, on whichever aircraft answered. _abandon_in_flight
+        covers what had been admitted; this is the same rule for what had not.
+
+        Reads (a param refresh, a plan pull) stay queued: late, they are
+        harmless, and a console asks for both as it connects."""
+        refused: list[str] = []
+        for item in _drain(self._cmd_queue):
+            self._report(item["id"], ok=False, result=-1, text=reason)
+            refused.append("queued command")
+        for _ in _drain(self._misc_queue):
+            refused.append("queued stream request")      # unacknowledged by contract
+        reads = []
+        for item in _drain(self._param_queue):
+            if item["kind"] != "set":
+                reads.append(item)
+                continue
+            self._report_param_ack({"id": item.get("id"), "name": item.get("name"),
+                                    "value": item.get("value")}, ok=False, text=reason)
+            refused.append(f"queued param set {item.get('name')}")
+        for item in reads:
+            self._param_queue.put(item)
+        reads = []
+        for job in _drain(self._mission_queue):
+            if job["kind"] == "pull":
+                reads.append(job)
+                continue
+            self._report_mission_ack(job.get("id"), ok=False, result=-1, text=reason,
+                                     ack_type=job.get("ack_type", "mission_current_ack"))
+            refused.append(f"queued {job.get('rtype', 'mission')} {job['kind']}")
+        for job in reads:
+            self._mission_queue.put(job)
+        return refused
+
+    def _forget_run(self) -> None:
+        """Drop what gs keeps about one vehicle's run: its track, the plans read
+        from it and where it was in them. A reboot starts a new run; a reopened
+        link may be a different aircraft."""
+        self._track.clear()
+        self._was_armed = None
+        self._last_fence = None
+        self._last_mission = None
+        self._plan_want = None
+        self._plan_gave_up = False
+        self._foreign_mission_at = 0
+        self._held_mission_id = None
+        self._seen_mission_id = 0
+        self._mission_seq = None
 
     def _on_vehicle_reboot(self, now: int, boot_ms: int) -> None:
         """The vehicle restarted. Abandon everything addressed to the instance
@@ -2323,9 +2659,7 @@ class Bridge:
         self._storm_reported = False
         print(f"[gs] vehicle rebooted (uptime restarted at {boot_ms} ms)")
         # A new run: its track starts here, not where the last one ended.
-        self._track.clear()
-        self._was_armed = None
-        self._last_fence = None
+        self._forget_run()
         aborted = self._abandon_in_flight("vehicle rebooted")
         # The extra streams have to be re-requested: the new instance is back on
         # PX4's defaults and never saw our SET_MESSAGE_INTERVALs. The backoff
@@ -2498,11 +2832,7 @@ class Bridge:
     def _service_missions(self, conn: Any) -> None:
         now = _mono_ms()
         # 1. Admit queued mission jobs (one active op at a time).
-        while True:
-            try:
-                job = self._mission_queue.get_nowait()
-            except queue.Empty:
-                break
+        for job in _drain(self._mission_queue):
             kind = job["kind"]
             if kind == "set_current":
                 # Fire-and-forget on the wire -- PX4 answers with MISSION_CURRENT
@@ -2533,16 +2863,28 @@ class Bridge:
             elif kind == "pull":
                 self._start_mission_download(conn, job)
 
+        # 1b. The read gs owes on its own account (see PLAN_AUTO_QUIET_MS): only
+        # with the slot free, and never while another station's transfer is
+        # still being heard.
+        want = self._plan_want
+        if (want is not None and self._mission is None and self._vehicle is not None
+                and now >= want["at"]
+                and now - self._foreign_mission_at >= PLAN_AUTO_QUIET_MS):
+            want["tries"] += 1
+            self._start_mission_download(conn, {
+                "mtype": MAV_MISSION_TYPE_MISSION, "rtype": "vehicle_mission",
+                "ack_type": "mission_ack", "auto": True})
+
         # 2. Drive the active op's timeout / bounded retry (re-send the kickoff).
         op = self._mission
         if op is not None and now - op["last"] > MISSION_OP_TIMEOUT_MS:
             if op["tries"] >= MISSION_MAX_TRIES:
+                self._mission = None
                 if op["op"] == "upload":
                     self._report_mission_ack(op.get("id"), ok=False, result=-1, text="timeout",
                                              ack_type=op["ack_type"])
                 else:
-                    self._broadcast({"type": op["ack_type"], "ok": False, "result": -1, "text": "timeout"})
-                self._mission = None
+                    self._download_failed(op, "timeout")
             elif op.get("kickoffs", 0) > MISSION_MAX_TRIES:
                 # Backstop against a restart LOOP, which the ordinary `tries`
                 # check cannot catch: `tries` resets to 0 on every bit of
@@ -2559,8 +2901,7 @@ class Bridge:
                     self._report_mission_ack(op.get("id"), ok=False, result=-1,
                                              text=text, ack_type=op["ack_type"])
                 else:
-                    self._broadcast({"type": op["ack_type"], "ok": False,
-                                     "result": -1, "text": text})
+                    self._download_failed(op, text)
                 self._mission = None
             else:
                 op["tries"] += 1
@@ -2620,15 +2961,80 @@ class Bridge:
             self._report_mission_ack(job.get("id"), ok=False, result=-1, text=f"send error: {exc}", ack_type=ack_type)
 
     def _start_mission_download(self, conn: Any, job: dict[str, Any]) -> None:
-        self._mission = {"op": "download", "id": job.get("id"), "count": None,
-                         "items": {}, "next": 0, "last": _mono_ms(), "tries": 0,
-                         "mtype": job["mtype"], "rtype": job["rtype"], "ack_type": job["ack_type"]}
+        op = {"op": "download", "id": job.get("id"), "count": None,
+              "items": {}, "next": 0, "last": _mono_ms(), "tries": 0,
+              "mtype": job["mtype"], "rtype": job["rtype"], "ack_type": job["ack_type"],
+              # `auto`: gs's own read, which fails quietly and is retried.
+              # `verify`: the readback of an upload, which decides its ack.
+              "auto": bool(job.get("auto")), "verify": job.get("verify")}
+        self._mission = op
         try:
             conn.mav.mission_request_list_send(
                 self.tsys, self.tcomp, job["mtype"])
         except Exception as exc:
             self._mission = None
-            self._broadcast({"type": job["ack_type"], "ok": False, "result": -1, "text": f"send error: {exc}"})
+            self._download_failed(op, f"send error: {exc}")
+
+    def _want_plan(self, delay_ms: int = 0) -> None:
+        """Owe a read of the vehicle's mission (served by _service_missions)."""
+        self._plan_gave_up = False
+        if self._plan_want is None:
+            self._plan_want = {"at": _mono_ms() + delay_ms, "tries": 0}
+
+    def _download_failed(self, op: dict[str, Any], text: str, retry: bool = True,
+                         result: int = -1) -> None:
+        """A plan read did not complete. An operator's Download says so to the
+        consoles; the readback of an upload fails that upload; gs's own read is
+        retried a few times and otherwise says nothing, since nobody asked."""
+        verify = op.get("verify")
+        if verify is not None:
+            self._report_mission_ack(
+                verify["id"], ok=False, result=-1, ack_type=op["ack_type"],
+                text=f"the vehicle accepted the plan, but reading it back failed ({text}); "
+                     "Download to see what it holds")
+        elif op.get("auto"):
+            want = self._plan_want
+            if not retry or want is None or want["tries"] >= PLAN_AUTO_TRIES:
+                self._plan_want = None
+                self._plan_gave_up = retry
+                if retry:
+                    print(f"[gs] could not read the vehicle's mission ({text}); "
+                          "waiting for it to change or the vehicle to arm")
+            else:
+                want["at"] = _mono_ms() + PLAN_AUTO_RETRY_MS
+        else:
+            self._broadcast({"type": op["ack_type"], "ok": False, "result": result, "text": text})
+
+    def _plan_read(self, op: dict[str, Any], items: list[dict[str, Any]]) -> None:
+        """A plan download completed: say what the vehicle holds."""
+        if op["mtype"] != MAV_MISSION_TYPE_MISSION:
+            self._broadcast({"type": op["rtype"], "count": len(items), "items": items})
+            return
+        held = {"type": "vehicle_mission", "count": len(items), "items": items}
+        self._last_mission = held
+        # Bound to the next MISSION_CURRENT's id: the one this read answers.
+        self._held_mission_id = None
+        self._plan_want = None
+        self._plan_gave_up = False
+        verify = op.get("verify")
+        if verify is not None:
+            why = plan_difference(verify["sent"], items)
+            self._broadcast(held)
+            if why is None:
+                self._report_mission_ack(verify["id"], ok=True, result=0, ack_type=op["ack_type"],
+                                         text="accepted, and read back the same")
+            else:
+                self._report_mission_ack(
+                    verify["id"], ok=False, result=-1, ack_type=op["ack_type"],
+                    text=f"the vehicle holds a different plan than was sent: {why}")
+        elif op.get("auto"):
+            self._broadcast(held)
+        else:
+            # An operator's Download: `mission`, which a console takes as its
+            # draft. `vehicle_mission` follows so that everything keeping "the
+            # newest of each" (the relay, for its late joiners) holds the same plan.
+            self._broadcast({"type": op["rtype"], "count": len(items), "items": items})
+            self._broadcast(held)
 
     def _mission_send_item(self, conn: Any, seq: int) -> None:
         f = self._mission["items"][seq]
@@ -2896,23 +3302,29 @@ class Bridge:
                 L.pop("targetLat", None)
                 L.pop("targetLon", None)
                 L.pop("targetAlt", None)
+                L.pop("targetAltFrame", None)
                 return
 
             self._mav_target_at = now   # a usable setpoint: JSON stands down
             L["targetLat"] = msg.lat_int / 1e7
             L["targetLon"] = msg.lon_int / 1e7
             L["targetAlt"] = msg.alt
+            L["targetAltFrame"] = _ALT_FRAME.get(getattr(msg, "coordinate_frame", 0))
 
         elif t == "VFR_HUD":
             L["airspeed"] = msg.airspeed
             L["throttle"] = msg.throttle
-            # Only fill groundspeed/climb if the EKF velocity has not already
-            # (GLOBAL_POSITION_INT is the better source: same estimator, more
-            # precision, and it gives the direction too).
-            if "vn" not in L:
+            # Groundspeed, climb and heading only while GLOBAL_POSITION_INT is
+            # not supplying them (the better source: same estimator, more
+            # precision, and it gives the direction too). "Not supplying" is
+            # by age, not "never has": PX4 stops sending it when it loses its
+            # global position, and these three then stayed at the last fix's
+            # values, shown as current, while this message kept arriving.
+            if now - self._src_at.get("position", 0) > STREAM_STALE_MS:
                 L["groundspeed"] = msg.groundspeed
                 L["climb"] = msg.climb
-            if L.get("heading") is None:
+                L["heading"] = msg.heading
+            elif L.get("heading") is None:
                 L["heading"] = msg.heading
 
         elif t == "BATTERY_STATUS":
@@ -2921,13 +3333,44 @@ class Bridge:
             # See JSON_ONLY_KEYS.
             if now - self._json_battery_at < BATTERY_SOURCE_TTL_MS:
                 return
+            # One message per pack (BATTERY_STATUS.id), each replacing its pack
+            # whole: PX4 reports a pack that went quiet with nothing measured, and
+            # it then leaves the bus's numbers. Packs in parallel are one bus: mean
+            # voltage, summed current, mean remaining. Taken last-writer-wins, two
+            # packs showed one pack's current and flipped between their voltages.
             mv = [v for v in (msg.voltages or []) if v != 65535]
-            if mv:
-                L["voltage"] = sum(mv) / 1000.0
-            if msg.current_battery != -1:
-                L["current"] = msg.current_battery / 100.0  # cA -> A
-            if msg.battery_remaining != -1:
-                L["batteryRemaining"] = msg.battery_remaining
+            self._packs[getattr(msg, "id", 0)] = (
+                sum(mv) / 1000.0 if mv else None,
+                # `current` is charge-positive (ws-contract.md), as the sim's
+                # feed and the BMS report it. MAVLink's current_battery is the
+                # other way round (positive = discharging), so it is negated:
+                # un-negated, "Net amps" flipped sign whenever the source changed.
+                None if msg.current_battery == -1 else -msg.current_battery / 100.0,
+                None if msg.battery_remaining == -1 else msg.battery_remaining)
+            volts, amps, left = ([p[i] for p in self._packs.values() if p[i] is not None]
+                                 for i in range(3))
+            if volts:
+                L["voltage"] = round(sum(volts) / len(volts), 3)
+            if amps:
+                L["current"] = round(sum(amps), 2)
+            if left:
+                L["batteryRemaining"] = round(sum(left) / len(left))
+
+        elif t == "DEBUG_FLOAT_ARRAY":
+            # One Packet Digital MPPT, as PX4 heard it on DroneCAN. See
+            # MPPT_ARRAY_NAME. PX4 sends its BMS on the same message under
+            # another name, which is not read here.
+            d = msg.data
+            if msg.name != MPPT_ARRAY_NAME or not d[0] >= MPPT_LAYOUT_VERSION:
+                return
+            values = {k: d[i] for k, i in MPPT_FIELDS.items()}
+            # A bitmask sent as a float; int() raises on a non-finite one.
+            faults = values["Faults"]
+            values["Faults"] = int(faults) if math.isfinite(faults) else None
+            self._mppt[msg.array_id] = (now, values)
+            keys, ages = mppt_frame(self._mppt)
+            L.update(keys)
+            self._src_at.update(ages)
 
         elif t == "HIL_ACTUATOR_CONTROLS":
             # HITL: the commands the simulator flies (-1..1), on the board's
@@ -2980,7 +3423,9 @@ class Bridge:
 
         elif t == "GPS_RAW_INT":
             L["gpsFix"] = msg.fix_type
-            L["gpsSats"] = msg.satellites_visible
+            # 255 is MAVLink's "unknown", not a count: shown as 255 satellites.
+            sats = msg.satellites_visible
+            L["gpsSats"] = None if sats == GPS_SATS_UNKNOWN else sats
 
         elif t == "EXTENDED_SYS_STATE":
             L["landedState"] = _LANDED_STATES.get(msg.landed_state)
@@ -3182,7 +3627,16 @@ class Bridge:
             self._trim_stream(conn, t)
             return      # nothing below reads these
         if t in _ADDRESSED and not addressed_to_gs(msg):
-            return      # PX4 answering another sender on our link; see _ADDRESSED
+            # PX4 answering another sender on our link; see _ADDRESSED. Its
+            # mission transfer is not ours to join, but it is worth knowing
+            # about: PX4 serves one at a time, and an upload it accepts from
+            # another station changes the plan gs told the consoles about.
+            if t in _MISSION_PROTOCOL:
+                self._foreign_mission_at = now      # any plane: PX4 has one transfer slot
+                if (t == "MISSION_ACK" and msg.type == 0
+                        and getattr(msg, "mission_type", 0) == MAV_MISSION_TYPE_MISSION):
+                    self._want_plan()
+            return
         if t == "FILE_TRANSFER_PROTOCOL":
             if self._meta_fetch is not None:
                 self._meta_fetch.reply(msg.payload)
@@ -3265,6 +3719,16 @@ class Bridge:
                     del self._ack_echoes[msg.command]
                 elif msg.result != mavutil.mavlink.MAV_RESULT_IN_PROGRESS:
                     echo["n"] -= 1
+                    # If the echo was never coming (the first SEND was lost,
+                    # not its ACK), this was the genuine reply to a command in
+                    # flight now. Count it against that command, so its retry
+                    # does not file an owed echo of its own: left uncounted,
+                    # every later command of this number lost its first ACK
+                    # the same way, went out twice and took a retry period.
+                    for e in self._pending.values():
+                        if e["mav_cmd"] == msg.command and e["tries"] > 0:
+                            e["swallowed"] = e.get("swallowed", 0) + 1
+                            break
                     if echo.get("late"):
                         echo["late"] = 0
                         self._broadcast({
@@ -3290,9 +3754,10 @@ class Bridge:
                                  text=result_text(msg.result), final=False)
                 else:
                     done = self._pending.pop(match_id)
-                    if done.get("tries", 0) > 1 and not done.get("in_progress_ms"):
+                    owed = done.get("tries", 0) - 1 - done.get("swallowed", 0)
+                    if owed > 0 and not done.get("in_progress_ms"):
                         self._ack_echoes[msg.command] = {
-                            "n": done["tries"] - 1,
+                            "n": owed,
                             "until": now + CMD_RETRY_MS * CMD_MAX_TRIES}
                     ok = (msg.result == mavutil.mavlink.MAV_RESULT_ACCEPTED)
                     if ok and done.get("expect_mode"):
@@ -3333,8 +3798,8 @@ class Bridge:
                 op["tries"] = 0
                 if msg.count == 0:
                     conn.mav.mission_ack_send(self.tsys, self.tcomp, 0, op["mtype"])
-                    self._broadcast({"type": op["rtype"], "count": 0, "items": []})
                     self._mission = None
+                    self._plan_read(op, [])
                 else:
                     op["next"] = 0
                     conn.mav.mission_request_int_send(
@@ -3357,8 +3822,8 @@ class Bridge:
                 if len(op["items"]) >= op["count"]:
                     conn.mav.mission_ack_send(self.tsys, self.tcomp, 0, op["mtype"])
                     items = [op["items"][s] for s in sorted(op["items"])]
-                    self._broadcast({"type": op["rtype"], "count": op["count"], "items": items})
                     self._mission = None
+                    self._plan_read(op, items)
                 else:
                     missing = [s for s in range(op["count"]) if s not in op["items"]]
                     if missing:
@@ -3371,17 +3836,47 @@ class Bridge:
             if op is not None and getattr(msg, "mission_type", 0) == op["mtype"]:
                 res = msg.type
                 if op["op"] == "upload":
-                    self._report_mission_ack(op.get("id"), ok=(res == 0), result=res,
-                                             text=mission_result_text(res), ack_type=op["ack_type"])
                     self._mission = None
+                    if res == 0 and op["mtype"] == MAV_MISSION_TYPE_MISSION:
+                        # Accepted says PX4 took the transfer. Read the mission
+                        # back and compare before telling the operator the
+                        # aircraft holds their plan (see plan_difference).
+                        sent = [sent_item_to_console(i, f) for i, f in enumerate(op["items"])]
+                        self._start_mission_download(conn, {
+                            "mtype": op["mtype"], "rtype": "vehicle_mission",
+                            "ack_type": op["ack_type"],
+                            "verify": {"id": op.get("id"), "sent": sent}})
+                    else:
+                        self._report_mission_ack(op.get("id"), ok=(res == 0), result=res,
+                                                 text=mission_result_text(res), ack_type=op["ack_type"])
                 elif res != 0:
                     # PX4 NAKed our download (e.g. a transfer is busy elsewhere).
-                    self._broadcast({"type": op["ack_type"], "ok": False, "result": res,
-                                     "text": mission_result_text(res)})
                     self._mission = None
+                    self._download_failed(op, mission_result_text(res), result=res)
 
         elif t == "MISSION_CURRENT":
+            self._mission_seq = msg.seq
             self._broadcast({"type": "mission_current", "seq": msg.seq})
+            # Does PX4 still hold the mission gs last read? Its id says so
+            # exactly (PX4 1.15+); its item count says so roughly, and is all an
+            # older PX4 gives.
+            mid, total = mission_current_id(msg), msg.total
+            held = self._last_mission
+            if mid and mid != self._seen_mission_id:
+                self._plan_gave_up = False      # a new mission: worth asking again
+            self._seen_mission_id = mid
+            if held is None:
+                changed = 0 < total < MISSION_TOTAL_UNKNOWN
+            elif self._held_mission_id is None:
+                changed = total != MISSION_TOTAL_UNKNOWN and total != held["count"]
+                if not changed and mid:
+                    self._held_mission_id = mid
+            else:
+                changed = (mid != 0 and mid != self._held_mission_id) or (
+                    total != MISSION_TOTAL_UNKNOWN and total != held["count"])
+            if changed and not self._plan_gave_up and (
+                    self._mission is None or self._mission.get("mtype") != MAV_MISSION_TYPE_MISSION):
+                self._want_plan()
 
         elif t == "MISSION_ITEM_REACHED":
             self._broadcast({"type": "mission_reached", "seq": msg.seq})
@@ -3398,6 +3893,11 @@ class Bridge:
             if armed and self._was_armed is False:
                 self._mission_queue.put({"kind": "pull", "mtype": MAV_MISSION_TYPE_FENCE,
                                          "rtype": "fence", "ack_type": "fence_ack"})
+                # And the mission it is about to fly, unless PX4's mission id
+                # says it is still the one gs read.
+                if not (self._last_mission is not None and self._held_mission_id
+                        and self._held_mission_id == self._seen_mission_id):
+                    self._want_plan()
             self._was_armed = armed
             if self._mode_verify:
                 mode = decode_mode(msg.custom_mode)
@@ -3523,6 +4023,9 @@ class Bridge:
                 if not self._json_owns(k):
                     continue
                 self.latest[k] = v
+                if k == "targetAlt":
+                    # The feed does not say what its altitude is measured from.
+                    self.latest.pop("targetAltFrame", None)
             if good.get("targetLat") is not None and not mav_owns_target:
                 # The setpoint stream is alive from SOME source, so hold off
                 # re-requesting message 87. (A `_json_target_at` was kept
@@ -3569,21 +4072,17 @@ class Bridge:
             "commanderHeld": self._commander is not None,
             # Whether a secret is required, never the secret itself.
             "commandTokenRequired": bool(self.command_token),
-            # What gs asked the vehicle to STOP sending, so a missing message
-            # in a log is attributable rather than mysterious. See _TRIMMABLE.
             "events": ({"metadata": str(self._events.path), "source": self._events_source,
                         "decoded": self._events.decoded,
                         "unknown": self._events.unknown} if self._events
                        else {"metadata": None, "missed": self._events_missed,
                              "fetchFailures": self._meta_failures}),
+            # What gs asked the vehicle to STOP sending, so a missing message
+            # in a log is attributable rather than mysterious. See _TRIMMABLE.
             "trimmedStreams": (sorted(k for k, v in _TRIMMABLE.items()
                                       if v in self._trim_at)
                                if self.trim_streams else []),
             "clients": len(self._clients),
-            # Nonzero means something is sending this hub values it cannot
-            # use -- a sim with a changed contract, or an unauthenticated
-            # sender on the flight line. Worth seeing rather than silently
-            # dropping. See json_value_ok.
             "clientsDropped": self.clients_dropped,
             # Frames and ticks that raised and were dropped rather than allowed
             # to stop their thread. Non-zero is a bug to report, not a fault.
@@ -3597,6 +4096,10 @@ class Bridge:
             "watchdogStalls": self.watchdog.stalls,
             "broadcastErrors": self.broadcast_errors,
             "jsonHost": self.json_host,
+            # Nonzero means something is sending this hub values it cannot
+            # use -- a sim with a changed contract, or an unauthenticated
+            # sender on the flight line. Worth seeing rather than silently
+            # dropping. See json_value_ok.
             "jsonRejected": self.json_rejected,
             "pendingCommands": len(self._pending),
             "pendingParamSets": len(self._param_set_pending),
@@ -3614,6 +4117,9 @@ class Bridge:
             "handlerErrors": self.handler_errors,
             "upMs": mono - _MONO_ORIGIN_MS,
             "version": __version__,
+            "practice": {"enabled": self.practice.enabled, "simApi": self.practice.sim_api,
+                         "active": self.practice.active,
+                         "plan": self.practice.plan is not None},
             "relay": (None if self.relay is None else {
                 "connected": self.relay.connected,
                 "sent": self.relay.sent,
@@ -3711,6 +4217,7 @@ class Bridge:
                 self._commander = ws
                 if cid is not None:
                     await self._send(ws, {"type": "ack", "id": cid, "ok": True, "result": 0, "text": "commander"})
+                await self._send_drill_to(ws)
             elif force:
                 displaced = self._commander
                 self._commander = ws
@@ -3721,6 +4228,10 @@ class Bridge:
                 if cid is not None:
                     await self._send(ws, {"type": "ack", "id": cid, "ok": True,
                                           "result": 0, "text": "commander (taken over)"})
+                # The drill changes hands with command: the new commander is
+                # told what was planted, the old one is now crew.
+                await self._send_drill_to(ws)
+                await self._send_drill_to(displaced)
             elif cid is not None:
                 await self._send(ws, {"type": "ack", "id": cid, "ok": False, "result": -1, "text": "not commander"})
 
@@ -3867,6 +4378,58 @@ class Bridge:
             self._mission_queue.put({"kind": "pull", "mtype": plane["mtype"],
                                      "rtype": plane["rtype"], "ack_type": plane["ack_type"]})
 
+        elif mtype == "ops_push":
+            # Share the day's ops plan. Commander-only, like a fence: it is what
+            # every console, and the public viewer, will be shown as THE plan.
+            oid = msg.get("id")
+            if ws is not self._commander:
+                await self._send(ws, {"type": "ops_ack", "id": oid, "ok": False, "text": "not commander"})
+                return
+            try:
+                self.practice.set_plan(msg.get("plan"))
+            except OpsPlanError as exc:
+                await self._send(ws, {"type": "ops_ack", "id": oid, "ok": False, "text": str(exc)})
+                return
+            await self._send(ws, {"type": "ops_ack", "id": oid, "ok": True, "text": "shared"})
+            self._broadcast_drill()
+
+        elif mtype in ("practice_start", "practice_stop", "fault_fire", "fault_clear", "fault_inject"):
+            # Running a drill writes to the world the aircraft flies in, so it
+            # is commander-only AND needs --practice (Practice.refusal).
+            pid = msg.get("id")
+
+            async def answer(ok: bool, text: str) -> None:
+                await self._send(ws, {"type": "practice_ack", "id": pid, "ok": ok, "text": text})
+
+            if ws is not self._commander:
+                await answer(False, "not commander")
+                return
+            if self.replaying and mtype in ("practice_start", "fault_fire", "fault_inject"):
+                await answer(False, "gs is replaying a recorded flight; there is nothing to inject into")
+                return
+            now = _mono_ms()
+            with self._lock:
+                armed = bool(self.latest.get("armed"))
+            try:
+                if mtype == "practice_start":
+                    text = self.practice.start(now, armed)
+                elif mtype == "practice_stop":
+                    text = self.practice.stop(now)
+                elif mtype == "fault_fire":
+                    text = self.practice.fire(str(msg.get("faultId")), now)
+                elif mtype == "fault_inject":
+                    text = self.practice.inject(msg.get("fault"), now, armed)
+                else:
+                    text = self.practice.clear(str(msg.get("faultId")), now)
+            except OpsPlanError as exc:
+                await answer(False, str(exc))
+                return
+            print(f"[gs] practice: {mtype} -> {text}")
+            await answer(True, text)
+            if mtype == "fault_inject":
+                # The plan grew by one: the commander's console lists it.
+                self._broadcast_drill(ops=True, session=False)
+
         elif mtype == "mission_set_current":
             # "Jump to waypoint N" changes the flight path, so it answers like
             # one. A non-commander's request was dropped in SILENCE -- the only
@@ -3891,6 +4454,13 @@ class Bridge:
 
     def _emit_ack(self, event: dict[str, Any]) -> None:
         # Runs in the asyncio loop (scheduled via call_soon_threadsafe).
+        practice = self._practice_cmds.get(event["id"])
+        if practice is not None:
+            if event.get("final", True):
+                del self._practice_cmds[event["id"]]
+                self._practice_result(practice[0], practice[1], event["ok"],
+                                      f"PX4: {event['text']}")
+            return
         self._spawn(self._deliver_ack(event))
 
     async def _deliver_ack(self, event: dict[str, Any]) -> None:
@@ -3918,6 +4488,137 @@ class Bridge:
             "value": event["value"], "ok": event["ok"], "text": event["text"],
         })
 
+    # --- practice (practice.py) ----------------------------------------------
+    def _blacked_out(self) -> bool:
+        return bool(self._blackout_until) and _mono_ms() < self._blackout_until
+
+    def _practice_message(self) -> dict[str, Any]:
+        return self.practice.message(_mono_ms(), _MONO_ORIGIN_MS)
+
+    # The drill is blind. The commander sets the faults up and fires them; the
+    # rest of the crew is told that a practice session is on and where everyone
+    # stands, but not what was planted or when. They are there to find the fault
+    # from the aircraft, the way they would have to in the air. The public relay
+    # is crew too.
+    @staticmethod
+    def _crew_view(msg: dict[str, Any]) -> dict[str, Any]:
+        if msg.get("type") == "ops":
+            return {**msg, "plan": {**msg["plan"], "faults": []}}
+        if msg.get("type") == "practice":
+            return {**msg, "events": []}
+        return msg
+
+    def _drill_messages(self, ops: bool = True, session: bool = True) -> list[dict[str, Any]]:
+        out = []
+        if ops and (o := self.practice.ops_message()) is not None:
+            out.append(o)
+        if session:
+            out.append(self._practice_message())
+        return out
+
+    def _broadcast_drill(self, ops: bool = True, session: bool = True) -> None:
+        """Asyncio thread: the plan and/or session to every console, in full
+        only to the commander's."""
+        self._drop_slow_clients()
+        boss = self._commander if self._commander in self._clients else None
+        crew = [ws for ws in self._clients if ws is not boss]
+        for msg in self._drill_messages(ops, session):
+            blind = dumps(self._crew_view(msg))
+            if crew:
+                websockets.broadcast(crew, blind)
+            if boss is not None:
+                websockets.broadcast([boss], dumps(msg))
+            if self.relay is not None:
+                self.relay.offer(blind, msg["type"])
+
+    async def _send_drill_to(self, ws: Any) -> None:
+        """One console's copy of the drill, as it stands; nothing before a plan."""
+        if self.practice.ops_message() is None:
+            return
+        for msg in self._drill_messages():
+            await self._send(ws, msg if ws is self._commander else self._crew_view(msg))
+
+    def _practice_changed(self) -> None:
+        """Any thread: tell every console the session moved."""
+        loop = self._loop
+        if loop is not None:
+            loop.call_soon_threadsafe(lambda: self._broadcast_drill(ops=False))
+
+    def _service_practice(self) -> None:
+        """Asyncio thread, every tick: fire what is due, judge what was fired."""
+        if not self.practice.active:
+            return
+        with self._lock:
+            armed = bool(self.latest.get("armed"))
+            mode = self.latest.get("mode")
+        # A blacked-out gs hears no mode: grade against what it last heard.
+        self.practice.tick(_mono_ms(), armed, mode, self._mission_seq)
+
+    def _practice_result(self, fault_id: str, phase: str, ok: bool, text: str) -> None:
+        """Record how a fire/clear went, and say it in the commander's log only:
+        the crew finds a fault from the aircraft (SIM_TRUTH_KEYS)."""
+        self.practice.note_result(fault_id, phase, ok, text)
+        label = next((f["label"] or KIND_NAMES[f["kind"]] for f in (self.practice.plan or {}).get("faults", [])
+                      if f["id"] == fault_id), fault_id)
+        verb = "injected" if phase == "fire" else "cleared"
+        line = {"type": "statustext", "severity": 4 if ok else 3,
+                "text": f"practice: {label} {verb if ok else 'NOT ' + verb} -- {text}", "t": _now_ms()}
+        loop = self._loop
+        if loop is not None:
+            loop.call_soon_threadsafe(self._tell_commander, line)
+
+    def _tell_commander(self, msg: dict[str, Any]) -> None:
+        boss = self._commander
+        if boss is not None and boss in self._clients:
+            websockets.broadcast([boss], dumps(msg))
+
+    def _practice_execute(self, action: str, fault: dict[str, Any]) -> None:
+        """Carry out one fire or clear. Must not block: it runs under the
+        session's lock on the asyncio thread."""
+        kind, fid = fault["kind"], fault["id"]
+        if kind == "link_loss":
+            if action == "fire":
+                self._blackout_until = _mono_ms() + (duration_ms(fault) or 0)
+                text = "gs has stopped hearing and talking to the vehicle"
+            else:
+                self._blackout_until = 0
+                text = "gs is back on the link"
+            print(f"[gs] practice: link_loss {action}")
+            self._practice_result(fid, action, True, text)
+            return
+        if kind in ("gps_loss", "airspeed_fail"):
+            mav_cmd, params = inject_command(fault, on=(action == "fire"))
+            cid = f"practice:{action}:{fid}:{secrets.token_hex(4)}"
+            self._practice_cmds[cid] = (fid, action)
+            self._cmd_queue.put({"id": cid, "mav_cmd": mav_cmd, "params": params})
+            return
+
+        # A sim disturbance: an HTTP round trip, off this thread.
+        api = self.practice.sim_api
+
+        def run() -> None:
+            ok, text = True, "sim accepted"
+            for rec in sim_records(fault):
+                if action == "fire":
+                    ok, text = post_json(f"{api}/api/disturb", rec)
+                else:
+                    ok, text = post_json(f"{api}/api/disturb/clear", {"path": rec["path"]})
+                if not ok:
+                    break
+            self._practice_result(fid, action, ok, text)
+
+        threading.Thread(target=run, daemon=True, name=f"practice-{fid}").start()
+
+    def _history_message(self) -> dict[str, Any]:
+        """The run so far, for a console that has just connected. It is crew
+        until it claims, so in a drill its frames are the crew's: the track
+        keeps the commander's, which carry the sim's truth (SIM_TRUTH_KEYS)."""
+        history = self._track.message()
+        if self.practice.enabled:
+            history["frames"] = [{k: v for k, v in f.items() if k not in SIM_TRUTH_KEYS}
+                                 for f in history["frames"]]
+        return history
+
     async def _serve(self) -> None:
         self._loop = asyncio.get_running_loop()
 
@@ -3925,9 +4626,18 @@ class Bridge:
             # Where the aircraft has been this run, before where it is now, so a
             # reloaded or late page draws the track instead of starting blank.
             if not self.replaying:
-                await self._send(ws, self._track.message())
+                await self._send(ws, self._history_message())
                 if self._last_fence is not None:
                     await self._send(ws, self._last_fence)
+                # The mission the vehicle holds and where it is in it, so a page
+                # opened mid-flight draws the plan without anyone downloading.
+                held, seq = self._last_mission, self._mission_seq
+                if held is not None:
+                    await self._send(ws, held)
+                    if seq is not None:
+                        await self._send(ws, {"type": "mission_current", "seq": seq})
+            # A console that has just connected is crew until it claims.
+            await self._send_drill_to(ws)
             self._clients.add(ws)
             try:
                 async for raw in ws:
@@ -3953,7 +4663,7 @@ class Bridge:
         try:
             server_cm = websockets.serve(handler, self.ws_host, self.ws_port,
                                          ping_interval=5, ping_timeout=5)
-            server = await server_cm.__aenter__()
+            await server_cm.__aenter__()
         except OSError as exc:
             raise SystemExit(
                 f"[gs] cannot serve on {self.ws_host}:{self.ws_port} ({exc}).\n"
@@ -3976,6 +4686,7 @@ class Bridge:
                 try:
                     self._service_host()
                     self._broadcast_tick()
+                    self._service_practice()
                 except Exception as exc:
                     # This loop IS the daemon: an exception out of it ends
                     # asyncio.run and takes command authority and every open
@@ -4029,6 +4740,10 @@ class Bridge:
         frame["connected"] = (state == "alive")
         if self.replaying:
             frame["replay"] = True
+        if self.practice.enabled:
+            # On every frame, like `replay`: a console that joins mid-session
+            # must know the faults it sees may be planted.
+            frame["practice"] = True
         # How old the newest vehicle data actually is, so the UI can say
         # "frozen 42 s ago" instead of quietly showing a stale position.
         # Both sides monotonic, so a clock step cannot make it negative.
@@ -4044,10 +4759,22 @@ class Bridge:
             self._track.add(frame)
         payload = dumps(frame)
         self._drop_slow_clients()
-        if self._clients:
-            websockets.broadcast(self._clients, payload)
+        if self.practice.enabled:
+            # The crew's frame carries only what the aircraft could have
+            # sent (SIM_TRUTH_KEYS); the commander's carries it all.
+            crew_payload = dumps({k: v for k, v in frame.items() if k not in SIM_TRUTH_KEYS})
+            boss = self._commander if self._commander in self._clients else None
+            crew = [ws for ws in self._clients if ws is not boss]
+            if crew:
+                websockets.broadcast(crew, crew_payload)
+            if boss is not None:
+                websockets.broadcast([boss], payload)
+        else:
+            crew_payload = payload
+            if self._clients:
+                websockets.broadcast(self._clients, payload)
         if self.relay is not None:
-            self.relay.offer(payload, "telemetry")
+            self.relay.offer(crew_payload, "telemetry")
         if state != self._last_link_state:
             # Say it in the daemon's own log too. When the PX4 container
             # went away under a live run, every console was told and gs's

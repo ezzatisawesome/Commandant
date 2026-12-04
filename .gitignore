@@ -1,6 +1,7 @@
 # build output
 dist/
 .next/
+.next-prod/
 next-env.d.ts
 # cesium assets copied at build time (scripts/copy-cesium.mjs)
 **/public/cesium/
