@@ -176,6 +176,34 @@ export function loiterSummary(it: MissionItem | undefined): string {
 	return parts.join(" · ");
 }
 
+const STEP_LABEL: Record<string, string> = {
+	takeoff: "Take off", waypoint: "Fly to waypoint", loiter_unlim: "Loiter",
+	loiter_time: "Loiter (timed)", loiter_turns: "Loiter (turns)", loiter_to_alt: "Climb in circles",
+	land: "Land", rtl: "Return to launch", change_speed: "Change speed",
+};
+
+/** One row of the vehicle's mission as a watcher reads it: where PX4 is in it, and the item in words. */
+export interface MissionStep {
+	seq: number,
+	label: string,
+	detail: string,
+	state: "done" | "current" | "ahead",
+}
+
+/** The VEHICLE's mission as steps, marked against PX4's current item (`MISSION_CURRENT`); a step before the current one is done. Unknown current: every step is ahead. */
+export function missionSteps(vehicle: MissionItem[], current: number | null): MissionStep[] {
+	return vehicle.map((it) => {
+		const detail = [
+			kindHasPosition(it.kind) && it.alt !== undefined ? `${Math.round(it.alt)} m` : "",
+			loiterSummary(it),
+			speedSummary(it),
+		].filter(Boolean).join(" · ");
+		const state = current === null ? "ahead"
+			: it.seq < current ? "done" : it.seq === current ? "current" : "ahead";
+		return { seq: it.seq, label: STEP_LABEL[it.kind] ?? String(it.kind), detail, state };
+	});
+}
+
 // Resequence 0..n-1 after any structural edit: gs/PX4 expect contiguous ascending seqs.
 function resequence(items: MissionItem[]): MissionItem[] {
 	return items.map((it, i) => ({ ...it, seq: i }));

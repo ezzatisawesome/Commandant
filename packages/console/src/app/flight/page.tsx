@@ -28,6 +28,7 @@ const AirframeConfig = dynamic(() => import("@/components/flight/AirframeConfig"
 const ParamEditor = dynamic(() => import("@/components/flight/ParamEditor"), { ssr: false });
 const MissionLayer = dynamic(() => import("@/components/flight/MissionLayer"), { ssr: false });
 const MissionPanel = dynamic(() => import("@/components/flight/MissionPanel"), { ssr: false });
+const MissionView = dynamic(() => import("@/components/flight/MissionView"), { ssr: false });
 const GeoLayer = dynamic(() => import("@/components/flight/GeoLayer"), { ssr: false });
 const RadiusEntry = dynamic(() => import("@/components/flight/RadiusEntry"), { ssr: false });
 const SituationLayer = dynamic(() => import("@/components/flight/SituationLayer"), { ssr: false });
@@ -53,18 +54,19 @@ export default function FlightPage() {
 	const planDiffers = draftDiffersFromVehicle(useStore($missionItems), useStore($vehicleMission));
 	const items: DockItem[] = [
 		{ key: "cmd", label: "Commands", icon: <Terminal className={ICON} />, panel: <ErrorBoundary name="Commands"><CommandsPanel /></ErrorBoundary> },
-		// Authoring and parameter writing are cockpit-only.
+		// Authoring is cockpit-only: the view build's panel is the vehicle's mission and its current step, read-only.
+		{
+			key: "mission", label: "Mission and geofence", icon: <Route className={ICON} />,
+			notice: !IS_VIEW && planDiffers ? "the vehicle holds a different plan than your draft" : null,
+			panel: IS_VIEW ? <ErrorBoundary name="Mission"><MissionView /></ErrorBoundary> : (
+				<PanelTabs tabs={[
+					{ key: "wp", label: "Waypoints", content: <ErrorBoundary name="Mission"><MissionPanel /></ErrorBoundary> },
+					{ key: "fence", label: "Fence / rally", content: <ErrorBoundary name="Geofence"><GeoPanel /></ErrorBoundary> },
+				]} />
+			),
+		},
+		// Parameter writing is cockpit-only.
 		...(IS_VIEW ? [] : [
-			{
-				key: "mission", label: "Mission and geofence", icon: <Route className={ICON} />,
-				notice: planDiffers ? "the vehicle holds a different plan than your draft" : null,
-				panel: (
-					<PanelTabs tabs={[
-						{ key: "wp", label: "Waypoints", content: <ErrorBoundary name="Mission"><MissionPanel /></ErrorBoundary> },
-						{ key: "fence", label: "Fence / rally", content: <ErrorBoundary name="Geofence"><GeoPanel /></ErrorBoundary> },
-					]} />
-				),
-			},
 			{
 				key: "config", label: "Vehicle configuration", icon: <Sliders className={ICON} />,
 				panel: (
