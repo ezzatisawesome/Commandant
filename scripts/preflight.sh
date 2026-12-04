@@ -11,7 +11,7 @@
 #
 # What it deliberately does NOT do is talk to an autopilot. For that:
 #   cd packages/gs && uv run python scripts/day_in_the_life.py \
-#       --attach auto --net --wait-ready
+#       --attach udpin:0.0.0.0:14550 --net --wait-ready
 set -uo pipefail
 cd "$(dirname "$0")/.."
 SOAK=0; [ "${1:-}" = "--soak" ] && SOAK=1

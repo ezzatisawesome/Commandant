@@ -1,0 +1,269 @@
+"""The battery packs' own status, and what changed, in words an operator can act on.
+
+PX4 hears each Mojave BMS pack on DroneCAN and re-sends it as a
+DEBUG_FLOAT_ARRAY named "BMS", array_id = the pack's CAN node id (mojave-px4
+streams/BMS_STATUS.hpp). PX4 itself turns the pack's 26 faults into six
+phrases, says "failed to arm" for every reason a pack is off, and says nothing
+at all for a pack that stopped charging. So the array is decoded here
+(`decode`, mirroring mojave-fsw tools/dut-driver/px4_bms.py) and every CHANGE
+becomes an event (`PackWatch`): what happened, what the pack is doing now, what
+to do, and the raw codes.
+
+The wording of each fault and its advice is the firmware's behaviour as written
+up in "How a battery pack's BMS behaves" (4 December 2026). What the pack "is
+doing now" is never taken from that table: it is the state and switches the
+pack itself just reported.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+ARRAY_NAME = "BMS"
+LAYOUT_VERSION = 1           # the layout only grows: a later one still starts with this
+LAYOUT_LEN = 23
+NODE_FIRST, NODE_LAST = 40, 51      # units.csv: node = 39 + unit, units 1..12
+CELLS, NTCS = 6, 4
+TEMP_ABSENT = -128
+# No array for this long, while the vehicle link itself is up, is a silent pack.
+# PX4 sends each pack at 1 Hz on a radio and gives up on one after 3 s.
+SILENT_MS = 5000
+# A charge-only fault opens the charge switch and retries it every 30 s. A
+# reopening this soon after a close is that retry failing, not news.
+CHARGE_RETRY_MS = 5000
+
+STATES = {0: "disabled", 1: "active", 2: "lockout"}
+F_CHARGE, F_DISCHARGE, F_BALANCING, F_CELLS_STALE, F_UNCONFIRMED = 1, 2, 4, 8, 16
+
+# MAV_SEVERITY, as the console's alert policy reads it: 4 and worse interrupt,
+# 3 and worse stay up until dismissed.
+CRITICAL, ERROR, WARNING, NOTICE, INFO = 2, 3, 4, 5, 6
+
+_LOCKOUT_DO = ("Wait out the lockout (5 to 60 s), clear faults, then send on; "
+               "on is allowed while armed.")
+_USB_DO = "Check the pack over its USB before sending on."
+_CHARGE_DO = ("Nothing: the pack keeps powering the aircraft and tries its charge "
+              "switch again every 30 s.")
+# Fault bit -> (name, what it means, what the firmware does about it, severity
+# when raised, what the operator should do). Bit order is bms-fsw
+# protection._FAULT_BITS, append-only.
+FAULTS: tuple[tuple[str, str, str, int, str], ...] = (
+    ("OV", "a cell is too full (4.25 V)", "charge only", NOTICE, _CHARGE_DO),
+    ("UV", "a cell is too low (warns at 2.80 V, cuts at 2.60 V)", "warns, then locks out on a cut",
+     CRITICAL, "This pack is nearly empty. If it cuts it stays off: " + _LOCKOUT_DO),
+    ("PACK_OV", "the pack is too full (25.8 V)", "charge only", NOTICE, _CHARGE_DO),
+    ("PACK_UV", "the pack voltage is too low (cuts at 15.6 V)", "warns, then locks out on a cut",
+     CRITICAL, "This pack is nearly empty. If it cuts it stays off: " + _LOCKOUT_DO),
+    ("OC_CHG", "charging too fast (10 A)", "charge only", NOTICE, _CHARGE_DO),
+    ("OC_DIS", "discharge current too high (warns at 20 A; cuts at 40 A for 2.5 s or 75 A)",
+     "warns, then locks out on a cut", CRITICAL, "Reduce the load. If it cuts: " + _LOCKOUT_DO),
+    ("SC", "short circuit on discharge (100 A)", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("OT", "the measurement chip is too hot (105 C)", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("NTC_CHG", "too cold to charge (0 C or below)", "charge only", NOTICE,
+     "Nothing. Charging resumes at 3 C."),
+    ("NTC_DSG", "cells too hot or too cold to discharge", "nothing: no cell temperature sensors are fitted",
+     WARNING, "Not expected: this check is not active. Check the pack over its USB."),
+    ("PCB_HOT", "the switch area is hot (warns at 85 C, cuts at 100 C)", "warns, then locks out on a cut",
+     CRITICAL, "Reduce the load. If it cuts: " + _LOCKOUT_DO),
+    ("OPEN_WIRE", "a cell sense wire is broken", "blocks on", ERROR, _USB_DO),
+    ("MISMATCH", "gross cell imbalance (0.30 V)", "warns", WARNING, _USB_DO),
+    ("DEAD", "a dead cell (under 1.50 V)", "locks out", CRITICAL, _USB_DO),
+    ("DRIVER", "the measurement chip reports a switch driver fault", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("VDD_UV", "the measurement chip's supply is low", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("3V3_UV", "the 3.3 V rail is low", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("OTP_CRC", "the measurement chip's factory settings fail their check", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("IMBALANCE", "cells have spread apart (0.15 V)", "warns, and blocks on", WARNING,
+     "Nothing in flight. The pack will refuse on while this is up."),
+    ("UT", "cells too cold", "nothing: no cell temperature sensors are fitted",
+     WARNING, "Not expected: this check is not active. Check the pack over its USB."),
+    ("AFE_COMM", "the BMS cannot read its measurement chip", "warns, leaves the switches, blocks on",
+     ERROR, _USB_DO),
+    ("FET_FAIL", "a switch reads closed when told to open", "locks out, remembered across restarts",
+     CRITICAL, "Needs someone at the pack: clear_fet_fail over its USB. Clear faults does not clear this one."),
+    ("AFE_CUT", "the measurement chip opened discharge by itself", "locks out", CRITICAL, _LOCKOUT_DO),
+    ("SC_CHG", "short on the charge path (25 A)", "charge only", WARNING, _CHARGE_DO),
+    ("AFE_RESET", "the measurement chip lost its settings", "repairs itself and switches back on in about 1 s",
+     WARNING, "Nothing if it comes back on. Send on if it stayed off."),
+    ("THERM_FAIL", "a temperature sensor is open or shorted", "warns, and blocks on", WARNING, _USB_DO),
+)
+CHARGE_ONLY = frozenset(n for n, _m, does, _s, _d in FAULTS if does == "charge only")
+
+
+def unit_of(node: int) -> int:
+    return node - 39
+
+
+def fault_names(bits: int) -> list[str]:
+    """The set bits by name; one this gs has no name for is `BIT<n>`."""
+    return [FAULTS[b][0] if b < len(FAULTS) else f"BIT{b}"
+            for b in range(bits.bit_length()) if bits >> b & 1]
+
+
+def decode(data: Any) -> dict[str, Any] | None:
+    """DEBUG_FLOAT_ARRAY "BMS" data -> the pack's status, or None for a layout
+    this does not read (a version below 1, a short or non-finite array)."""
+    d = list(data[:LAYOUT_LEN])
+    if len(d) < LAYOUT_LEN or not all(math.isfinite(x) for x in d):
+        return None
+    d = [int(round(x)) for x in d]
+    if d[0] < LAYOUT_VERSION:
+        return None
+    cells = [mv / 1000.0 for mv in d[6:6 + CELLS]]
+    temps = [None if t == TEMP_ABSENT else t for t in d[12:12 + NTCS]]
+    return {
+        "state": d[2], "flags": d[3], "faults": d[4] | d[5] << 16,
+        # A zero is a cell the chip has not measured: no min, max or spread then.
+        "cells": cells if all(cells) else None,
+        "temps": temps, "die": None if d[16] == TEMP_ABSENT else d[16],
+        "resets": d[21], "uptime": d[22],
+    }
+
+
+FRAME_KEYS = ("Node", "State", "ChargeOn", "DischargeOn", "Faults", "FaultBits", "CellMinV",
+              "CellMaxV", "CellSpreadV", "TempsC", "DieTempC", "UptimeS", "ChipResets")
+
+
+def frame_keys(node: int, p: dict[str, Any]) -> dict[str, Any]:
+    """One pack as flat frame keys, `pack<unit><suffix>` (FRAME_KEYS). Keyed by
+    the pack's unit number, which is its CAN node id and nothing else: a pack
+    is the same key on every run, whichever speaks first or is missing."""
+    cells = p["cells"]
+    values = (node, STATES.get(p["state"]), bool(p["flags"] & F_CHARGE),
+              bool(p["flags"] & F_DISCHARGE), fault_names(p["faults"]), p["faults"],
+              min(cells) if cells else None, max(cells) if cells else None,
+              round(max(cells) - min(cells), 3) if cells else None,
+              p["temps"], p["die"], p["uptime"], p["resets"])
+    return {f"pack{unit_of(node)}{k}": v for k, v in zip(FRAME_KEYS, values)}
+
+
+def doing(p: dict[str, Any]) -> str:
+    """What the pack says it is doing now, from its own state and switches."""
+    chg, dsg = p["flags"] & F_CHARGE, p["flags"] & F_DISCHARGE
+    switches = ("both switches closed" if chg and dsg else
+                "discharge switch closed, charge switch open" if dsg else
+                "charge switch closed, discharge switch open" if chg else "both switches open")
+    if p["flags"] & F_UNCONFIRMED:
+        switches += " (an opening is not yet confirmed)"
+    state = {0: "Off", 1: "On", 2: "Locked out"}.get(p["state"], f"State code {p['state']}")
+    return f"{state}: {switches}."
+
+
+class PackWatch:
+    """Each pack's last status, and the events its changes make.
+
+    `heard` and `silent` return events: dicts with `event`, `severity`, `pack`,
+    `node`, `what`, `now`, `do` and `codes`. Times are the caller's monotonic ms."""
+
+    def __init__(self) -> None:
+        self.packs: dict[int, dict[str, Any]] = {}      # node -> last decode, plus bookkeeping
+        self._link_since: int | None = None             # see silent()
+
+    def clear(self) -> None:
+        self.packs.clear()
+        self._link_since = None
+
+    def _event(self, node: int, p: dict[str, Any], event: str, severity: int,
+               what: str, do: str, now_text: str | None = None, **codes: Any) -> dict[str, Any]:
+        return {"event": event, "severity": severity, "pack": unit_of(node), "node": node,
+                "what": f"Pack {unit_of(node)} {what}", "now": now_text or doing(p), "do": do,
+                "codes": {"state": p["state"], "flags": p["flags"], "faults": p["faults"],
+                          "uptimeS": p["uptime"], "chipResets": p["resets"], **codes}}
+
+    def _state_event(self, node: int, p: dict[str, Any], armed: bool, first: bool) -> dict[str, Any]:
+        lead = "heard for the first time: it" if first else "changed state: it"
+        s = p["state"]
+        if s == 1:
+            return self._event(node, p, "state", INFO, f"{lead} is on.", "Nothing.")
+        if s == 0:
+            # Off is routine on the ground and a lost pack in the air.
+            return self._event(
+                node, p, "state", CRITICAL if armed else WARNING,
+                f"{lead} is off. It was switched off, or stayed off after a restart or a lockout.",
+                "It stays off until told: send on if it should be on (allowed while armed).")
+        if s == 2:
+            return self._event(node, p, "state", CRITICAL,
+                               f"{lead} is locked out. It never comes back by itself.", _LOCKOUT_DO)
+        return self._event(node, p, "state", ERROR,
+                           f"{lead} reports state code {s}, which this gs does not know.", _USB_DO)
+
+    def heard(self, node: int, p: dict[str, Any], now: int, armed: bool = False) -> list[dict[str, Any]]:
+        """Fold one decoded array in and return what changed."""
+        old = self.packs.get(node)
+        p = dict(p, at=now, silent=False,
+                 chg_closed_at=old["chg_closed_at"] if old else None)
+        self.packs[node] = p
+        out: list[dict[str, Any]] = []
+        if old is None:
+            out.append(self._state_event(node, p, armed, first=True))
+            old = dict(p, faults=0)         # so every fault it arrived with is said
+        else:
+            if old["silent"]:
+                out.append(self._event(
+                    node, p, "returned", INFO,
+                    f"is reporting again after {(now - old['at']) / 1000:.0f} s of silence.",
+                    "Nothing if it is on. Send on if it should be on and is not."))
+            if p["uptime"] < old["uptime"]:
+                out.append(self._event(
+                    node, p, "restart", WARNING,
+                    f"restarted (its uptime went from {old['uptime']} s to {p['uptime']} s): "
+                    "a watchdog, a crash or a power glitch.",
+                    "Its output is open while it boots, then it follows its saved choice. "
+                    "Send on if it stayed off.", uptimeBeforeS=old["uptime"]))
+            if p["state"] != old["state"]:
+                out.append(self._state_event(node, p, armed, first=False))
+        changed = p["faults"] ^ old["faults"]
+        for bit in (b for b in range(changed.bit_length()) if changed >> b & 1):
+            name, meaning, does, severity, do = (
+                FAULTS[bit] if bit < len(FAULTS) else
+                (f"BIT{bit}", "a fault newer than this gs knows", "unknown", ERROR, _USB_DO))
+            if p["faults"] >> bit & 1:
+                out.append(self._event(node, p, "fault_raised", severity,
+                                       f"raised {name}: {meaning}. The firmware's response: {does}.",
+                                       do, fault=name, bit=bit))
+            else:
+                out.append(self._event(
+                    node, p, "fault_cleared", INFO, f"cleared {name} ({meaning}).",
+                    "Nothing." if p["state"] == 1 else "Send on if it should be on.",
+                    fault=name, bit=bit))
+        chg, was = p["flags"] & F_CHARGE, old["flags"] & F_CHARGE
+        if chg and not was:
+            p["chg_closed_at"] = now
+        why = [n for n in fault_names(p["faults"]) if n in CHARGE_ONLY]
+        retry = p["chg_closed_at"] is not None and now - p["chg_closed_at"] < CHARGE_RETRY_MS
+        if was and not chg and why and p["flags"] & F_DISCHARGE and not retry:
+            out.append(self._event(
+                node, p, "charge_open", NOTICE,
+                f"opened its charge switch on a charge-only fault ({', '.join(why)}). "
+                "It still powers the aircraft but takes no charge.",
+                FAULTS[[f[0] for f in FAULTS].index(why[0])][4], faultsCharge=why))
+        return out
+
+    def silent(self, now: int, link_fresh: bool) -> list[dict[str, Any]]:
+        """Packs that stopped reporting while the vehicle link kept talking. A
+        dead link is the link's failure, not every pack's, so a pack's clock
+        only runs while the link is up."""
+        if not link_fresh:
+            self._link_since = None
+            return []
+        if self._link_since is None:
+            self._link_since = now
+        out = []
+        for node, p in self.packs.items():
+            if not p["silent"] and now - max(p["at"], self._link_since) > SILENT_MS:
+                p["silent"] = True
+                out.append(self._event(
+                    node, p, "silent", ERROR,
+                    f"went silent: no status for {SILENT_MS / 1000:.0f} s while the vehicle link is up.",
+                    "Check the pack over its USB: CAN wiring, or a stalled BMS.",
+                    now_text="Unknown. Silence says nothing about its switches; "
+                             "the codes are the last it sent."))
+        return out
+
+
+def statustext(ev: dict[str, Any], t_ms: int) -> dict[str, Any]:
+    """An event as the `statustext` message consoles already show, with the
+    structured parts beside the sentence."""
+    return {"type": "statustext", "severity": ev["severity"], "t": t_ms, "source": "pack",
+            "text": f"{ev['what']} Now: {ev['now']} Do: {ev['do']}",
+            **{k: ev[k] for k in ("event", "pack", "node", "what", "now", "do", "codes")}}

@@ -78,6 +78,7 @@ Vercel verifies and issues the certificate automatically.
 ```sh
 cd packages/gs
 uv run python -m gs \
+  --mavlink serial:/dev/serial0:57600 \
   --relay wss://commandant-relay.fly.dev/publish \
   --relay-token "<RELAY_TOKEN>" \
   --flight-id "$(date -u +flight-%Y%m%d-%H%M%S)"

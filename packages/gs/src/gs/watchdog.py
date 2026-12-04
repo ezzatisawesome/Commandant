@@ -28,8 +28,8 @@ import time
 from collections.abc import Callable, Mapping
 
 # Longer than any step a beating loop may legitimately block in: the mav
-# thread's longest is the reopen backoff (LINK_REOPEN_MAX_S, 10 s); one probe
-# of an autodetect candidate is at most 3 s and beats in between.
+# thread's longest is the reopen backoff (LINK_REOPEN_MAX_S, 10 s); the check
+# for who holds a serial port (endpoint.LSOF_TIMEOUT_S) beats before it.
 STALL_S = 15.0
 # How often the stall check runs when systemd has not set an interval.
 CHECK_S = 5.0

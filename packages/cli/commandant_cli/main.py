@@ -34,7 +34,9 @@ def _add_provision_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument("--passphrase", help="AP WiFi password (default: a placeholder — change it)")
     p.add_argument("--country", help=f"WiFi regulatory domain (default: {DEFAULTS['country']})")
     p.add_argument("--ap-ip", dest="ap_ip", help=f"Hub's address on its AP (default: {DEFAULTS['ap_ip']})")
-    p.add_argument("--radio", help=f"gs MAVLink/radio endpoint (default: {DEFAULTS['radio']})")
+    p.add_argument("--radio", help="the vehicle link gs opens, e.g. serial:/dev/serial0:57600 "
+                                   "or udpin:0.0.0.0:14550. Required on a first install: gs "
+                                   "does not search for it")
     p.add_argument("--hostname", help=f"Hub hostname (default: {DEFAULTS['hostname']})")
     p.add_argument("--user", help=f"Service user (default: {DEFAULTS['user']})")
     p.add_argument("--iface", help="WiFi interface to run the AP on (default: detected)")

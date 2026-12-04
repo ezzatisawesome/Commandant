@@ -272,36 +272,6 @@ def test_download_ignores_items_before_count_and_past_it(monkeypatch):
     assert rb["count"] == 2 and len(rb["items"]) == 2
 
 
-# --- reopen -----------------------------------------------------------------------
-
-def test_reopen_tries_the_link_that_was_working_first(monkeypatch, tmp_path):
-    dev = tmp_path / "ttyACM0"
-    dev.write_text("")
-    b = Bridge(mavlink_endpoint=bridgemod.AUTODETECT)
-    b.active_endpoint = f"{dev}"
-    b._opened_at_ms = 100
-    b.last_mav_at = 200                              # it delivered data
-    assert b._reopen_endpoint() == f"{dev}"
-    b.last_mav_at = 50                               # opened, never delivered
-    assert b._reopen_endpoint() is None
-    b.last_mav_at = 200
-    dev.unlink()                                     # unplugged
-    assert b._reopen_endpoint() is None
-    pinned = Bridge(mavlink_endpoint="udpin:0.0.0.0:14550")
-    pinned.last_mav_at = 200
-    assert pinned._reopen_endpoint() is None         # nothing to prefer: never probes
-
-
-def test_reopen_does_not_reprobe_a_working_link(monkeypatch):
-    b = Bridge(mavlink_endpoint=bridgemod.AUTODETECT)
-    b.active_endpoint, b._opened_at_ms, b.last_mav_at = "udpin:0.0.0.0:14550", 1, 2
-    probed = []
-    monkeypatch.setattr(bridgemod, "detect_endpoint", lambda *a: probed.append(1) or None)
-    monkeypatch.setattr(bridgemod, "open_connection", lambda e, baud: SimpleNamespace(write=lambda buf: None, e=e))
-    conn = b._open_with_retry()
-    assert conn.e == "udpin:0.0.0.0:14550" and probed == []
-
-
 # --- the daemon's own log ---------------------------------------------------------
 
 def test_log_lines_are_stamped_once_each():
@@ -439,28 +409,6 @@ def test_lost_replies_cost_the_retry_one_resend_not_its_outcome(monkeypatch):
     b._service_commands(conn)                               # resend
     b._on_mav(conn, _ack(arm, m.MAV_RESULT_ACCEPTED))
     assert _results(emitted)[-1]["id"] == "arm2" and _results(emitted)[-1]["ok"] is True
-
-
-# --- autodetect on a HITL bench -------------------------------------------------
-
-def test_autodetect_skips_a_port_another_process_holds(tmp_path, monkeypatch):
-    dev = tmp_path / "ttyACM0"
-    dev.write_text("")
-    free = tmp_path / "ttyUSB0"
-    free.write_text("")
-    proc = tmp_path / "proc"
-    (proc / "4242" / "fd").mkdir(parents=True)          # the JSBSim bridge
-    (proc / "4242" / "fd" / "7").symlink_to(dev)
-    (proc / "self-ish").mkdir()                          # non-pid entries ignored
-    assert bridgemod.device_in_use(str(dev), str(proc))
-    assert not bridgemod.device_in_use(str(free), str(proc))
-    assert not bridgemod.device_in_use(str(dev), str(tmp_path / "no-proc"))  # macOS: unknown = free
-
-    monkeypatch.setattr(bridgemod, "SERIAL_CANDIDATES", [(str(tmp_path / "tty*"), 57600)])
-    monkeypatch.setattr(bridgemod, "device_in_use",
-                        lambda d, proc_root="/proc": d == str(dev))
-    cands = bridgemod.candidate_endpoints()
-    assert f"serial:{free}:57600" in cands and not any(str(dev) in c for c in cands)
 
 
 # --- event metadata from the vehicle (MAVLink FTP) --------------------------------

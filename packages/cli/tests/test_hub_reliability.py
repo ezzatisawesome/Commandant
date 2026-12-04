@@ -60,7 +60,7 @@ def test_install_pins_gs_to_the_constraints(monkeypatch, tmp_path):
     monkeypatch.setattr(hub, "_install_gs_env", lambda *a, **k: None)
     monkeypatch.setattr(hub, "_ap_networkmanager", lambda *a, **k: None)
     monkeypatch.setattr(hub, "_as_user", lambda u, cmd, **k: runs.append(cmd) or 0)
-    assert cli_main.main(["install", "--repo", str(repo)]) == 0
+    assert cli_main.main(["install", "--repo", str(repo), "--radio", "udpin:0.0.0.0:14550"]) == 0
     pip = next(c for c in runs if "pip" in c[0] and "install" in c)
     assert pip[pip.index("-c") + 1] == str(repo / "packages/gs/constraints.txt")
 
@@ -191,7 +191,7 @@ def _install_existing(monkeypatch, tmp_path, argv, saved=None, has_ap=False):
     monkeypatch.setattr(hub, "_network_backend", lambda: hub.NETWORKMANAGER)
     monkeypatch.setattr(hub.Path, "exists", lambda self: str(self) != "/etc/hostapd/hostapd.conf"
                         or has_ap)
-    rc = cli_main.main(["install", "--repo", str(repo), *argv])
+    rc = cli_main.main(["install", "--repo", str(repo), "--radio", "udpin:0.0.0.0:14550", *argv])
     return rc, written, calls, built
 
 

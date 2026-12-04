@@ -106,8 +106,8 @@ def _fake_dev_tree():
 
 
 def test_a_device_is_named_by_its_usb_serial_number():
-    """After a USB reset the Pixhawk came back as ttyACM1 while gs remembered
-    ttyACM0, so the reopen's 'retry the working link' found nothing."""
+    """After a USB reset the Pixhawk comes back as ttyACM1: the name to declare
+    is the one made from its USB serial number."""
     root, acm, link = _fake_dev_tree()
     try:
         assert stable_device_path(str(acm), str(root / "by-id")) == str(link)
@@ -125,17 +125,6 @@ def test_a_pixhawk_named_by_id_keeps_its_usb_budget():
     root, acm, link = _fake_dev_tree()
     try:
         assert link_budget_bps(f"serial:{link}:115200") == bridgemod.NET_BUDGET_BPS
-    finally:
-        shutil.rmtree(root)
-
-
-def test_autodetect_lists_the_stable_name(monkeypatch):
-    root, acm, link = _fake_dev_tree()
-    try:
-        monkeypatch.setattr(bridgemod, "SERIAL_CANDIDATES", ((str(root / "ttyACM*"), 115200),))
-        monkeypatch.setattr(bridgemod, "SERIAL_BY_ID_DIR", str(root / "by-id"))
-        monkeypatch.setattr(bridgemod, "device_in_use", lambda dev: False)
-        assert bridgemod.candidate_endpoints()[0] == f"serial:{link}:115200"
     finally:
         shutil.rmtree(root)
 
@@ -217,7 +206,8 @@ def test_watchdog_interval_is_for_this_process_only():
 def test_stall_window_outlasts_every_legitimate_block():
     from gs import watchdog
     assert watchdog.STALL_S > bridgemod.LINK_REOPEN_MAX_S
-    assert watchdog.STALL_S > max(bridgemod.PROBE_NET_S, bridgemod.PROBE_SERIAL_S) * 2
+    from gs import endpoint
+    assert watchdog.STALL_S > endpoint.LSOF_TIMEOUT_S * 2
     assert watchdog.STALL_S > bridgemod.SERIAL_WRITE_TIMEOUT_S * bridgemod.LINK_WRITE_FAILURES_BEFORE_REOPEN
 
 

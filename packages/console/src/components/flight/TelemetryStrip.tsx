@@ -399,10 +399,15 @@ export function TelemetryStrip() {
 			});
 		}
 		if (def.key === "batteryRemaining") {
+			// gs shows one battery and says which (batterySource): the
+			// simulator's pack must not read as the aircraft's.
+			const sim = f?.batterySource === "simulated";
 			return stale({
-				label: def.label, value: fmt(raw, def.digits ?? 0), unit: def.unit,
+				label: sim ? `${def.label} (sim)` : def.label,
+				value: fmt(raw, def.digits ?? 0), unit: def.unit,
 				tone: batteryTone(f?.batteryWarning),
-				title: f?.batteryWarning ? `battery ${f.batteryWarning}` : undefined,
+				title: [sim ? "the simulator's pack, as PX4 reports it" : f?.batterySource ? "the real packs" : "",
+					f?.batteryWarning ? `battery ${f.batteryWarning}` : ""].filter(Boolean).join("; ") || undefined,
 			});
 		}
 		return stale({

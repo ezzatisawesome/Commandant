@@ -86,11 +86,13 @@ that's intended.
    provisioning takes over the WiFi interface.
 2. Put the monorepo at `/opt/commandant`, install this CLI, then:
    ```bash
-   sudo commandant install --passphrase 'your-wifi-pass' --country US
+   sudo commandant install --passphrase 'your-wifi-pass' --country US \
+        --radio serial:/dev/serial0:57600
    sudo reboot
    ```
-   The radio defaults to `auto`; pin it with `--radio` if more than one
-   candidate is attached.
+   `--radio` is the vehicle link and has no default: gs opens the one endpoint
+   it is told and does not search for it. `python -m gs` with no `--mavlink`
+   lists the serial devices this machine can see and the flag for each.
 3. Join WiFi `commandant` → open `http://commandant.local/`.
 
 ## Templates
@@ -112,10 +114,12 @@ commandant_cli/templates/
 ## Plane ↔ hub link
 
 `gs` attaches to the radio via its `--mavlink` endpoint (set in `/etc/commandant/
-gs.env`). The default, `auto`, probes USB serial (`/dev/ttyACM*`, `/dev/ttyUSB*`),
-a Pi's UART (`/dev/serial0`), then UDP :14550 and TCP :5760, and re-probes when
-the link drops. Pin it to e.g. `serial:/dev/ttyUSB0:57600` when more than one is
-present. On a Pi's UART, disable the serial login console and enable the
+gs.env` as `GS_MAVLINK`, written by `install --radio`). It is declared, never
+searched for: e.g. `serial:/dev/serial/by-id/<radio>:57600`, `serial:/dev/serial0:57600`
+for a Pi's UART, `udpin:0.0.0.0:14550` for SITL or a HITL bridge. gs reopens the
+same endpoint after a drop, refuses a serial port another process holds (naming
+it and its pid), and exits with a list of what it can see when given none or
+`auto`. On a Pi's UART, disable the serial login console and enable the
 hardware UART (`raspi-config` → Interface → Serial).
 
 ## Untested until real hardware

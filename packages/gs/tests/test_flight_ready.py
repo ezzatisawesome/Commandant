@@ -230,16 +230,6 @@ def test_h4_json_feed_cannot_overwrite_a_live_autopilots_flight_state(ports):
     assert b.latest["armed"] is True, "sim JSON overwrote the autopilot's armed state"
 
 
-def test_h4_json_still_owns_everything_with_no_autopilot():
-    """The no-PX4 rig must be unchanged: with no vehicle locked, JSON is the
-    only source of truth and still drives the full frame."""
-    b = _bridge()
-    assert b._vehicle is None
-    assert b._json_owns("lat") and b._json_owns("mode") and b._json_owns("genW")
-    b._vehicle = (1, 1)
-    assert b._json_owns("genW") and not b._json_owns("lat")
-
-
 # --- H5: the vehicle lock survives a reopen onto a different vehicle --------
 
 def test_h5_vehicle_lock_is_released_when_the_link_is_reopened():
@@ -266,12 +256,11 @@ def test_h5_vehicle_lock_is_released_when_the_link_is_reopened():
     assert b.tsys == 7, "commands would still be addressed to the old vehicle"
 
 
-# --- plug-and-play: one daemon, PX4 / HITL / aircraft, no configuration -----
+# --- one daemon, PX4 / HITL / aircraft, told only where the link is ---------
 
 def _fake_autopilot(port: int, stop: threading.Event, as_gcs: bool = False):
-    """A minimal PX4 stand-in: heartbeats at 10 Hz to a UDP port, nothing else.
-    This is the only thing autodetect is allowed to depend on, deliberately --
-    it is what SITL, a HITL rig and a real airframe all have in common."""
+    """A minimal PX4 stand-in: heartbeats at 10 Hz to a UDP port, nothing else:
+    what SITL, a HITL rig and a real airframe all have in common."""
     conn = mavutil.mavlink_connection(f"udpout:127.0.0.1:{port}",
                                       source_system=1, source_component=1)
 
@@ -285,56 +274,6 @@ def _fake_autopilot(port: int, stop: threading.Event, as_gcs: bool = False):
                                         0, 1 << 16, m.MAV_STATE_ACTIVE)
             time.sleep(0.1)
     threading.Thread(target=run, daemon=True).start()
-
-
-def test_autodetect_finds_an_autopilot_on_udp(ports):
-    stop = threading.Event()
-    _fake_autopilot(ports["mav"], stop)
-    try:
-        candidates = ["serial:/dev/does-not-exist:57600",
-                      f"udpin:127.0.0.1:{ports['mav']}"]
-        assert bridgemod.detect_endpoint(candidates) == f"udpin:127.0.0.1:{ports['mav']}"
-    finally:
-        stop.set()
-
-
-def test_autodetect_ignores_a_ground_station_on_the_wire(ports):
-    """A second GCS (or gs's own heartbeat echoed by mavlink-router) heartbeats
-    too. Locking onto it would give a green link to no aircraft at all."""
-    stop = threading.Event()
-    _fake_autopilot(ports["mav"], stop, as_gcs=True)
-    try:
-        assert bridgemod.detect_endpoint([f"udpin:127.0.0.1:{ports['mav']}"]) is None
-    finally:
-        stop.set()
-
-
-def test_autodetect_never_exits_when_nothing_is_flying_yet(monkeypatch):
-    """The hub boots with the plane. If the autopilot is not up yet, gs must
-    fall back to PX4's default UDP port and keep listening -- and re-probe on
-    the next reopen -- rather than give up at startup."""
-    monkeypatch.setattr(bridgemod, "detect_endpoint", lambda *a, **k: None)
-    b = _bridge(mavlink_endpoint=bridgemod.AUTODETECT)
-    assert b._resolve_endpoint() == bridgemod.NET_CANDIDATES[0]
-
-
-def test_link_budget_follows_the_transport_autodetect_actually_found(monkeypatch):
-    """Under `auto` the transport -- and so the bandwidth -- is only known after
-    the probe. The budget has to be recomputed there, or a radio found by
-    autodetect gets asked for the fat-pipe rates (fault H2, via the back door)."""
-    monkeypatch.setattr(bridgemod, "detect_endpoint",
-                        lambda *a, **k: "serial:/dev/ttyUSB0:57600")
-    monkeypatch.setattr(bridgemod, "open_connection", lambda *a, **k: RecordingConn())
-    b = _bridge(mavlink_endpoint=bridgemod.AUTODETECT)
-    assert b.link_budget_bps == bridgemod.NET_BUDGET_BPS   # the `auto` placeholder
-    b._open_with_retry()
-    assert b.active_endpoint == "serial:/dev/ttyUSB0:57600"
-    assert b.link_budget_bps == pytest.approx(57600 / 10 * bridgemod.SERIAL_GOODPUT_FRACTION)
-    conn = RecordingConn()
-    b._request_message(conn, 1, 1, bridgemod.MSG_ACTUATOR_OUTPUT_STATUS)
-    sent = next(s for s in conn.mav.sent if s[0] == "command_long_send")
-    hz = 1e6 / sent[1][5]
-    assert hz <= 5.0
 
 
 # --- the whole claim, end to end --------------------------------------------
@@ -393,12 +332,12 @@ class FakePX4:
 
 
 def test_plug_and_play_end_to_end(ports, monkeypatch):
-    """Point nothing at anything: `--mavlink auto`, one autopilot on the wire,
-    and a console that connects to the default WS port. Assert the four things
-    that have to hold for the daemon to be flight-ready against PX4, a HITL rig
-    or the aircraft, with the same binary and no configuration:
+    """Declare the endpoint and nothing else: one autopilot on the wire, and a
+    console that connects to the WS port. Assert the four things that have to
+    hold for the daemon to be flight-ready against PX4, a HITL rig or the
+    aircraft, with the same binary:
 
-      1. the transport is discovered, not configured;
+      1. the declared endpoint is the one opened, and status says so;
       2. PX4 hears a GCS heartbeat, so it never declares the data link lost;
       3. telemetry reaches the console, attributed to the MAVLink source;
       4. a command round-trips and the vehicle's state changes because of it.
@@ -408,10 +347,8 @@ def test_plug_and_play_end_to_end(ports, monkeypatch):
 
     import websockets
 
-    monkeypatch.setattr(bridgemod, "SERIAL_CANDIDATES", ())
-    monkeypatch.setattr(bridgemod, "NET_CANDIDATES", (f"udpin:127.0.0.1:{ports['mav']}",))
     px4 = FakePX4(ports["mav"]).start()
-    b = Bridge(mavlink_endpoint=bridgemod.AUTODETECT,
+    b = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{ports['mav']}",
                json_port=ports["json"], ws_port=ports["ws"])
     threading.Thread(target=b._mav_loop, daemon=True).start()
 
@@ -419,12 +356,8 @@ def test_plug_and_play_end_to_end(ports, monkeypatch):
         serve = asyncio.create_task(b._serve())
         await asyncio.sleep(0.3)
         async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as ws:
-            # (1) discovered the transport on its own.
-            for _ in range(60):
-                if b.active_endpoint == f"udpin:127.0.0.1:{ports['mav']}":
-                    break
-                await asyncio.sleep(0.1)
-            assert b.active_endpoint == f"udpin:127.0.0.1:{ports['mav']}"
+            # (1) the declared endpoint, and no other.
+            assert b.status()["endpoint"] == f"udpin:127.0.0.1:{ports['mav']}"
 
             # (3) live telemetry, from MAVLink, with the link called alive.
             frame = None
@@ -1913,14 +1846,12 @@ def test_h14_the_paced_walk_wraps_to_retry_what_never_answered(monkeypatch):
 
 # --- status: ask the daemon what it decided --------------------------------
 
-def test_status_reports_what_gs_inferred_rather_than_what_it_was_told():
-    """The field question is always "what did gs decide?", and there was no way
-    to ask. The answers that matter are the INFERRED ones -- which transport
-    autodetect found, what budget it derived, which vehicle it locked onto --
-    because those are exactly what nobody configured and so nobody knows."""
-    b = _bridge(mavlink_endpoint=bridgemod.AUTODETECT)
-    b.active_endpoint = "serial:/dev/ttyUSB0:57600"
-    b.link_budget_bps = 3456
+def test_status_reports_the_declared_link_and_what_gs_found_on_it():
+    """The field question is always "what is gs doing?", and there was no way
+    to ask: the endpoint it was told (it opens no other), the budget that
+    follows from it, and the vehicle it locked onto."""
+    b = _bridge(mavlink_endpoint="serial:/dev/ttyUSB0:57600")
+    assert b.link_budget_bps == 3456
     conn = RecordingConn()
     # Lock onto a non-default sysid and feed a frame FROM it: the point of the
     # field is that gs reports the vehicle it actually found.
@@ -1931,7 +1862,6 @@ def test_status_reports_what_gs_inferred_rather_than_what_it_was_told():
 
     st = b.status()
     assert st["type"] == "status"
-    assert st["configuredEndpoint"] == "auto"
     assert st["endpoint"] == "serial:/dev/ttyUSB0:57600"
     assert st["linkBudgetBps"] == 3456
     assert st["paramFetch"] == "paced", "a radio must report the paced strategy"
@@ -2079,7 +2009,7 @@ def test_status_cli_reads_a_running_daemon(ports, capsys):
     assert "serial:/dev/ttyUSB0:57600" in out
     assert "3456 B/s" in out and "pinned" not in out.split("budget")[1][:40]
     assert "paced" in out                          # the strategy the budget implies
-    assert "[1, 1]" in out                         # the vehicle it locked onto
+    assert "sysid 1 compid 1" in out                         # the vehicle it locked onto
     assert "link reopens" in out and "2" in out
     assert "the link has been dropping" in out     # a nonzero count says so
 
@@ -2102,7 +2032,7 @@ def test_status_cli_fails_clearly_when_nothing_is_listening(capsys):
 def test_status_cli_formats_a_relay_uplink_when_there_is_one(capsys):
     from gs.__main__ import _print_status
     _print_status({"version": "0.1.0", "upMs": 9000, "endpoint": "udpin:0.0.0.0:14550",
-                   "configuredEndpoint": "auto", "linkBudgetBps": 1000000,
+                   "linkBudgetBps": 1000000,
                    "linkBudgetPinned": False, "paramFetch": "flood",
                    "linkState": "alive", "dataAgeMs": 40, "vehicle": [1, 1],
                    "streamAges": {}, "clients": 2, "commanderHeld": True,
@@ -2112,14 +2042,14 @@ def test_status_cli_formats_a_relay_uplink_when_there_is_one(capsys):
                    "relay": {"connected": True, "sent": 1200, "dropped": 3}})
     out = capsys.readouterr().out
     assert "relay uplink" in out and "1200 / 3" in out
-    assert "asked for auto" in out, "say when the endpoint was not the one configured"
+    assert "udpin:0.0.0.0:14550   (declared" in out and "sysid 1 compid 1" in out
     assert "nothing" in out          # nothing in flight
 
 
 # --- H26: PX4 over USB was budgeted as if it were a radio ------------------
 
 @pytest.mark.parametrize("endpoint", [
-    "/dev/tty.usbmodem14201",            # macOS, the name autodetect finds
+    "/dev/tty.usbmodem14201",            # macOS
     "/dev/cu.usbmodem14201",
     "serial:/dev/ttyACM0:115200",        # Linux
     "serial:/dev/ttyACM1:57600",         # whatever number is set, it is a fiction
@@ -2157,25 +2087,6 @@ def test_h26_a_real_uart_is_still_budgeted(endpoint, rate):
     expected = (rate / 10.0) * bridgemod.SERIAL_GOODPUT_FRACTION
     assert budget == pytest.approx(expected)
     assert budget < bridgemod.PARAM_PACED_BELOW_BPS, "a radio must pace its params"
-
-
-def test_h26_autodetect_finds_usb_and_treats_it_as_the_fat_pipe_it_is(monkeypatch):
-    """End to end: the endpoint autodetect picks for a bench/HITL controller
-    gets full-rate streams, not the radio treatment."""
-    monkeypatch.setattr(bridgemod, "detect_endpoint",
-                        lambda *a, **k: "serial:/dev/ttyACM0:115200")
-    monkeypatch.setattr(bridgemod, "open_connection", lambda *a, **k: RecordingConn())
-    b = _bridge(mavlink_endpoint=bridgemod.AUTODETECT)
-    b._open_with_retry()
-    assert b.link_budget_bps == bridgemod.NET_BUDGET_BPS
-    conn = RecordingConn()
-    b._request_message(conn, 1, 1, bridgemod.MSG_ACTUATOR_OUTPUT_STATUS)
-    hz = 1e6 / next(s for s in conn.mav.sent if s[0] == "command_long_send")[1][5]
-    assert hz == pytest.approx(25.0), f"USB throttled to {hz:g} Hz"
-    b._param_queue.put({"kind": "refresh"})
-    b._service_params(conn)
-    assert any(s[0] == "param_request_list_send" for s in conn.mav.sent), \
-        "paced the param fetch over USB"
 
 
 # --- H27: two sources sharing a sysid drove a reboot storm -----------------
@@ -2410,16 +2321,3 @@ def test_h28_a_serial_link_says_it_cannot_tell_rather_than_guessing():
     assert "does not report peer addresses" in said, said
 
 
-def test_autodetect_finds_a_radio_on_the_pi_uart(monkeypatch):
-    """A radio wired to a Raspberry Pi's GPIO header is /dev/serial0, which no
-    USB pattern matches. The hub's radio default became `auto` when the
-    installer stopped assuming a Pi, so without this the commonest Pi field
-    setup would never be found. It is a real UART, so it must stay
-    rate-limited."""
-    present = {"/dev/serial0": ["/dev/serial0"]}
-    monkeypatch.setattr(bridgemod.glob, "glob", lambda pattern: present.get(pattern, []))
-    eps = bridgemod.candidate_endpoints()
-    assert f"serial:/dev/serial0:{bridgemod.DEFAULT_SERIAL_BAUD}" in eps
-    assert eps.index(f"serial:/dev/serial0:{bridgemod.DEFAULT_SERIAL_BAUD}") < \
-        eps.index("udpin:0.0.0.0:14550"), "serial is probed before the network"
-    assert not bridgemod._is_usb_cdc("/dev/serial0")

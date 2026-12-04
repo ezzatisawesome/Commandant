@@ -25,6 +25,9 @@ flush can block for tens of milliseconds, and the MAVLink receive loop is not a
 place to discover that -- it is the thread that notices the aircraft. If the
 queue fills, records are DROPPED and counted: losing part of the log is a bad
 day, and blocking the link to avoid it would be a worse one.
+
+EVENTS. What went wrong, in words, is a third file: `<first tlog>.events.jsonl`,
+one per session (it does not rotate with the tlog). See write_event.
 """
 
 from __future__ import annotations
@@ -113,8 +116,12 @@ class FlightLog:
         self._thread: threading.Thread | None = None
         self._fh = None
         self._jfh = None
+        self._efh = None
+        self._elock = threading.Lock()
         self.path: Path | None = None
         self.json_path: Path | None = None
+        self.events_path: Path | None = None
+        self.events_written = 0
         # Counters, read by status(). Dropped is the one that matters: a log
         # with a silent hole in it is worse than one that admits the hole.
         self.written = 0
@@ -175,11 +182,46 @@ class FlightLog:
         except queue.Full:
             self.dropped += 1
 
+    def write_event(self, kind: str, **fields) -> None:
+        """Append one line to the session's event log, and flush it now.
+
+        The record an operator reviews after a flight: every pack event, every
+        status text, every refused request, and the session's own facts (the
+        declared endpoint, the vehicle locked onto). One JSON object per line:
+        `t` (wall-clock ms), `time` (the same, ISO UTC), `tUs` (this log's
+        anchored clock, to line a line up against the .tlog), `kind`, then the
+        event's own fields.
+
+        Written on the caller's thread and flushed per line, unlike the frames:
+        these are a few lines a minute, and the last ones before gs dies are the
+        ones wanted, so they must not be sitting in a queue or a buffer. The
+        wall clock is read fresh (CLOCKS): on a hub whose clock steps mid-flight
+        `t` steps with it and `tUs` does not."""
+        if self._efh is None:
+            return
+        now = time.time()
+        rec = {"t": int(now * 1000),
+               "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03d}Z",
+               "tUs": self.stamp_us(), "kind": kind, **fields}
+        with self._elock:
+            try:
+                self._efh.write(json.dumps(rec, separators=(",", ":"), default=str) + "\n")
+                self._efh.flush()
+                self.events_written += 1
+            except Exception as exc:
+                # Said, and the frames keep being logged: the two files fail apart.
+                print(f"[gs] event log write failed ({exc!r}); no more events are saved this session")
+                self._efh = None
+
     # --- lifecycle ---------------------------------------------------------
     def start(self) -> "FlightLog":
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
             self._open_file()
+            # Named after the session's first tlog, and line-buffered as well
+            # as flushed: see write_event.
+            self.events_path = self.path.with_suffix(".events.jsonl")
+            self._efh = open(self.events_path, "a", buffering=1)
         except OSError as exc:
             self._fail(f"cannot open flight log in {self.dir}: {exc}")
             return self
@@ -191,16 +233,18 @@ class FlightLog:
     def stop(self, timeout: float = 5.0) -> None:
         """Flush and close. Called on shutdown; the tail of a log is usually the
         interesting part, so this waits rather than abandoning the queue."""
-        if self._thread is None:
-            self._close_file()
-            return
-        self.enabled = False
-        try:
-            self._q.put(None, timeout=1.0)
-        except queue.Full:
-            pass
-        self._thread.join(timeout=timeout)
+        if self._thread is not None:
+            self.enabled = False
+            try:
+                self._q.put(None, timeout=1.0)
+            except queue.Full:
+                pass
+            self._thread.join(timeout=timeout)
         self._close_file()
+        with self._elock:
+            if self._efh is not None:
+                self._efh.close()
+                self._efh = None
 
     # --- the writer thread's half -----------------------------------------
     def _flush(self) -> None:
@@ -379,7 +423,7 @@ class FlightLog:
         for p in logs:
             if total <= budget:
                 break
-            if p in (self.path, self.json_path):
+            if p in (self.path, self.json_path, self.events_path):
                 continue        # never the files being written to
             try:
                 size = p.stat().st_size
@@ -427,6 +471,8 @@ class FlightLog:
             "records": self.written,
             "jsonRecords": self.json_written,
             "jsonPath": str(self.json_path) if self.json_path else None,
+            "eventsPath": str(self.events_path) if self.events_path else None,
+            "eventRecords": self.events_written,
             "dropped": self.dropped,
             "bytes": self.bytes_written,
             "rotations": self.rotations,

@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from . import __version__
+from . import endpoint as _endpoint
 from .bridge import Bridge
 
 
@@ -94,16 +95,21 @@ def _print_status(s: dict) -> None:
 
     print(f"\ngs {s.get('version')} — up {s.get('upMs', 0) / 1000:.0f}s\n")
     print(" link")
-    line("endpoint", f"{s.get('endpoint')}"
-                     + ("" if s.get("configuredEndpoint") == s.get("endpoint")
-                        else f"   (asked for {s.get('configuredEndpoint')})"))
+    line("endpoint", f"{s.get('endpoint')}   (declared; gs opens no other)")
     line("budget", f"{s.get('linkBudgetBps')} B/s"
                    + ("  [pinned]" if s.get("linkBudgetPinned") else "  [inferred]"))
     line("param fetch", s.get("paramFetch"))
     line("state", f"{s.get('linkState')}"
                   + (f", data {s.get('dataAgeMs')} ms old"
                      if s.get("dataAgeMs") is not None else ""))
-    line("vehicle", s.get("vehicle") or "none locked")
+    v = s.get("vehicle")
+    line("vehicle", f"sysid {v[0]} compid {v[1]}" if v else "none locked")
+    if s.get("batterySource"):
+        line("battery shown", {"packs": "the real packs (BATTERY_STATUS)",
+                               "simulated": "the simulator's pack, as PX4 reports it "
+                                            "(BATTERY_STATUS id 255)"}[s["batterySource"]])
+    if s.get("feedRefusedKeys"):
+        line("feed keys ignored", ", ".join(s["feedRefusedKeys"]) + "  (MAVLink owns them)")
     ages = s.get("streamAges") or {}
     if ages:
         line("streams", ", ".join(f"{g} {ms / 1000:.1f}s" for g, ms in sorted(ages.items())))
@@ -164,6 +170,9 @@ def _print_status(s: dict) -> None:
         line("state", "off (--no-log)")
     else:
         line("writing", fl.get("path"))
+        if fl.get("eventsPath"):
+            line("events", f"{fl.get('eventRecords', 0)} lines  "
+                           f"({os.path.basename(fl['eventsPath'])})")
         if fl.get("jsonRecords"):
             # Only when the feed is actually in use, so a plain PX4 flight is
             # not told about a file it has no reason to care about.
@@ -194,12 +203,12 @@ def _print_status(s: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="gs", description="Commandant ground-station daemon")
     parser.add_argument("--version", action="version", version=f"gs {__version__}")
-    parser.add_argument("--mavlink", default="auto",
-                        help="MAVLink endpoint: `auto` (default — probe USB/radio "
-                             "serial devices, then udp:14550 and tcp:5760, and "
-                             "re-probe on every reopen), or an explicit "
-                             "udpin/udpout/tcp:host:port, serial:<device>[:baud], "
-                             "or bare /dev/… device")
+    parser.add_argument("--mavlink", default=os.environ.get("GS_MAVLINK", ""),
+                        help="REQUIRED (or $GS_MAVLINK): the one MAVLink endpoint the "
+                             "vehicle is on -- udpin/udpout/tcp:host:port, "
+                             "serial:<device>[:baud], or a bare /dev/… device. gs "
+                             "does not search for it: with none, or `auto`, it "
+                             "lists what this machine can see and exits")
     parser.add_argument("--baud", type=int, default=57600,
                         help="serial baud when --mavlink is a serial device")
     parser.add_argument("--link-budget", type=float, default=None, metavar="BYTES_PER_SEC",
@@ -287,6 +296,16 @@ def main() -> int:
 
     if args.status:
         return print_status(args.ws_host, args.ws_port, as_json=args.json)
+    if args.replay:
+        pass                # a replay talks to no vehicle
+    elif not args.mavlink or args.mavlink == _endpoint.AUTO:
+        print(_endpoint.usage(args.mavlink or None), file=sys.stderr)
+        return 2
+    # Before anything is bound or opened: a serial port someone else holds.
+    # (The same check runs before every reopen; there it waits instead.)
+    elif (why := _endpoint.refusal(args.mavlink)) is not None:
+        print(f"[gs] {why}", file=sys.stderr)
+        return 2
     if not os.environ.get("JOURNAL_STREAM"):
         sys.stdout = _StampedLines(sys.stdout)
         sys.stderr = _StampedLines(sys.stderr)

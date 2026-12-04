@@ -3,7 +3,10 @@
 # so it never has to be pasted into a chat or a shell history.
 #
 #   echo -n '<relay token>' > ~/.commandant_relay_token && chmod 600 ~/.commandant_relay_token
-#   ./start-gs-relay.sh [flight-id]
+#   GS_MAVLINK=udpin:0.0.0.0:14550 ./start-gs-relay.sh [flight-id]
+#
+# GS_MAVLINK is the vehicle link and has no default: gs opens the endpoint it is
+# told and does not search for one (`uv run python -m gs` lists what it sees).
 set -euo pipefail
 TOKEN_FILE="${COMMANDANT_RELAY_TOKEN_FILE:-$HOME/.commandant_relay_token}"
 # Found relative to this script, not written down. The path here was absolute and
@@ -17,6 +20,15 @@ if [ ! -d "$GS_DIR" ]; then
   exit 1
 fi
 FLIGHT_ID="${1:-coyote-hill-live}"
+# Checked before the running gs is stopped: a start that is going to be refused
+# must not take the working daemon down first.
+if [ -z "${GS_MAVLINK:-}" ] || [ "$GS_MAVLINK" = "auto" ]; then
+  echo "GS_MAVLINK is not set (or is 'auto'): say which link the vehicle is on, e.g." >&2
+  echo "  GS_MAVLINK=udpin:0.0.0.0:14550 $0 $FLIGHT_ID" >&2
+  echo "  GS_MAVLINK=serial:/dev/ttyUSB0:57600 $0 $FLIGHT_ID" >&2
+  echo "'cd packages/gs && uv run python -m gs' lists what this machine can see." >&2
+  exit 2
+fi
 
 # Stopping the old daemon is NOT optional on the uplink path only -- it was
 # written that way and the local-only branch `exec`ed before ever reaching it,
@@ -78,11 +90,11 @@ if [ ! -s "$TOKEN_FILE" ]; then
   # somebody, or a paste accident -- closed the quote and ran the remainder as
   # a command. `cd` above plus a direct exec needs no quoting at all.
   exec env -u COMMANDANT_RELAY -u COMMANDANT_RELAY_TOKEN \
-    uv run python -u -m gs --flight-id "$FLIGHT_ID"
+    uv run python -u -m gs --mavlink "$GS_MAVLINK" --flight-id "$FLIGHT_ID"
 fi
 
 # The token goes in the environment, never in argv: `ps` shows argv to every
 # user on the box, and on a hub that includes the console's service account.
 COMMANDANT_RELAY="wss://commandant-relay.fly.dev/publish" \
 COMMANDANT_RELAY_TOKEN="$(cat "$TOKEN_FILE")" \
-exec uv run python -u -m gs --flight-id "$FLIGHT_ID"
+exec uv run python -u -m gs --mavlink "$GS_MAVLINK" --flight-id "$FLIGHT_ID"

@@ -69,16 +69,33 @@ def test_several_packs_read_as_one_bus_and_a_quiet_one_leaves():
     assert (b.latest["voltage"], b.latest["current"], b.latest["batteryRemaining"]) == (23.4, -1.0, 50)
 
 
-def test_the_same_pack_reads_the_same_sign_from_either_source():
-    """AircraftSim injects its pack into PX4 as BATTERY_STATUS with
-    current_battery = -current_A * 100 (discharge-positive, as MAVLink asks) and
-    sends `current` = current_A on its JSON feed. Both must land as one number."""
-    sim_current_A = -3.4                     # the sim's convention: discharging
+def test_the_battery_has_one_source_and_the_frame_says_which():
+    """BATTERY_STATUS only. The simulator's pack reaches gs as PX4's battery
+    id 255; real packs are their CAN node id - 1. The simulated one is shown
+    only while no real pack has been reported, `batterySource` says which is on
+    screen, and the feed's own battery keys are never shown: the readout used
+    to pass between PX4 and the feed on a 3 s timer with nothing saying so."""
     b, conn = _bridge()
-    b._on_mav(conn, _battery(int(round(-sim_current_A * 100))))
-    from_px4 = b.latest["current"]
-    b._apply_json({"current": sim_current_A, "voltage": 25.1})
-    assert b.latest["current"] == sim_current_A == from_px4
+    b._broadcast = lambda obj: None
+
+    def pack(i, mv, cA, pct):
+        return _msg("BATTERY_STATUS", id=i, voltages=[mv] + [65535] * 9,
+                    current_battery=cA, battery_remaining=pct)
+    assert "batterySource" not in b.latest
+    b._on_mav(conn, pack(B.SIMULATED_BATTERY_ID, 25100, 340, 90))
+    assert (b.latest["batterySource"], b.latest["voltage"], b.latest["current"]) == ("simulated", 25.1, -3.4)
+    b._apply_json({"current": 9.9, "voltage": 1.0, "batteryRemaining": 3, "genW": 50.0})
+    assert (b.latest["voltage"], b.latest["current"], b.latest["batteryRemaining"]) == (25.1, -3.4, 90)
+    b._on_mav(conn, pack(39, 24000, 300, 80))       # a real pack: unit 1, node 40
+    assert (b.latest["batterySource"], b.latest["voltage"], b.latest["current"]) == ("packs", 24.0, -3.0)
+    b._on_mav(conn, pack(B.SIMULATED_BATTERY_ID, 25100, 340, 90))
+    assert (b.latest["batterySource"], b.latest["voltage"]) == ("packs", 24.0)
+    # A real pack going quiet does not hand the readout back to the simulated one.
+    b._on_mav(conn, pack(39, 65535, -1, -1))
+    assert (b.latest["batterySource"], b.latest["voltage"]) == ("packs", 24.0)
+    assert b.status()["batterySource"] == "packs"
+    b._on_reopen()                                  # another link, another vehicle
+    assert "batterySource" not in b.latest
 
 
 def test_an_unreported_current_stays_unreported():
@@ -122,16 +139,3 @@ def test_the_frame_goes_when_the_setpoint_does():
     b._on_mav(conn, _target(m.MAV_FRAME_GLOBAL_INT, 166.0))
     b._on_mav(conn, _target(m.MAV_FRAME_LOCAL_NED, 5.0))
     assert "targetAlt" not in b.latest and "targetAltFrame" not in b.latest
-
-
-def test_the_sims_target_carries_no_frame_it_did_not_state(monkeypatch):
-    """With no PX4 setpoint the sim's JSON target draws the overlay. Its
-    altitude's frame is not stated, so a frame left over from PX4 must not be
-    attached to it."""
-    b, conn = _bridge()
-    b._on_mav(conn, _target(m.MAV_FRAME_GLOBAL_INT, 166.0))
-    assert b.latest["targetAltFrame"] == "amsl"
-    monkeypatch.setattr(B, "TARGET_SOURCE_TTL_MS", -1)      # PX4's setpoint has gone quiet
-    b._apply_json({"targetLat": 37.4, "targetLon": -122.15, "targetAlt": 120.0})
-    assert b.latest["targetAlt"] == 120.0
-    assert "targetAltFrame" not in b.latest

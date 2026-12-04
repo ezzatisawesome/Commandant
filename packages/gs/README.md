@@ -16,19 +16,63 @@ Roadmap: [`../../docs/roadmap.md`](../../docs/roadmap.md).
 ```bash
 cd packages/gs
 uv venv && uv pip install -e ".[dev]"   # first time
-uv run python -m gs                     # udp:14550 in, ws://0.0.0.0:8790 out
+uv run python -m gs --mavlink udpin:0.0.0.0:14550   # PX4 SITL in, ws://0.0.0.0:8790 out
+uv run python -m gs                     # no link declared: lists what it sees, exits 2
 uv run python -m gs --help
 ```
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--mavlink` | `udpin:0.0.0.0:14550` | Also `udpout`/`tcp:host:port`, `serial:<dev>[:baud]`, or a bare `/dev/…` (the hub radio) |
+| `--mavlink` | none: **required** (`$GS_MAVLINK`) | `udpin`/`udpout`/`tcp:host:port`, `serial:<dev>[:baud]`, or a bare `/dev/…`. Declared, never searched for: see below |
 | `--baud` | 57600 | Serial only |
 | `--json-port` | 14555 | The sim's flightlink JSON feed. Optional: a port clash disables it rather than killing the daemon |
 | `--ws-host` / `--ws-port` | `0.0.0.0` / 8790 | The console endpoint |
 | `--relay` / `--relay-token` | off | Outbound-only publish to the public relay (`COMMANDANT_RELAY`, `COMMANDANT_RELAY_TOKEN`) |
 | `--relay-hz` | 5 | Telemetry rate republished to the relay |
 | `--flight-id` | UTC timestamp | Label for this flight on the relay |
+| `--log-dir` / `--no-log` | `./logs` (`$GS_LOG_DIR`) | The `.tlog`, its `.jsonl` feed sidecar and the session's event log |
+
+## The vehicle link is declared
+
+gs opens the endpoint it is told and no other (`endpoint.py`):
+
+- **None given, or `auto`:** it prints the serial devices this machine can see
+  (USB name, and who holds each), the conventional `udpin:0.0.0.0:14550`, and
+  the exact `--mavlink` for each, then exits 2. Nothing is opened to make the
+  list.
+- **A serial port another process holds** is refused by that process's name and
+  pid, at start (exit 2) and before every reopen (gs waits, tells consoles why,
+  and opens only when the holder lets go). Linux reads `/proc`, macOS asks
+  `lsof`, and both nodes of a macOS port (`tty.X`, `cu.X`) count as one. If
+  neither check can run, the port is refused: unknown is not free. Both see
+  only this user's processes unless gs runs as root.
+- **A reopen** after a drop opens the same endpoint again.
+- The endpoint and the vehicle's sysid/compid are in `gs --status` and in the
+  event log (`session` and `link` lines).
+
+## The event log: what went wrong, saved
+
+Beside each session's first `.tlog`, `<same name>.events.jsonl`: one JSON object
+per line, written and flushed as it happens, so it survives gs being killed.
+
+```json
+{"t":1796356496789,"time":"2026-12-04T12:34:56.789Z","tUs":1796356496789012,"kind":"pack","severity":2,"text":"Pack 2 raised SC: ... Now: Locked out: both switches open. Do: Wait out the lockout ...","source":"pack","event":"fault_raised","pack":2,"node":41,"what":"...","now":"...","do":"...","codes":{"state":2,"flags":0,"faults":64,"uptimeS":601,"chipResets":0,"fault":"SC","bit":6}}
+```
+
+`t` is wall-clock ms and `time` the same in ISO UTC; `tUs` is the `.tlog`'s own
+clock (anchored at start, immune to a clock step), to line an event up against
+the frames. `kind` is one of:
+
+| kind | what | fields |
+|---|---|---|
+| `session` | gs started | `endpoint`, `version`, `practice` |
+| `link` | the endpoint was opened or reopened; a vehicle was locked | `endpoint`, `reopens` or `sysid`, `compid` |
+| `statustext` | every status text sent to consoles: PX4's STATUSTEXT and decoded events, and gs's own (`gs: ...`) | `severity`, `text` |
+| `pack` | a battery pack changed (see ws-contract, "Battery packs") | the whole event: `severity`, `text`, `event`, `pack`, `node`, `what`, `now`, `do`, `codes` |
+| `refusal` | a request gs or the vehicle turned down (`ok: false`) | `reply` (the ack's type), `asked` (e.g. `command arm`), `text`, `result`, `id` |
+
+One file per session; it does not rotate with the tlog, and old ones are pruned
+with the logs they sit beside. `--no-log` turns it off with the tlog.
 
 ## Properties worth knowing
 
@@ -40,6 +84,11 @@ These are load-bearing, each learned from a live failure, and each has a test.
 - **Only MAVLink speaks for the vehicle.** Link health is tracked per source, so
   a live flightlink JSON feed cannot report `alive` for a dead autopilot. Frames
   carry `dataAgeMs`; see the contract.
+- **One owner per value.** Every frame key comes from one declared source: the
+  simulator's feed owns what MAVLink has no carrier for (`FEED_KEYS`), MAVLink
+  owns the rest, the battery and the target included. Nothing changes source on
+  a timer; a feed that sends a MAVLink-owned key is ignored for it and told so
+  once. The frame's `batterySource` says which battery is shown.
 - **Integer parameters use PX4's byte-wise encoding.** PX4 memcpy's an int32 into
   the float field, so a naive read shows `1` as `1.4e-45` and a naive write of
   `1` stores `1065353216` — which PX4 then echoes back as success.
@@ -59,7 +108,7 @@ These are load-bearing, each learned from a live failure, and each has a test.
 ## Tests
 
 ```bash
-uv run pytest -q      # 46 tests: fake-PX4 integration + mav-thread unit tests
+uv run pytest -q      # fake-PX4 integration + mav-thread unit tests
 ```
 
 Ports come from a fixture that allocates free ones, so suites never collide.

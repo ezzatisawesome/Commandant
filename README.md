@@ -24,32 +24,41 @@ Terminal 1 — the daemon:
 ```sh
 cd packages/gs
 uv venv && uv pip install -e ".[dev]"        # first time
-uv run python -m gs                           # autodetect in, ws://0.0.0.0:8790 out
+uv run python -m gs --mavlink udpin:0.0.0.0:14550   # PX4 SITL in, ws://0.0.0.0:8790 out
 ```
 
-Ask a running daemon what it decided — the field question, answered over ssh
+Ask a running daemon what it is doing — the field question, answered over ssh
 rather than needing a browser:
 
 ```sh
 uv run python -m gs --status          # or --ws-port, if it serves another
 ```
 
-It prints the transport autodetect found, the budget derived from it, the param
-strategy that follows, the vehicle sysid it locked onto, per-stream ages, what
-is in flight, and the two things it survives silently: how often it has reopened
-the link and how many handler exceptions it has swallowed. Both mean it is
-working *and* telling you something.
+It prints the endpoint it was told, the budget derived from it, the param
+strategy that follows, the vehicle sysid and compid it locked onto, which
+battery it is showing, per-stream ages, what is in flight, and the two things
+it survives silently: how often it has reopened the link and how many handler
+exceptions it has swallowed. Both mean it is working *and* telling you
+something.
 
-`--mavlink` defaults to `auto`: gs probes the serial devices an autopilot shows
-up on (PX4 over USB, then a telemetry radio), then `udp:14550` and `tcp:5760`,
-and takes the first that heartbeats as an autopilot. **It cannot tell, and does
-not care, whether that is PX4 SITL, a HITL rig or the aircraft** — the same
-binary, no configuration, for all three. If nothing is up yet it listens on
-`:14550` and re-probes on every reopen, so powering the plane on, or swapping
-USB for the radio, needs no restart. Pass an explicit endpoint
-(`--mavlink serial:/dev/ttyUSB0:57600`) to skip the probe.
+**`--mavlink` (or `GS_MAVLINK`) is required: the vehicle link is declared, never
+searched for.** gs opens that one endpoint, reopens the same one after a drop,
+and cannot tell, and does not care, whether PX4 SITL, a HITL rig or the aircraft
+is on it. With no endpoint, or with the old `auto`, it prints the serial devices
+this machine can see (with their USB names and who holds each), the conventional
+UDP endpoint, and the exact flag for each, then exits. A serial port another
+process holds is refused by name and pid; where that cannot be checked it is
+refused too. `auto` used to probe and take the first device that heartbeat, and
+on 2026-12-03 it took a Pixhawk's USB port from the simulator bridge that owned
+it.
 
-The stream rates gs asks PX4 for follow the transport it found: full rate over
+```sh
+uv run python -m gs                                           # lists, exits 2
+uv run python -m gs --mavlink serial:/dev/ttyUSB0:57600       # a telemetry radio
+uv run python -m gs --mavlink serial:/dev/cu.usbmodem01:115200  # a Pixhawk on USB
+```
+
+The stream rates gs asks PX4 for follow the declared transport: full rate over
 UDP/TCP/USB, and a bandwidth budget over a telemetry radio, where asking for
 25 Hz costs more than the link has and the thing that gets dropped is your next
 command.
@@ -69,8 +78,9 @@ uv run python -m aircraftsim run --rig px4_autopilot --aircraft rev6 --seconds 1
 ```
 
 PX4 uploads and flies the scenario's mission (`missions/*.plan`): a runway
-takeoff, then the loiter. Its MAVLink reaches gs on `udp:14550`; the sim's
-power telemetry (solar, battery, SoC) on `udp:14555`. Start gs first, or the
+takeoff, then the loiter. Its MAVLink reaches gs on `udp:14550`, the battery
+with it (the sim gives PX4 its modelled pack, and gs reads the battery from
+PX4 only); the sim's solar and power model on `udp:14555`. Start gs first, or the
 aircraft flies with nobody watching. Long flights: see AircraftSim's README,
 "Long-running and perpetual flights".
 
@@ -110,7 +120,7 @@ and shares the plan, but refuses to inject anything, because it cannot tell a
 simulator from the aircraft:
 
 ```sh
-uv run python -m gs --practice                 # against PX4 SITL / AircraftSim
+uv run python -m gs --mavlink udpin:0.0.0.0:14550 --practice   # against PX4 SITL / AircraftSim
 ```
 
 Wind, solar and power faults go through AircraftSim's API, which is only up
@@ -201,7 +211,6 @@ pass/fail. That the stand-in is indistinguishable from the real thing is what
 makes this the same test:
 
 ```sh
-uv run python scripts/day_in_the_life.py --attach auto --net        # find it
 uv run python scripts/day_in_the_life.py --attach udpin:0.0.0.0:14550 --net
 uv run python scripts/day_in_the_life.py --attach serial:/dev/ttyACM0:115200
 ```

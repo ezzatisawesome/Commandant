@@ -24,7 +24,18 @@ type MpptFrame = {
     [K in `mppt${1 | 2 | 3 | 4}${"Node" | "Faults" | "TempC" | "InV" | "InA" | "InW" | "OutV" | "OutA" | "OutW"}`]?: number
 };
 
-export interface TelemetryFrame extends MpptFrame {
+// Each battery pack's own BMS status (gs packs.py FRAME_KEYS), keyed by the
+// pack's unit number (CAN node id - 39), 1..12: `pack2State`, `pack2Faults`, ...
+type PackUnit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+type PackFrame =
+    & { [K in `pack${PackUnit}${"Node" | "FaultBits" | "UptimeS" | "ChipResets"}`]?: number }
+    & { [K in `pack${PackUnit}${"CellMinV" | "CellMaxV" | "CellSpreadV" | "DieTempC"}`]?: number | null }
+    & { [K in `pack${PackUnit}State`]?: "disabled" | "active" | "lockout" | null }
+    & { [K in `pack${PackUnit}${"ChargeOn" | "DischargeOn"}`]?: boolean }
+    & { [K in `pack${PackUnit}Faults`]?: string[] }             // by name: "OV", "SC", ...
+    & { [K in `pack${PackUnit}TempsC`]?: (number | null)[] };   // null = thermistor not fitted
+
+export interface TelemetryFrame extends MpptFrame, PackFrame {
     t: number,              // bridge timestamp (ms epoch)
     lat?: number,           // deg   (GLOBAL_POSITION_INT)
     lon?: number,           // deg
@@ -46,6 +57,9 @@ export interface TelemetryFrame extends MpptFrame {
     voltage?: number,       // V     (BATTERY_STATUS)
     current?: number,       // A     NET pack current after solar: + charging, - discharging
     batteryRemaining?: number, // %
+    /** Which battery the three above are: the real packs, or the simulator's
+     *  pack as PX4 reports it. One source, never switched on a timer. */
+    batterySource?: "packs" | "simulated",
     // Power decomposition (sim `flightlink` JSON path): solar vs load vs the
     // gross propulsion draw, so a near-zero net current in daylight is legible.
     genW?: number,          // W     solar array output
@@ -174,13 +188,11 @@ export interface CommanderMessage { type: "commander", held: boolean, text?: str
  *  back. Read-only, open to any client, and it allocates nothing — every field
  *  is state gs already keeps. Exists for the field: when commands time out or a
  *  stream is missing during a day-in-the-life run, the question is "what did gs
- *  decide?", and the answers that matter are the ones it INFERRED (which
- *  transport autodetect found, what budget it derived, which vehicle it locked
- *  onto) because those are exactly what nobody configured. */
+ *  doing?": the endpoint it was told, the budget that follows, the vehicle it
+ *  locked onto. */
 export interface StatusMessage {
     type: "status",
-    endpoint: string,              // the transport actually open
-    configuredEndpoint: string,    // what was asked for ("auto", usually)
+    endpoint: string,              // the declared link; gs opens no other
     linkBudgetBps: number,
     linkBudgetPinned: boolean,
     paramFetch: "paced" | "flood",
@@ -313,6 +325,13 @@ export interface StatusTextMessage {
     severity: number,       // MAV_SEVERITY (0 emergency … 7 debug)
     text: string,
     t: number,              // ms epoch
+    /** A battery pack's event (docs/ws-contract.md, "Battery packs"): `text`
+     *  is already the whole sentence; these are its parts and the raw codes. */
+    source?: "pack",
+    event?: "state" | "fault_raised" | "fault_cleared" | "restart" | "charge_open" | "silent" | "returned",
+    pack?: number, node?: number,
+    what?: string, now?: string, do?: string,
+    codes?: Record<string, unknown>,
 }
 export interface ParamValueMessage {
     type: "param",

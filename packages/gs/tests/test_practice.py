@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 import websockets
 
-from gs.bridge import JSON_ONLY_KEYS, SCENE_KEYS, SIM_TRUTH_KEYS, Bridge
+from gs.bridge import FEED_KEYS, SCENE_KEYS, SIM_TRUTH_KEYS, Bridge
 from gs.practice import (OpsPlanError, Practice, duration_ms, inject_command, sim_records,
                          validate_ops_plan)
 from pymavlink import mavutil
@@ -441,7 +441,7 @@ def test_the_crew_gets_only_what_the_aircraft_could_send(ports):
 def test_only_the_sims_side_channel_is_withheld_or_drawn():
     # Anything PX4 reports is what the real aircraft reports: never withheld,
     # and never overridden by the scene.
-    assert SIM_TRUTH_KEYS <= JSON_ONLY_KEYS and SCENE_KEYS <= JSON_ONLY_KEYS
+    assert SIM_TRUTH_KEYS <= FEED_KEYS and SCENE_KEYS <= FEED_KEYS
     assert not SIM_TRUTH_KEYS & SCENE_KEYS
 
 

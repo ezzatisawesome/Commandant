@@ -78,15 +78,15 @@ def test_nan_from_json_feed_does_not_poison_frames(ports):
         await asyncio.sleep(0.3)
         async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as ws:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.sendto(b'{"lat": 37.4, "alt": NaN}', ("127.0.0.1", ports["json"]))
+            s.sendto(b'{"genW": 37.4, "loadW": NaN}', ("127.0.0.1", ports["json"]))
             got = None
             for _ in range(30):
                 raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
                 got = json.loads(raw)  # strict JSON: would raise on a bare NaN
-                if got.get("lat") == 37.4:
+                if got.get("genW") == 37.4:
                     break
-            assert got is not None and got["lat"] == 37.4
-            assert got["alt"] is None
+            assert got is not None and got["genW"] == 37.4
+            assert got["loadW"] is None
         serve_task.cancel()
 
     asyncio.run(scenario())
@@ -319,7 +319,7 @@ def test_handler_exception_does_not_kill_mav_thread(monkeypatch):
     monkeypatch.setattr(bridgemod, "LINK_REOPEN_MIN_S", 0.001)
     conn = FakeConn()
     monkeypatch.setattr(bridgemod, "open_connection", lambda e, b: conn)
-    b = Bridge()
+    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:1")
     calls = {"n": 0}
 
     def exploding(c):
@@ -450,7 +450,7 @@ def test_recv_errors_trigger_reopen(monkeypatch):
         return c
 
     monkeypatch.setattr(bridgemod, "open_connection", opener)
-    b = Bridge()
+    b = Bridge(mavlink_endpoint="udpin:127.0.0.1:1")
     t = threading.Thread(target=b._mav_loop, daemon=True)
     t.start()
     t.join(timeout=3)
@@ -607,8 +607,8 @@ def test_json_feed_cannot_keep_the_link_green_for_a_dead_autopilot(ports, monkey
 
 
 def test_a_flightlink_only_run_still_reports_alive(ports, monkeypatch):
-    """The no-PX4 path: with no vehicle ever seen, the JSON feed is genuinely the
-    only source and must still drive link health."""
+    """The no-PX4 path (a power-only bench rig): with no vehicle ever seen, the
+    JSON feed is the only thing talking and still drives link health."""
     monkeypatch.setattr(bridgemod, "STALE_MS", 400)
     b = Bridge(mavlink_endpoint=f"udpin:127.0.0.1:{ports['mav']}",
                json_port=ports["json"], ws_port=ports["ws"])
@@ -619,7 +619,7 @@ def test_a_flightlink_only_run_still_reports_alive(ports, monkeypatch):
         await asyncio.sleep(0.3)
         async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as ws:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.sendto(json.dumps({"lat": 37.4, "lon": -122.1}).encode(),
+            sock.sendto(json.dumps({"genW": 37.4, "loadW": 12.1}).encode(),
                         ("127.0.0.1", ports["json"]))
             assert await _recv_until(ws, lambda x: x.get("linkState") == "alive") is not None
         serve_task.cancel()

@@ -353,7 +353,7 @@ describe("asking the daemon what it decided (gs `status`)", () => {
 	// telemetry radio has no room for.
 	const reply = {
 		type: "status", endpoint: "serial:/dev/ttyUSB0:57600",
-		configuredEndpoint: "auto", linkBudgetBps: 3456, linkBudgetPinned: false,
+		linkBudgetBps: 3456, linkBudgetPinned: false,
 		paramFetch: "paced", vehicle: [1, 1], linkState: "alive", dataAgeMs: 42,
 		streamAges: { position: 42 }, commanderHeld: true, clients: 2,
 		pendingCommands: 0, pendingParamSets: 0, paramRefresh: null,
@@ -368,7 +368,6 @@ describe("asking the daemon what it decided (gs `status`)", () => {
 		ws().recv(reply);
 		await expect(p).resolves.toMatchObject({
 			endpoint: "serial:/dev/ttyUSB0:57600",
-			configuredEndpoint: "auto",
 			paramFetch: "paced",
 		});
 	});

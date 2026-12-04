@@ -59,27 +59,37 @@ gs's own durations (link health, retries, timeouts, TTLs) are all on the
 monotonic clock for the same reason — a backward step used to make a dead link
 report `alive` with a negative `dataAgeMs` for as long as the step lasted.
 
-**Link health is attributed per source, and this matters.** gs takes two feeds:
-MAVLink from the autopilot, and the sim's flightlink JSON. Only MAVLink speaks
-for the vehicle. A single shared "last message" timestamp once let a live JSON
-power feed report `linkState:"alive"` for an hour while PX4's MAVLink was dead
-and gs re-broadcast one frozen fix — 839 consecutive frames with identical
-lat/lon/alt/roll, only the frame timestamp advancing. So:
+**One owner per key.** Every key in the frame comes from ONE declared source,
+always. gs takes two feeds, MAVLink from the autopilot and the simulator's
+flightlink JSON, and this table (gs `bridge.py`, `FEED_KEYS`) is the whole
+rule:
 
-- once any MAVLink vehicle has been seen, **only** MAVLink freshness sets
-  `linkState` and `dataAgeMs`;
-- once any MAVLink vehicle has been seen, MAVLink also owns **flight state**
-  (position, attitude, air data, mode, armed). The JSON feed keeps only what
-  MAVLink has no carrier for — the solar/power model, the sim's own modelled
-  wind — plus PX4 SITL's dummy battery and the commanded-path target;
-- the **target** is arbitrated separately and more strictly: PX4's
-  `POSITION_TARGET_GLOBAL_INT` owns `targetLat/Lon/Alt` whenever it is
-  streaming one, because the sim projects its setpoint about its *own* home and
-  that measured a 2310 m constant offset against PX4's origin. JSON draws the
-  overlay only when no autopilot setpoint has arrived — which is the
-  flightdyn-only run, where there is no PX4 at all;
-- on a pure flightlink run (no PX4), the JSON feed is genuinely the only source
-  and drives both.
+| owner | keys |
+|---|---|
+| **the simulator's JSON feed** (what MAVLink has no carrier for) | `genW`, `loadW`, `propW`, `motorCurrent`, `motorRpm`, `irradiance`, `sunEpochMs` (the solar and power model); `trackDeg`; `windN`, `windE`, `windD` (the sim's MODELLED wind, never the wind shown); `truthLat`, `truthLon`, `truthAlt`, `daylight`, `cloudCover` (the scene) |
+| **the vehicle's MAVLink** | every other key: position, attitude, air data, mode, armed, health, wind (`WIND_COV`), the **battery** (`voltage`, `current`, `batteryRemaining`, `batterySource`, `pack<unit>…`: `BATTERY_STATUS` and the packs' `BMS` arrays), the **target** (`targetLat`, `targetLon`, `targetAlt`, `targetAltFrame`: `POSITION_TARGET_GLOBAL_INT`), the MPPTs |
+
+Nothing is arbitrated at run time and nothing changes source on a timer. gs
+used to hand the battery to the feed while the feed's last packet was under 3 s
+old, the target to the feed whenever PX4's setpoint was 2 s quiet, and all of
+flight state to the feed until a vehicle was seen, so a number on screen
+changed source with nothing saying so (the target that way sat a constant
+2310 m from the aircraft: the feed projects it about its own home).
+
+A feed that sends a key MAVLink owns (`voltage`, `current`, `batteryRemaining`,
+`targetLat`, `targetLon`, `targetAlt`, or any flight-state key) is **ignored for
+that key**, and gs says so once per key per session: a `statustext` beginning
+`gs: the simulator's JSON feed sent …`, also in the event log, and listed in
+`status.feedRefusedKeys`. The consequence to know: with no autopilot on the
+link (a power-only bench rig) the frame has the feed's power model and scene,
+and no position, mode or battery.
+
+**Link health is attributed per source.** Only MAVLink speaks for the vehicle:
+once any MAVLink vehicle has been seen, only MAVLink freshness sets
+`linkState` and `dataAgeMs`. (A single shared "last message" timestamp once
+let a live JSON power feed report `linkState:"alive"` for an hour while PX4's
+MAVLink was dead.) With no vehicle ever seen, the feed's packets are the only
+traffic there is and set `linkState` on their own.
 
 **Solar MPPTs.** PX4 reads each Packet Digital MPPT off DroneCAN and sends it as
 `DEBUG_FLOAT_ARRAY` named `MPPT` (`array_id` = the MPPT's node id, 1 Hz). gs puts
@@ -90,24 +100,75 @@ position in ascending node id, and each has its own entry in `ages` (`mppt1`,
 `mppt2`, …), so one MPPT going quiet shows as that slot's age growing. These are
 the real converters; `genW` is still the sim's modelled array.
 
-**Battery: `current` is charge-positive.** `current` (A) is the pack's NET
-current after solar: **positive while the pack is charging, negative while it
-is discharging**, the convention of the BMS and of AircraftSim's JSON feed
-(which sends it that way and must keep doing so). MAVLink's
-`BATTERY_STATUS.current_battery` is the other way round (positive =
-discharging), so gs negates it; a client never sees MAVLink's sign, whichever
-source the frame's battery came from. `voltage` (V) and `batteryRemaining` (%)
-have no sign to get wrong. No frame field carries battery power or time
-remaining; a client that derives power as `voltage * current` gets the same
-convention (positive = into the pack). `motorCurrent` is the gross propulsion
-draw, a magnitude, and `mppt<slot>InA` / `OutA` are the converters' own
-positive-forward currents.
+**Battery: one source, and the frame says which.** `voltage` (V), `current`
+(A) and `batteryRemaining` (%) come from PX4's `BATTERY_STATUS` and nowhere
+else: it is what the vehicle itself believes and what flight uses. Real packs
+(`BATTERY_STATUS.id` = CAN node id - 1) are read as one bus: mean voltage,
+summed current, mean remaining; a pack PX4 reports with nothing measured leaves
+the numbers. In simulation the simulator gives PX4 its modelled pack and PX4
+reports it as id 255; that battery is shown only while no real pack has been
+reported on this link. `batterySource` says which is on screen: `"packs"` or
+`"simulated"` (absent until a battery is heard). Once a real pack is known the
+source does not go back to `"simulated"`, whatever goes quiet.
 
-**Setpoint altitude: `targetAltFrame`.** `targetAlt` is passed through as the
-source sent it, and `targetAltFrame` says what it is measured from: `"amsl"`
+**Battery: `current` is charge-positive.** `current` is the pack's NET current
+after solar: **positive while the pack is charging, negative while it is
+discharging**, the BMS's convention. MAVLink's
+`BATTERY_STATUS.current_battery` is the other way round (positive =
+discharging), so gs negates it; a client never sees MAVLink's sign. No frame
+field carries battery power or time remaining; a client that derives power as
+`voltage * current` gets the same convention (positive = into the pack).
+`motorCurrent` is the gross propulsion draw, a magnitude, and `mppt<slot>InA` /
+`OutA` are the converters' own positive-forward currents.
+
+**Battery packs.** PX4 hears each pack's BMS on DroneCAN and sends its status
+as `DEBUG_FLOAT_ARRAY` named `BMS` (`array_id` = the pack's node id, 40..51;
+layout version 1 or later). gs puts each pack in the frame under its **unit
+number** (node id - 39), so a pack is the same key on every run whichever
+speaks first: `pack<unit>…`, with its own entry in `ages` (`pack2`, …).
+
+| key | |
+|---|---|
+| `pack<u>Node` | CAN node id |
+| `pack<u>State` | `"disabled"` (off), `"active"` (on), `"lockout"` (locked out; it never comes back by itself), or `null` for a code gs does not know |
+| `pack<u>ChargeOn`, `pack<u>DischargeOn` | the two switches (bool) |
+| `pack<u>Faults` | the active faults by name, e.g. `["OV", "IMBALANCE"]` (`BIT<n>` for one newer than gs); `pack<u>FaultBits` is the raw mask |
+| `pack<u>CellMinV`, `…CellMaxV`, `…CellSpreadV` | V; `null` while any cell is unmeasured |
+| `pack<u>TempsC`, `pack<u>DieTempC` | the four thermistors (`null` = not fitted) and the chip, °C |
+| `pack<u>UptimeS`, `pack<u>ChipResets` | the BMS's uptime, and how often its chip lost its settings |
+
+A pack that stops reporting keeps its last values and its `ages` entry grows.
+
+**Every change to a pack is said**, as a `statustext` (below) so it lands in
+the log feed and, at warning or worse, in the alerts, with no new UI concept:
+a state change (on, off, locked out), each fault raised or cleared, a restart
+(uptime going backwards), the charge switch opening on a charge-only fault, a
+pack silent for 5 s while the vehicle link is up, and its return. These carry
+extra fields beside `severity`, `text` and `t`:
+
+```json
+{ "type": "statustext", "severity": 2, "t": 1730000000000, "source": "pack",
+  "event": "fault_raised", "pack": 2, "node": 41,
+  "what": "Pack 2 raised SC: short circuit on discharge (100 A). The firmware's response: locks out.",
+  "now": "Locked out: both switches open.",
+  "do": "Wait out the lockout (5 to 60 s), clear faults, then send on; on is allowed while armed.",
+  "text": "<what> Now: <now> Do: <do>",
+  "codes": { "state": 2, "flags": 0, "faults": 64, "uptimeS": 601, "chipResets": 0, "fault": "SC", "bit": 6 } }
+```
+
+`event`: `state` | `fault_raised` | `fault_cleared` | `restart` | `charge_open`
+| `silent` | `returned`. `now` is what the pack itself just reported (its state
+and switches), never an assumption from the fault; `codes` are the raw words
+(`flags`: 1 charge switch, 2 discharge switch, 4 balancing, 8 cells stale,
+16 switch opening unconfirmed). Severity: a lockout, a fault that locks out, or
+a pack off while armed is 2; silence and faults that block "on" are 3; warnings
+4; charge-only faults 5; recoveries 6. Each is also appended to gs's event log
+(`packages/gs/README.md`).
+
+**Setpoint altitude: `targetAltFrame`.** `targetAlt` is passed through as PX4
+sent it, and `targetAltFrame` says what it is measured from: `"amsl"`
 (`MAV_FRAME_GLOBAL[_INT]`, what PX4 sends), `"home"` (`…_RELATIVE_ALT[_INT]`)
-or `"terrain"` (`…_TERRAIN_ALT[_INT]`). It is absent when the target came from
-the sim's JSON feed, which does not say.
+or `"terrain"` (`…_TERRAIN_ALT[_INT]`).
 
 A client should treat a large `dataAgeMs` as "these numbers describe the past"
 even while `linkState` is still `alive`; the console shows a red `stale Ns` badge
@@ -171,8 +232,9 @@ console → gs: `{ "type": "status" }` → one `status` back.
 
 ```json
 { "type": "status", "endpoint": "serial:/dev/ttyUSB0:57600",
-  "configuredEndpoint": "auto", "linkBudgetBps": 3456, "paramFetch": "paced",
-  "vehicle": [1, 1], "linkState": "alive", "streamAges": { "position": 42 },
+  "linkBudgetBps": 3456, "paramFetch": "paced",
+  "vehicle": [1, 1], "batterySource": "packs", "feedRefusedKeys": [],
+  "linkState": "alive", "streamAges": { "position": 42 },
   "pendingCommands": 0, "missionOp": null,
   "linkReopens": 0, "handlerErrors": 0, "writeFailures": 0,
   "loopAgesS": { "mav": 0.3, "ws": 0.0 }, "watchdogStalls": 0,
@@ -197,10 +259,11 @@ behaviour it describes.
 
 This exists for the field. When something is wrong during a day-in-the-life run
 — commands timing out, a stream missing, the wrong rates on a radio — the
-question is always *"what did gs decide?"*, and there was no way to ask. The
-fields that matter are the ones gs **inferred** rather than was told: which
-transport autodetect found, what budget it derived from it, which vehicle it
-locked onto. Those are exactly what nobody configured, so nobody knows them.
+question is always *"what is gs doing?"*, and there was no way to ask.
+`endpoint` is the link gs was **told** (`--mavlink`): it opens that one, reopens
+that one, and never searches for another. `vehicle` is the sysid and compid it
+locked onto there; the budget follows from the endpoint. `flightLog.eventsPath`
+is the session's event log.
 
 `linkReopens` and `handlerErrors` are both recovered from silently, which is
 precisely why they are here: a daemon that has reopened the link forty times, or
@@ -277,9 +340,11 @@ action being rejected. A client should set its own authority state from `held`.
   extends the wait (15 s) for the final result.
 - **JSON safety:** gs never emits `NaN`/`Infinity` (the browser's `JSON.parse`
   rejects them); a non-finite float is sent as `null`.
-- **Transport:** if the MAVLink link fails to open (radio not plugged in, TCP
-  peer down) or errors repeatedly, gs reopens it with backoff instead of dying;
-  the link state goes `lost` meanwhile.
+- **Transport:** the link is the one endpoint gs was started with. If it fails
+  to open (radio not plugged in, TCP peer down) or errors repeatedly, gs reopens
+  that same endpoint with backoff instead of dying; the link state goes `lost`
+  meanwhile. A serial port another process holds is not opened: gs says which
+  process and pid in a `statustext` and keeps waiting.
 - **Link manager:** track last-message time; `alive` while fresh (<2 s), `stale`
   past that, `lost` after a longer gap / socket loss, `connecting` before first
   message. Emit `linkState` on every telemetry frame and a `link` message on
@@ -318,7 +383,10 @@ Merged into the `telemetry` frame (not separate messages):
 ```json
 { "type": "statustext", "severity": 4, "text": "...", "t": 1730000000000 }
 ```
-`severity` is the MAV_SEVERITY level (0 emergency … 7 debug).
+`severity` is the MAV_SEVERITY level (0 emergency … 7 debug). gs's own notices
+begin `gs:`. A battery pack's events come this way too, with `source: "pack"`
+and the structured fields in "Battery packs" above; a client that ignores them
+still shows the sentence. Every one is appended to gs's event log.
 
 ## Parameters (Phase 2)
 console → gs:

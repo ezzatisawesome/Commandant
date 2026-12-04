@@ -38,20 +38,15 @@ from test_flight_ready import _bridge, _capturing_loop            # noqa: E402
 # --- the unauthenticated JSON feed -----------------------------------------
 
 @pytest.mark.parametrize("key, value", [
-    ("alt", {"nested": [1, 2, 3]}),     # a dict where a number belongs
-    ("alt", "120"),                     # a string that merely looks numeric
-    ("alt", True),                      # bool is an int subclass in Python
-    ("armed", "sure"),                  # a string where a bool belongs
-    ("armed", 1),                        # and an int, for the same reason
-    ("mode", {"x": 1}),
-    ("mode", ""),                        # a mode with no name is not a mode
-    ("mode", "A" * 200_000),            # one packet, every frame, 25 Hz
-    ("lat", "not-a-latitude"),
-    ("lat", 500.0),                      # out of range, not a reading
-    ("lon", -2000.0),
-    ("batteryRemaining", [99] * 10),
-    ("batteryRemaining", 900.0),        # a percentage cannot be 900
-    ("voltage", -5.0),
+    ("genW", {"nested": [1, 2, 3]}),    # a dict where a number belongs
+    ("genW", "120"),                    # a string that merely looks numeric
+    ("genW", True),                     # bool is an int subclass in Python
+    ("loadW", "A" * 200_000),           # one packet, every frame, 25 Hz
+    ("truthLat", "not-a-latitude"),
+    ("truthLat", 500.0),                # out of range, not a reading
+    ("truthLon", -2000.0),
+    ("daylight", [1] * 10),
+    ("cloudCover", 9.0),                # a fraction cannot be 9
 ])
 def test_the_json_feed_cannot_write_unbelievable_values(key, value):
     assert json_value_ok(key, value) is False, (key, value)
@@ -62,9 +57,8 @@ def test_the_json_feed_cannot_write_unbelievable_values(key, value):
 
 
 @pytest.mark.parametrize("key, value", [
-    ("alt", 120.5), ("alt", 0), ("lat", 37.4), ("lat", 0.0), ("lon", -122.1),
-    ("armed", True), ("armed", False), ("mode", "AUTO.MISSION"),
-    ("batteryRemaining", 71), ("voltage", 24.8), ("current", -1.5),
+    ("genW", 120.5), ("genW", 0), ("truthLat", 37.4), ("truthLat", 0.0), ("truthLon", -122.1),
+    ("daylight", 1), ("windN", -1.5), ("sunEpochMs", 1.8e12),
 ])
 def test_believable_values_still_get_through(key, value):
     assert json_value_ok(key, value) is True, (key, value)
@@ -80,43 +74,49 @@ def test_a_nan_is_a_reading_that_is_absent_not_a_wrong_type():
     would drop the key and turn "no reading" into "never seen", which the
     per-group `ages` exist to keep distinct."""
     b = _bridge(json_port=0)
-    b._apply_json({"alt": float("nan")})
-    assert "alt" in b.latest
+    b._apply_json({"genW": float("nan")})
+    assert "genW" in b.latest
     assert b.json_rejected == 0
 
 
 def test_a_packet_of_pure_garbage_does_not_fake_a_live_link():
     """`last_json_at` was set at the top of _apply_json, before anything was
     examined, so one malformed UDP packet from anyone in WiFi range made
-    _link_state report `alive` with a fabricated position -- when there was no
-    aircraft at all."""
+    _link_state report `alive` -- when there was no aircraft at all. Nor does a
+    packet of only keys the feed does not own (FEED_KEYS)."""
     from gs.bridge import _mono_ms
     b = _bridge(json_port=0)
-    b._apply_json({"lat": "x", "alt": {"n": 1}, "armed": "yes"})
+    b._apply_json({"genW": "x", "loadW": {"n": 1}})
+    b._apply_json({"lat": 37.4, "armed": True, "voltage": 24.8})
     assert b.last_json_at == 0, "a frame with nothing believable counted as telemetry"
     assert b._link_state(_mono_ms(), b.last_mav_at or b.last_json_at) == "connecting"
 
 
-def test_the_battery_readout_is_protected_while_a_real_aircraft_is_flying():
-    """voltage/current/batteryRemaining stay feed-owned even with a vehicle
-    locked, because PX4's simulated BATTERY_STATUS is a dummy (measured: 16.2 V,
-    100 %, flat, under AircraftSim). That makes these checks the only thing
-    between a stray packet and the number an operator uses to decide whether to
-    come home."""
+@pytest.mark.parametrize("vehicle", [None, (1, 1)])
+def test_the_feed_cannot_write_a_value_mavlink_owns(vehicle):
+    """One owner per key, with or without an autopilot on the link. The battery
+    used to be the feed's whenever its last packet was under 3 s old, and all of
+    flight state the feed's until a vehicle was seen, so one unauthenticated
+    packet could set the number an operator uses to decide whether to come
+    home. gs names the keys it ignored, once per key."""
+    from gs.bridge import FEED_KEYS, FEED_REFUSED_KEYS
+    assert not FEED_KEYS & FEED_REFUSED_KEYS
     b = _bridge(json_port=0)
-    b._vehicle = (1, 1)
+    said = []
+    b._broadcast = said.append
+    b._vehicle = vehicle
     b.latest.update({"voltage": 24.8, "current": 3.1, "batteryRemaining": 71})
-    b._apply_json({"voltage": "0.1", "current": [0], "batteryRemaining": 900})
-    assert b.latest["voltage"] == 24.8
-    assert b.latest["current"] == 3.1
-    assert b.latest["batteryRemaining"] == 71
-
-
-def test_with_no_autopilot_the_feed_still_owns_the_battery():
-    """The power-only rig has no PX4: the feed is the only battery there is."""
-    b = _bridge(json_port=0)
-    b._apply_json({"voltage": 25.1, "batteryRemaining": 80})
-    assert b.latest["voltage"] == 25.1 and b.latest["batteryRemaining"] == 80
+    for _ in range(3):
+        b._apply_json({"voltage": 0.1, "current": 0, "batteryRemaining": 5,
+                       "lat": 1.0, "mode": "MANUAL", "armed": True, "genW": 80.0})
+    assert (b.latest["voltage"], b.latest["current"], b.latest["batteryRemaining"]) == (24.8, 3.1, 71)
+    assert not {"lat", "mode"} & set(b.latest) and b.latest.get("armed") is not True
+    assert b.latest["genW"] == 80.0
+    assert len(said) == 1 and said[0]["type"] == "statustext"
+    for key in ("armed", "batteryRemaining", "current", "lat", "mode", "voltage"):
+        assert key in said[0]["text"]
+    b._apply_json({"targetLat": 37.4})              # a key not named yet is named once too
+    assert len(said) == 2 and "targetLat" in said[1]["text"] and "voltage" not in said[1]["text"]
 
 
 def test_one_packet_cannot_bloat_every_telemetry_frame():

@@ -36,9 +36,9 @@ DEFAULTS = {
     "passphrase": "changeme-commandant",
     "country": "US",
     "ap_ip": "192.168.50.1",
-    # gs probes USB, the Pi's UART and UDP/TCP itself, so the default works on
-    # whatever the radio turns out to be plugged into.
-    "radio": "auto",
+    # No default: gs opens the one vehicle link it is told and does not search
+    # for it, so a first install must be given --radio (see _declared_radio).
+    "radio": "",
     "hostname": "commandant",
     "user": "commandant",
     # Empty means detect: the machine's WiFi interface, whatever it is named.
@@ -377,7 +377,7 @@ def _render(rel: str, subs: dict[str, str]) -> str:
     text = text.replace("dhcp-range=192.168.50.10,192.168.50.100,", "dhcp-range=@POOL@,")
     text = text.replace("192.168.50.1", subs["ap_ip"])
     text = text.replace("@POOL@", _dhcp_pool(subs["ap_ip"]))
-    text = text.replace("GS_MAVLINK=auto", f"GS_MAVLINK={subs['radio']}")
+    text = text.replace("\nGS_MAVLINK=\n", f"\nGS_MAVLINK={subs['radio']}\n")
     # --repo, --user and --hostname were accepted and then ignored here: the
     # build went to --repo while the units still ran /opt/commandant as
     # `commandant`, and the DNS fallback answered only for `commandant`.
@@ -420,6 +420,8 @@ def cmd_install(args: Any) -> int:
     saved = _saved(elevate=True)
     flags = _flags(args)
     o = _opts(args, saved)
+    if not _declared_radio(o):
+        return 2
     backend = _preflight(o, args.force)
     repo = Path(o["repo"])
     print(f"== commandant install ==\n   repo={repo}  AP={o['ap_ip']} ({o['iface']}, "
@@ -554,6 +556,26 @@ def _env_value(text: str, key: str) -> str:
         if line.startswith(f"{key}="):
             return line.split("=", 1)[1].strip()
     return ""
+
+
+def _declared_radio(o: dict[str, str]) -> bool:
+    """Is the vehicle link declared, by --radio or in an existing gs.env? gs
+    exits rather than search for one, so an install without it would leave a
+    hub whose daemon never starts. Checked before anything is changed."""
+    kept = _env_value(_read(GS_ENV, elevate=True), "GS_MAVLINK")
+    radio = o["radio"] or kept
+    if radio and radio != "auto":
+        return True
+    was = (f"{GS_ENV} says GS_MAVLINK={kept}, which gs no longer accepts" if kept
+           else "No vehicle link is declared")
+    print(f"!! {was}: gs opens the one link it is told and does not search for it.\n"
+          "   Re-run with --radio <endpoint>, for example:\n"
+          "     --radio serial:/dev/serial/by-id/<the radio>:57600   (ls -l /dev/serial/by-id/)\n"
+          "     --radio serial:/dev/serial0:57600                    (a radio on a Pi's UART)\n"
+          "     --radio udpin:0.0.0.0:14550                          (SITL, or a HITL bridge)\n"
+          "   `python -m gs` with no --mavlink lists what this machine can see.",
+          file=sys.stderr)
+    return False
 
 
 def _install_gs_env(o: dict[str, str], radio_given: bool) -> str:

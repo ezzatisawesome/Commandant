@@ -40,8 +40,9 @@ def test_json_to_ws_roundtrip(ports):
         await asyncio.sleep(0.3)  # let the WS server bind
         async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as ws:
             # Send a flightlink-style JSON telemetry datagram.
-            frame = {"lat": 37.4, "lon": -122.1, "airspeed": 14.2, "mode": "AUTO.LOITER",
-                     "genW": 120.0, "voltage": 24.3}
+            # ...including keys the feed does not own (FEED_KEYS): those are MAVLink's.
+            frame = {"lat": 37.4, "mode": "AUTO.LOITER", "voltage": 24.3,
+                     "genW": 120.0, "loadW": 45.5, "truthLat": 37.4}
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.sendto(json.dumps(frame).encode(), ("127.0.0.1", ports["json"]))
 
@@ -49,13 +50,11 @@ def test_json_to_ws_roundtrip(ports):
             got = None
             for _ in range(20):
                 got = json.loads(await asyncio.wait_for(ws.recv(), timeout=1.0))
-                if got.get("lat") == 37.4:
+                if got.get("genW") == 120.0:
                     break
             assert got is not None
-            assert got["lat"] == 37.4
-            assert got["airspeed"] == 14.2
-            assert got["mode"] == "AUTO.LOITER"
-            assert got["genW"] == 120.0
+            assert got["genW"] == 120.0 and got["loadW"] == 45.5 and got["truthLat"] == 37.4
+            assert "lat" not in got and "mode" not in got and "voltage" not in got
             assert got["connected"] is True  # just saw traffic
             assert "t" in got
         serve_task.cancel()

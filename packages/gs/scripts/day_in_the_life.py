@@ -341,7 +341,7 @@ def main() -> int:
                          "Commandant bug rather than an aircraft that is not ready.")
     ap.add_argument("--attach", default="", metavar="ENDPOINT",
                     help="drive a REAL autopilot instead of the stand-in: an "
-                         "endpoint gs understands (`auto`, udpin:0.0.0.0:14550 for "
+                         "endpoint gs understands (udpin:0.0.0.0:14550 for "
                          "PX4 SITL, serial:/dev/ttyACM0:115200 for one over USB). "
                          "The link model is not simulated in this mode.")
     ap.add_argument("--reboot", action="store_true",

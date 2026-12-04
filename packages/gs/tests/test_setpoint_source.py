@@ -7,10 +7,10 @@ aircraft means two different origins — the sim projects its setpoint about its
 own home (AircraftSim systems/flightlink.py) while the position comes from PX4's
 estimator about PX4's origin.
 
-So PX4's POSITION_TARGET_GLOBAL_INT now wins whenever it is arriving, and the
-JSON target is the fallback for a flightdyn-only run with no autopilot. These
-tests pin that priority in both directions, because the failure it prevents is
-invisible: the overlay looks plausible and simply never converges.
+PX4 then won "whenever it was arriving", on a 2 s timer, and the feed's target
+came back in the gaps. Now the target has one owner, PX4's
+POSITION_TARGET_GLOBAL_INT, and the feed's copy is never shown (bridge.py
+FEED_KEYS): these tests hold that in both orders, and that gs says so once.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import socket
 import threading
 import time
 
-from gs.bridge import TARGET_SOURCE_TTL_MS, Bridge
+from gs.bridge import Bridge
 from pymavlink import mavutil
 
 # One port trio per test: each Bridge binds its own UDP sockets and its thread
@@ -26,8 +26,7 @@ from pymavlink import mavutil
 # first test's bridge (observed as "Address already in use" and a None target).
 PORTS = {
     "beats": (14991, 14992, 8791),
-    "resumes": (14993, 14994, 8792),
-    "group": (14995, 14996, 8793),
+    "never": (14993, 14994, 8792),
 }
 
 # The sim's (wrong, origin-shifted) target, and PX4's real one.
@@ -66,72 +65,45 @@ def _mav_target(port: int) -> None:
     tx.close()
 
 
-def test_px4_setpoint_beats_the_sim_json_target():
+def test_px4_owns_the_target_whichever_source_speaks_first():
     bridge, mav_port, js_port = _bridge("beats")
     threading.Thread(target=bridge._mav_loop, daemon=True).start()
     threading.Thread(target=bridge._json_loop, daemon=True).start()
     time.sleep(0.4)
 
-    # The sim claims a target first — this is the one that used to win.
+    # The sim claims a target first: this is the one that used to be shown.
     _send_json({"targetLat": JSON_TARGET[0], "targetLon": JSON_TARGET[1], "targetAlt": 211.5}, js_port)
     time.sleep(0.3)
     with bridge._lock:
-        assert bridge.latest.get("targetLat") == JSON_TARGET[0], "JSON is the fallback, so it applies when nothing else has spoken"
+        assert "targetLat" not in bridge.latest and "targetAlt" not in bridge.latest
 
-    # PX4 speaks. From here the overlay must follow the autopilot.
     _mav_target(mav_port)
     time.sleep(0.5)
     with bridge._lock:
         assert bridge.latest["targetLat"] == MAV_TARGET[0]
         assert bridge.latest["targetLon"] == MAV_TARGET[1]
 
-    # ...and a further JSON frame must not drag it back.
     _send_json({"targetLat": JSON_TARGET[0], "targetLon": JSON_TARGET[1], "targetAlt": 211.5}, js_port)
     time.sleep(0.3)
     with bridge._lock:
-        assert bridge.latest["targetLat"] == MAV_TARGET[0], "the sim's origin-shifted target must not override PX4's"
-        assert bridge.latest["targetLon"] == MAV_TARGET[1]
+        assert (bridge.latest["targetLat"], bridge.latest["targetLon"]) == MAV_TARGET
+        assert bridge.latest["targetAlt"] == 150.0
 
 
-def test_json_target_resumes_when_px4_stops_streaming():
-    # A flightdyn-only run has no autopilot at all, so the JSON feed is not a
-    # second opinion there — it is the only one. Dropping it outright would have
-    # removed the overlay from those runs entirely.
-    bridge, _mav_port, js_port = _bridge("resumes")
-    with bridge._lock:
-        bridge._mav_target_at = 0  # PX4 has never spoken
-    threading.Thread(target=bridge._json_loop, daemon=True).start()
-    time.sleep(0.3)
-
-    _send_json({"targetLat": JSON_TARGET[0], "targetLon": JSON_TARGET[1]}, js_port)
-    time.sleep(0.3)
-    with bridge._lock:
-        assert bridge.latest.get("targetLat") == JSON_TARGET[0]
-
-
-def test_target_fields_are_accepted_as_one_group():
-    # A latitude from one source and a longitude from the other is a point that
-    # exists nowhere, so the three fields are taken or refused together.
-    bridge, _mav_port, js_port = _bridge("group")
-    threading.Thread(target=bridge._json_loop, daemon=True).start()
-    time.sleep(0.3)
-    with bridge._lock:
-        # Pretend PX4 spoke a moment ago.
-        bridge._mav_target_at = int(time.time() * 1000)
-        bridge.latest["targetLat"] = MAV_TARGET[0]
-        bridge.latest["targetLon"] = MAV_TARGET[1]
-
-    _send_json({"targetLat": JSON_TARGET[0], "targetLon": JSON_TARGET[1], "targetAlt": 999.0}, js_port)
-    time.sleep(0.3)
-    with bridge._lock:
-        assert bridge.latest["targetLat"] == MAV_TARGET[0]
-        assert bridge.latest["targetLon"] == MAV_TARGET[1]
-        # Not a mix: the altitude from the refused source must not leak through.
-        assert bridge.latest.get("targetAlt") != 999.0
-
-
-def test_the_ttl_is_long_enough_to_bridge_one_dropped_setpoint():
-    # PX4 streams POSITION_TARGET at a few hertz on request. The window has to
-    # outlast a gap of a few frames, or the JSON target would flicker back in
-    # between them and the overlay would jump 2 km and return.
-    assert TARGET_SOURCE_TTL_MS >= 1000
+def test_the_feeds_target_is_never_shown_however_long_px4_is_quiet(monkeypatch):
+    """No timer hands the overlay to the feed: with PX4's setpoint an hour old,
+    the feed's target is still ignored, and gs has said which keys and why,
+    once."""
+    import gs.bridge as B
+    bridge, _mav_port, _js_port = _bridge("never")
+    said = []
+    bridge._broadcast = said.append
+    bridge.latest.update({"targetLat": MAV_TARGET[0], "targetLon": MAV_TARGET[1]})
+    start = B._mono_ms()
+    monkeypatch.setattr(B, "_mono_ms", lambda: start + 3_600_000)
+    for _ in range(3):
+        bridge._apply_json({"targetLat": JSON_TARGET[0], "targetLon": JSON_TARGET[1], "genW": 80.0})
+    assert (bridge.latest["targetLat"], bridge.latest["targetLon"]) == MAV_TARGET
+    assert bridge.latest["genW"] == 80.0            # what the feed does own still lands
+    assert len(said) == 1 and "targetLat, targetLon" in said[0]["text"]
+    assert bridge.status()["feedRefusedKeys"] == ["targetLat", "targetLon"]

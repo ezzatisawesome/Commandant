@@ -541,10 +541,10 @@ def test_gs_unit_restarts_a_hung_daemon_too():
 
 def test_gs_unit_names_no_device_and_keeps_dialout():
     """The radio's device name depends on the machine -- /dev/serial0 exists
-    only on a Pi -- and gs re-probes until it appears, so the unit orders on
-    none. Reading it needs the dialout group."""
+    only on a Pi -- and gs retries the declared endpoint until it appears, so
+    the unit orders on none. Reading it needs the dialout group."""
     u = _unit("gs.service")
-    assert "serial0" not in u
+    assert not any("serial0" in l for l in u.splitlines() if not l.startswith("#"))
     assert "Group=dialout" in u
     assert "User=commandant" in u, "the daemon must not run as root"
 
@@ -556,21 +556,27 @@ def test_console_unit_binds_80_without_running_as_root():
     assert "-p 80" in u
 
 
-def test_gs_env_ships_an_endpoint_so_the_unit_never_gets_an_empty_flag():
-    """gs.service passes --mavlink ${GS_MAVLINK} unquoted, so an unset value
-    would hand argparse an empty argument."""
+def test_the_radio_has_no_default_and_the_template_names_none():
+    """gs opens the link it is told and does not search for one, so neither the
+    template nor DEFAULTS may carry an endpoint (or `auto`): install writes the
+    one --radio declared."""
     env = (Path(hub.TEMPLATES) / "gs.env").read_text()
-    line = next(l for l in env.splitlines() if l.startswith("GS_MAVLINK="))
-    assert line.split("=", 1)[1].strip(), "GS_MAVLINK ships empty"
+    assert "\nGS_MAVLINK=\n" in env and hub.DEFAULTS["radio"] == ""
     assert next(l for l in env.splitlines() if l.startswith("GS_WS_PORT=")).split("=")[1].strip()
-
-
-def test_the_radio_defaults_to_autodetect():
-    """A fixed default names a device that exists on one kind of machine."""
-    env = hub._render("gs.env", dict(hub.DEFAULTS))
-    assert "GS_MAVLINK=auto" in env
     env = hub._render("gs.env", dict(hub.DEFAULTS, radio="serial:/dev/ttyUSB0:57600"))
-    assert "GS_MAVLINK=serial:/dev/ttyUSB0:57600" in env
+    assert "\nGS_MAVLINK=serial:/dev/ttyUSB0:57600\n" in env
+
+
+def test_install_refuses_without_a_declared_radio(monkeypatch, tmp_path, capsys):
+    """gs.service passes --mavlink ${GS_MAVLINK} unquoted, and gs exits on an
+    empty or `auto` endpoint: an install that left either would be a hub whose
+    daemon never starts. Refused before anything is changed, with the flag."""
+    for gs_env in (None, "GS_MAVLINK=auto\nGS_WS_PORT=8790\n", "GS_MAVLINK=\n"):
+        written, _ = _install_run(monkeypatch, tmp_path, gs_env=gs_env, argv=[], rc=2)
+        assert written == {}
+        err = capsys.readouterr().err
+        assert "does not search for it" in err and "--radio udpin:0.0.0.0:14550" in err
+    assert "GS_MAVLINK=auto, which gs no longer accepts" in err or "No vehicle link" in err
 
 
 def test_the_flight_log_has_somewhere_to_go_without_a_provisioning_step():
@@ -674,7 +680,10 @@ def test_logs_follows_both_units_together(monkeypatch):
 
 # --- update must not undo install -------------------------------------------
 
-def _install_run(monkeypatch, tmp_path, *, saved=None, argv=(), gs_env=None):
+RADIO = ["--radio", "udpin:0.0.0.0:14550"]
+
+
+def _install_run(monkeypatch, tmp_path, *, saved=None, argv=None, gs_env=None, rc=0):
     """Run cmd_install end to end with every side effect stubbed; return what
     it wrote and how it built the AP."""
     from commandant_cli import main as cli_main
@@ -694,11 +703,14 @@ def _install_run(monkeypatch, tmp_path, *, saved=None, argv=(), gs_env=None):
     monkeypatch.setattr(hub, "_ap_networkmanager",
                         lambda o, set_country=True: ap.update(o=o, set_country=set_country))
     env = tmp_path / "gs.env"
+    env.unlink(missing_ok=True)
     if gs_env is not None:
         env.write_text(gs_env)
     monkeypatch.setattr(hub, "GS_ENV", str(env))
-    rc = cli_main.main(["install", "--repo", str(repo), *argv])
-    assert rc == 0
+    if argv is None:
+        # A first install must be told the radio; an update finds it in gs.env.
+        argv = RADIO if gs_env is None else []
+    assert cli_main.main(["install", "--repo", str(repo), *argv]) == rc
     return written, ap
 
 
@@ -707,7 +719,7 @@ def test_update_keeps_the_passphrase_install_was_given(monkeypatch, tmp_path):
     was told, that reset the WiFi passphrase to the published placeholder --
     on the network that commands the aircraft."""
     written, _ = _install_run(monkeypatch, tmp_path,
-                              argv=["--passphrase", "s3cret-pass", "--ssid", "fieldnet"])
+                              argv=["--passphrase", "s3cret-pass", "--ssid", "fieldnet", *RADIO])
     text, mode = written[hub.SAVED]
     assert mode == "0644", "status, run without sudo, must be able to read it"
     saved = json.loads(text)
@@ -725,7 +737,7 @@ def test_update_keeps_the_passphrase_install_was_given(monkeypatch, tmp_path):
 def test_only_explicit_settings_are_remembered(monkeypatch, tmp_path):
     """A saved default would read as a choice next time: a remembered "US"
     would then override the country raspi-config set."""
-    written, ap = _install_run(monkeypatch, tmp_path, argv=["--passphrase", "s3cret-pass"])
+    written, ap = _install_run(monkeypatch, tmp_path, argv=["--passphrase", "s3cret-pass", *RADIO])
     saved = json.loads(written[hub.SAVED][0])
     assert "country" not in saved and "ap_ip" not in saved
     assert ap["set_country"] is False
@@ -754,7 +766,7 @@ def test_radio_flag_changes_only_its_own_line(monkeypatch, tmp_path):
 
 def test_a_first_install_renders_gs_env(monkeypatch, tmp_path):
     written, _ = _install_run(monkeypatch, tmp_path)
-    assert "GS_MAVLINK=auto" in written[str(tmp_path / "gs.env")][0]
+    assert "\nGS_MAVLINK=udpin:0.0.0.0:14550\n" in written[str(tmp_path / "gs.env")][0]
 
 
 def test_a_first_install_turns_on_the_command_token(monkeypatch, tmp_path, capsys):
@@ -775,7 +787,7 @@ def test_a_first_install_turns_on_the_command_token(monkeypatch, tmp_path, capsy
 def test_update_keeps_the_token(monkeypatch, tmp_path, capsys):
     """An update must not rotate the token out from under operators who know
     it."""
-    edited = "GS_MAVLINK=auto\nGS_COMMAND_TOKEN=keepme-0123456789\n"
+    edited = "GS_MAVLINK=udpin:0.0.0.0:14550\nGS_COMMAND_TOKEN=keepme-0123456789\n"
     written, _ = _install_run(monkeypatch, tmp_path, gs_env=edited)
     assert str(tmp_path / "gs.env") not in written
     out = capsys.readouterr().out
@@ -785,7 +797,7 @@ def test_update_keeps_the_token(monkeypatch, tmp_path, capsys):
 def test_an_existing_gs_env_without_a_token_is_called_out(monkeypatch, tmp_path, capsys):
     """Hand-edited files are left alone, so an old one stays tokenless -- but
     not silently."""
-    _install_run(monkeypatch, tmp_path, gs_env="GS_MAVLINK=auto\nGS_COMMAND_TOKEN=\n")
+    _install_run(monkeypatch, tmp_path, gs_env="GS_MAVLINK=udpin:0.0.0.0:14550\nGS_COMMAND_TOKEN=\n")
     assert "No GS_COMMAND_TOKEN" in capsys.readouterr().out
 
 
@@ -897,13 +909,13 @@ def test_a_venv_whose_python_does_not_run_is_rebuilt(monkeypatch, tmp_path):
     monkeypatch.setattr(hub, "_install_gs_env", lambda *a, **k: None)
     monkeypatch.setattr(hub, "_ap_networkmanager", lambda *a, **k: None)
     monkeypatch.setattr(hub, "_as_user", as_user)
-    assert cli_main.main(["install", "--repo", str(repo)]) == 0
+    assert cli_main.main(["install", "--repo", str(repo), "--radio", "udpin:0.0.0.0:14550"]) == 0
     venv = next(c for c in runs if c[:3] == ["python3", "-m", "venv"])
     assert "--clear" in venv, "kept the broken interpreter"
 
     runs.clear()
     health["rc"] = 42
-    assert cli_main.main(["install", "--repo", str(repo)]) == 0
+    assert cli_main.main(["install", "--repo", str(repo), "--radio", "udpin:0.0.0.0:14550"]) == 0
     venv = next(c for c in runs if c[:3] == ["python3", "-m", "venv"])
     assert "--clear" not in venv, "rebuilt a healthy venv on every update"
 

@@ -3,9 +3,8 @@
 # decoded telemetry (+ command channel) to the console over WebSocket :8790.
 Description=Commandant gs daemon (MAVLink radio link -> WebSocket)
 # No ordering on the radio's device: its name depends on the machine and how
-# the radio is attached. A late radio is covered anyway -- `auto` re-probes
-# until it appears, and a pinned one that is missing is retried by
-# Restart=always below.
+# the radio is attached. A late radio is covered anyway: gs retries the
+# declared endpoint (GS_MAVLINK) with backoff until it appears.
 After=network-online.target
 Wants=network-online.target
 
@@ -25,13 +24,13 @@ Type=simple
 # change without editing this unit. See deploy/gs.env.example.
 EnvironmentFile=/etc/commandant/gs.env
 # Under systemd stdout is a pipe, so Python block-buffers it: gs's own lines
-# ("[gs] autodetect: ...") reached the journal only kilobytes later, and
+# ("[gs] listening for MAVLink on ...") reached the journal only kilobytes later, and
 # `commandant logs` -- what you read when the page will not load -- showed
 # nothing from it. Seen on a real install.
 Environment=PYTHONUNBUFFERED=1
 # The gs package is installed editable into its own venv by `commandant install`.
-# GS_MAVLINK is `auto` or e.g. serial:/dev/ttyUSB0:57600 (telemetry radio) — pymavlink parses
-# serial:/tcp:/udpin: endpoints directly, so the plane link is just this string.
+# GS_MAVLINK is the declared vehicle link, e.g. serial:/dev/serial0:57600 (telemetry radio) or
+# udpin:0.0.0.0:14550. `commandant install` refuses to leave it empty; gs exits on empty or `auto`.
 ExecStart=/opt/commandant/packages/gs/.venv/bin/python -m gs --mavlink ${GS_MAVLINK} --ws-host 0.0.0.0 --ws-port ${GS_WS_PORT} --log-dir ${GS_LOG_DIR}
 # Creates /var/lib/commandant owned by the service user, so the flight log has
 # somewhere to go without a provisioning step that can be forgotten.

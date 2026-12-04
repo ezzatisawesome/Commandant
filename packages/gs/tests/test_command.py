@@ -108,7 +108,7 @@ def test_link_state_transition(monkeypatch, ports):
         async with websockets.connect(f"ws://127.0.0.1:{ports['ws']}") as ws:
             # Feed one JSON frame -> traffic -> alive.
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.sendto(json.dumps({"lat": 1.0}).encode(), ("127.0.0.1", ports["json"]))
+            s.sendto(json.dumps({"genW": 1.0}).encode(), ("127.0.0.1", ports["json"]))
             alive = await _recv_until(ws, lambda m: m.get("linkState") == "alive")
             assert alive is not None, "never reached alive"
             # Stop feeding; after STALE_MS it must go stale.

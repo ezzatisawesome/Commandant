@@ -8,7 +8,7 @@ It is blind to whether PX4 is driven by the sim or a real airframe -- that is
 what makes "sim == real aircraft" hold.
 
     PX4 ──MAVLink/UDP──► [gs] ──JSON/WS:8790──► console (Cesium)
-         flightlink JSON/UDP:14555 ─┘  (sim's no-PX4 path, merged into the frame)
+         flightlink JSON/UDP:14555 ─┘  (the sim's power model and scene: FEED_KEYS)
 
 The emitted frame shape is identical to the old bridge so the console needs no
 change beyond no longer starting its own in-process bridge.
@@ -17,7 +17,6 @@ change beyond no longer starting its own in-process bridge.
 from __future__ import annotations
 
 import asyncio
-import glob
 import json
 import math
 import os
@@ -49,7 +48,10 @@ os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil  # noqa: E402
 
 from . import __version__  # noqa: E402
+from . import endpoint as _endpoint
 from . import host as _host
+from . import packs as _bms
+from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here)
 from .events import EventDecoder, find_metadata
 from .flightlog import FlightLog
 from .ftp import FtpRead
@@ -125,28 +127,16 @@ BOOT_REBOOT_MIN_UPTIME_MS = 5_000
 POS_PEERS_MAX = 16       # distinct senders remembered for the storm report
 REBOOT_STORM_WINDOW_MS = 10_000
 REBOOT_STORM_MAX = 3
-# How long a MAVLink setpoint keeps ownership of the commanded-path overlay after
-# it last arrived. Within this window the sim's JSON target is ignored.
-#
-# This priority used to be the other way round, and it put the orange commanded
-# path 2310 m from the aircraft — measured, holding a CONSTANT offset while the
-# aircraft flew 302 m, which is the signature of two different origins rather
-# than of a distant destination.
-#
-# The cause is that in augment mode the sim projects the setpoint about ITS OWN
-# home (AircraftSim systems/flightlink.py: home_lat + target_n_m/R), while the
-# position on screen comes from PX4's estimator about PX4's origin. When the two
-# origins disagree the setpoint tracks the aircraft with a fixed bias, so the
-# overlay is wrong in a way that looks plausible and never converges.
-#
-# It is the same lesson this project already learned from wind, where the JSON
-# feed and PX4's EKF2 disagreed by 6 m/s and the console was right to read only
-# PX4: for anything describing what the AIRCRAFT is doing, the autopilot is the
-# authority and the sim's JSON is the scenario model's intent. JSON remains the
-# only source on a flightdyn-only run, where there is no PX4 at all, so it stays
-# as the fallback rather than being dropped.
-TARGET_SOURCE_TTL_MS = 2000
-BATTERY_SOURCE_TTL_MS = 3000  # JSON battery wins over PX4's dummy for this long
+# What a refusal in the event log is matched against: the last requests' ids.
+ASKED_MAX = 256
+ASKED_TEXT_MAX = 80
+
+# The commanded-path overlay (targetLat/Lon/Alt) is PX4's POSITION_TARGET_GLOBAL_INT
+# and nothing else (see FEED_KEYS). The sim's feed carried a target too, and the
+# two took turns on a 2 s timer: the feed projects the setpoint about ITS OWN
+# home (AircraftSim systems/flightlink.py) while the position on screen is PX4's
+# about PX4's origin, which put the orange path a constant 2310 m from the
+# aircraft whenever the feed had the turn.
 TARGET_STALE_MS = 3000        # re-request msg 87 once the setpoint stream goes quiet
 
 # `dataAgeMs` says how old the newest VEHICLE data is, which is the right answer
@@ -371,185 +361,13 @@ def _bounded_writes(conn: Any) -> Any:
 _GCS_ID = {"source_system": GCS_SYSTEM, "source_component": GCS_COMPONENT}
 
 
-# --- Transport autodetect ("plug and play") ---------------------------------
-# The premise of this daemon is that it cannot tell, and must not care, whether
-# the MAVLink on the other end is PX4 SITL, a HITL rig, or the aircraft on the
-# bench -- that is what makes "sim == real aircraft" hold. The one place the
-# distinction leaked out was configuration: the operator had to know which
-# endpoint string to pass, and get the baud right, before anything worked. So
-# `--mavlink auto` probes the transports an autopilot actually shows up on, in
-# order of specificity, and picks the first one that produces a heartbeat from
-# something claiming to be an autopilot.
-#
-# Ordering matters: a physically attached autopilot is a stronger signal of
-# intent than a UDP port that might just have a stale SITL still running, so
-# serial is probed first. The baud list per device class is what PX4 actually
-# ships: USB CDC-ACM ignores the baud entirely, telemetry radios are 57600.
-AUTODETECT = "auto"
-SERIAL_CANDIDATES = (
-    # PX4 over USB: the flight controller itself, on the bench or in HITL.
-    # The baud here is a formality -- CDC-ACM ignores it (see _is_usb_cdc) --
-    # but pymavlink wants a number.
-    ("/dev/tty.usbmodem*", 115200),
-    ("/dev/ttyACM*", 115200),
-    # A telemetry radio: the hub's link to an airborne aircraft.
-    ("/dev/tty.usbserial*", DEFAULT_SERIAL_BAUD),
-    ("/dev/ttyUSB*", DEFAULT_SERIAL_BAUD),
-    # A radio wired to a Raspberry Pi's GPIO UART. Pi OS points this symlink at
-    # whichever UART is on the header; elsewhere it does not exist and costs
-    # nothing. Without it, `auto` would never find the Pi's typical field setup.
-    ("/dev/serial0", DEFAULT_SERIAL_BAUD),
-)
-NET_CANDIDATES = (
-    "udpin:0.0.0.0:14550",   # PX4's GCS target (SITL, HITL, and mavlink-router)
-    "tcp:127.0.0.1:5760",    # PX4 SITL's direct TCP server
-)
-PROBE_SERIAL_S = 2.0   # a device that is there answers within one heartbeat period
-PROBE_NET_S = 3.0      # UDP has no handshake: give SITL a moment to send
-
-
-def device_in_use(dev: str, proc_root: str = "/proc") -> bool:
-    """Does another process hold `dev` open? Linux only, and only as far as we
-    may read other processes' fd tables: unknown counts as free, which is the
-    behaviour this replaced.
-
-    The probe opens a candidate, writes a heartbeat into it and reads from it.
-    On a HITL bench the Pixhawk's USB port belongs to the JSBSim bridge, and a
-    probe of it steals bytes from the bridge's HIL stream -- then, finding a
-    heartbeat, gs keeps the port and competes for every byte from then on.
-    thror's launcher pins `--mavlink` for exactly this reason; `auto`, which
-    the hub CLI defaults to, did not know."""
-    try:
-        target = os.path.realpath(dev)
-        pids = [d for d in os.listdir(proc_root) if d.isdigit()]
-    except OSError:
-        return False
-    me = str(os.getpid())
-    for pid in pids:
-        if pid == me:
-            continue
-        fd_dir = os.path.join(proc_root, pid, "fd")
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue            # gone, or not ours to read
-        for fd in fds:
-            try:
-                if os.path.realpath(os.path.join(fd_dir, fd)) == target:
-                    return True
-            except OSError:
-                continue
-    return False
-
-
-SERIAL_BY_ID_DIR = "/dev/serial/by-id"
-
-
-def stable_device_path(dev: str, by_id_dir: str | None = None) -> str:
-    """The /dev/serial/by-id name of `dev`, if udev made one; else `dev`.
-
-    A kernel name is an enumeration order, not an identity: a USB reset -- a
-    brown-out, a loose cable -- brings the Pixhawk back as /dev/ttyACM1 while
-    gs remembers ttyACM0, so the reopen's "retry the link that was working"
-    (see _reopen_endpoint) looked for a node that was gone and fell back to a
-    full re-probe. The by-id name is made from the device's own USB serial
-    number and follows it across re-enumeration."""
-    by_id_dir = by_id_dir or SERIAL_BY_ID_DIR
-    try:
-        target = os.path.realpath(dev)
-        names = sorted(os.listdir(by_id_dir))
-    except OSError:
-        return dev
-    for name in names:
-        link = os.path.join(by_id_dir, name)
-        try:
-            if os.path.realpath(link) == target:
-                return link
-        except OSError:
-            continue
-    return dev
-
-
-def candidate_endpoints() -> list[str]:
-    """Endpoints to probe, most specific first. Only serial devices that exist
-    are listed, so an absent radio costs nothing; one another process holds
-    open is skipped (see device_in_use). Each is named by its stable path
-    (see stable_device_path)."""
-    out: list[str] = []
-    seen: set[str] = set()
-    for pattern, baud in SERIAL_CANDIDATES:
-        for dev in sorted(glob.glob(pattern)):
-            real = os.path.realpath(dev)
-            if real in seen:
-                continue            # /dev/serial0 is a link to a UART listed already
-            seen.add(real)
-            if device_in_use(dev):
-                print(f"[gs] autodetect: {dev} is open in another process; not probing it")
-                continue
-            out.append(f"serial:{stable_device_path(dev)}:{baud}")
-    out.extend(NET_CANDIDATES)
-    return out
-
-
-def probe_endpoint(endpoint: str, timeout_s: float) -> bool:
-    """True if an AUTOPILOT heartbeats on this endpoint within the window.
-
-    Sends one GCS heartbeat first: harmless on serial, and it is what makes a
-    `udpout`/TCP peer start streaming at all. The autopilot check is the same
-    one _on_mav uses, so a second ground station on the wire -- or gs's own
-    heartbeat echoed back by a router -- is never mistaken for a vehicle."""
-    conn = None
-    try:
-        conn = open_connection(endpoint)
-        m = mavutil.mavlink
-        try:
-            conn.mav.heartbeat_send(m.MAV_TYPE_GCS, m.MAV_AUTOPILOT_INVALID, 0, 0,
-                                    m.MAV_STATE_ACTIVE)
-        except Exception:
-            pass  # udpin has no peer to send to yet; that is fine
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            msg = conn.recv_match(type="HEARTBEAT", blocking=True, timeout=0.25)
-            if msg is None:
-                continue
-            if msg.type == m.MAV_TYPE_GCS or msg.autopilot == m.MAV_AUTOPILOT_INVALID:
-                continue
-            print(f"[gs] autodetect: autopilot found on {endpoint} "
-                  f"(sysid {msg.get_srcSystem()})")
-            return True
-        return False
-    except Exception as exc:
-        print(f"[gs] autodetect: {endpoint} unusable ({exc})")
-        return False
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
-def detect_endpoint(candidates: list[str] | None = None,
-                    on_probe: Any = None) -> str | None:
-    """Probe every candidate once; return the first that has an autopilot on it.
-    `on_probe` is called before each probe (the watchdog's beat: a full sweep
-    can outlast its stall window, one probe cannot)."""
-    for endpoint in candidates if candidates is not None else candidate_endpoints():
-        if on_probe is not None:
-            on_probe()
-        window = PROBE_NET_S if endpoint.startswith(("udp", "tcp")) else PROBE_SERIAL_S
-        if probe_endpoint(endpoint, window):
-            return endpoint
-    return None
-
-
 # A USB CDC-ACM device -- which is what a flight controller plugged into a
 # laptop is, on the bench and in HITL -- ignores the baud rate entirely. Line
 # coding is a no-op over USB: both ends accept whatever number is set and move
 # data at bus speed, megabytes per second.
 #
 # Treating the number as real is not a small error. MEASURED on the pre-fix
-# code: `/dev/tty.usbmodem14201` (the macOS name, which autodetect finds) fell
+# code: `/dev/tty.usbmodem14201` (the macOS name) fell
 # through to the 57600 default and came out at 3456 B/s -- the same budget as a
 # SiK radio -- so gs asked for 1.9 Hz actuator output and switched the param
 # fetch to the paced walk. On the link where everything should be at full rate,
@@ -1291,42 +1109,51 @@ def surfaces_pct(channels: dict, value) -> dict:
     return {"aileron": aileron, "elevator": mean("elevator"), "rudder": mean("rudder")}
 
 
-# The commanded-path overlay's fields, as one group: they are accepted or
-# refused together, because a target latitude from one source and a longitude
-# from another is a point that exists nowhere.
-_TARGET_KEYS = ("targetLat", "targetLon", "targetAlt")
-
-# Keys the flightlink JSON feed may set directly (already lat/lon-projected).
-JSON_KEYS = {
-    "lat", "lon", "alt", "roll", "pitch", "yaw", "airspeed", "groundspeed",
-    "heading", "throttle", "elevator", "aileron", "rudder",
-    "voltage", "current", "batteryRemaining", "armed", "mode",
+# ONE OWNER PER FRAME KEY. A value an operator reads comes from one declared
+# source, always: either the vehicle's MAVLink, or the simulator's flightlink
+# JSON feed. This set is the whole table: the keys below are the feed's, and
+# every other key in the frame is MAVLink's (docs/ws-contract.md, "One owner per
+# key"). Nothing is arbitrated at run time. gs used to hand the battery and the
+# target from one source to the other on freshness timers, and all of flight
+# state to the feed until a vehicle was seen, so a number changed source with
+# nothing on screen saying so.
+#
+# The feed owns exactly what MAVLink has no carrier for.
+FEED_KEYS = frozenset({
+    # The simulator's solar and power model, and its propeller.
     "genW", "loadW", "propW", "motorCurrent", "motorRpm", "irradiance", "sunEpochMs",
-    "targetLat", "targetLon", "targetAlt",
-    # Course over ground, straight from the FDM's inertial velocity. Far better
-    # than differencing position fixes (that path is what fabricated 8.6 m/s of
-    # wind out of GPS noise), so the console prefers it when present.
+    # Course over ground, straight from the FDM's inertial velocity.
     "trackDeg",
-    # The sim's MODELLED wind (NED m/s, direction the air moves toward). Sim-only;
-    # no MAVLink carrier.
+    # The sim's MODELLED wind (NED m/s, direction the air moves toward).
     #
     # DO NOT DISPLAY THIS AS THE WIND. It is the environment model's intent, not
-    # what the airframe experienced. In the px4_autopilot rig they are different
-    # things: environment.py models wind with shear and turbulence, but nothing
-    # sets JSBSim's atmosphere/wind-* properties, so the aerodynamics never see
-    # it. MEASURED on a live flight — this feed said 6.21 m/s while PX4's EKF2,
-    # which only knows what the airframe actually flew in, said 0.14 m/s with a
-    # 0.28 sigma. A 6 m/s phantom.
-    #
-    # The wind the operator is shown comes from WIND_COV and nowhere else. These
-    # are kept only so the two can be COMPARED — a nonzero gap means the sim's
-    # wind is not reaching the FDM, which is a sim-configuration bug worth
-    # seeing, not a reading to put on the HUD.
+    # what the airframe experienced. MEASURED on a live flight: this feed said
+    # 6.21 m/s while PX4's EKF2, which only knows what the airframe actually
+    # flew in, said 0.14 m/s. The wind the operator is shown comes from WIND_COV
+    # and nowhere else; these are kept so the two can be COMPARED.
     "windN", "windE", "windD",
     # What someone standing outside would SEE (SCENE_KEYS): the aircraft where
     # it really is, the daylight, the cloud.
     "truthLat", "truthLon", "truthAlt", "daylight", "cloudCover",
-}
+})
+# Keys a feed has sent that are MAVLink's. They are ignored, and gs says so once
+# per key per session (_apply_json), because a sender still writing them
+# believes it is driving a readout that it is not.
+#   battery: BATTERY_STATUS is what the vehicle itself believes and what flight
+#     uses. In simulation the simulator gives PX4 its modelled pack and PX4
+#     reports it like any battery (id 255, SIMULATED_BATTERY_ID).
+#   target: POSITION_TARGET_GLOBAL_INT, the point PX4 is actually tracking.
+#   flight state: PX4's own estimate and mode. AircraftSim's feed never sent it.
+FEED_REFUSED_KEYS = frozenset({
+    "voltage", "current", "batteryRemaining",
+    "targetLat", "targetLon", "targetAlt",
+    "lat", "lon", "alt", "roll", "pitch", "yaw", "airspeed", "groundspeed",
+    "heading", "throttle", "elevator", "aileron", "rudder", "armed", "mode",
+})
+# BATTERY_STATUS.id of the battery that is not a real pack: PX4 sends id - 1,
+# and the simulator's modelled pack is PX4's battery 0. Real packs are their
+# CAN node id - 1.
+SIMULATED_BATTERY_ID = 255
 
 # The JSON feed is an UNAUTHENTICATED UDP socket. The command websocket has a
 # token because, as _serve says, the hub runs an open WiFi on a flight line and
@@ -1336,29 +1163,12 @@ JSON_KEYS = {
 # every console (measured: a single packet took the frame from ~1 kB to 200 kB,
 # i.e. 5 MB/s per client). Values are now checked before they are believed.
 #
-# A locked autopilot already owns flight state (see _json_owns), but voltage,
-# current and batteryRemaining stay feed-owned even in flight because PX4
-# SITL's BATTERY_STATUS is a dummy -- so these checks are the only thing
-# standing between a stray packet and the battery readout an operator uses to
-# decide whether to come home.
-_JSON_BOOL_KEYS = frozenset({"armed"})
-_JSON_STR_KEYS = frozenset({"mode"})
-JSON_STR_MAX = 64            # PX4's longest mode name is nowhere near this
+# What the feed owns includes the scene every console draws and the solar
+# figures, so these checks stand between a stray packet and the display.
 # Physically meaningful bounds. Anything outside is a bad sender, not a reading:
 # a mission upload of lat=500 already overflows int32 on the MAVLink side.
 _JSON_RANGES: dict[str, tuple[float, float]] = {
-    "lat": (-90.0, 90.0),
-    "lon": (-180.0, 180.0),
-    "targetLat": (-90.0, 90.0),
-    "targetLon": (-180.0, 180.0),
-    "roll": (-720.0, 720.0),
-    "pitch": (-720.0, 720.0),
-    "yaw": (-720.0, 720.0),
-    "heading": (-720.0, 720.0),
     "trackDeg": (-720.0, 720.0),
-    "batteryRemaining": (0.0, 100.0),
-    "voltage": (0.0, 1000.0),
-    "current": (-1000.0, 1000.0),
     # An epoch in ms is ~1.8e12, past the 1e12 default bound, so the sim's sun
     # clock was refused on every frame of every HITL run on thror ("unusable
     # values for sunEpochMs ... Said once") and the console's globe fell back
@@ -1440,15 +1250,12 @@ def param_echo_matches(echoed: float, sent: float) -> bool:
 
 
 def json_value_ok(key: str, v: Any) -> bool:
-    """Is `v` a believable value for telemetry key `key`?
+    """Is `v` a believable value for feed key `key`? Every FEED_KEYS value is
+    a number.
 
     Deliberately strict about type: `bool` is a subclass of `int` in Python, so
     a numeric key must reject `True` explicitly or `{"alt": true}` becomes an
     altitude of 1 m."""
-    if key in _JSON_BOOL_KEYS:
-        return isinstance(v, bool)
-    if key in _JSON_STR_KEYS:
-        return isinstance(v, str) and 0 < len(v) <= JSON_STR_MAX
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return False
     try:
@@ -1469,40 +1276,6 @@ def json_value_ok(key: str, v: Any) -> bool:
     lo, hi = _JSON_RANGES.get(key, (-1e12, 1e12))
     return lo <= float(v) <= hi
 
-# Of those, the keys the JSON feed owns EVEN WHEN A REAL AUTOPILOT IS ON THE
-# LINK (H4). The feed is documented as the sim's no-PX4 path, but nothing
-# enforced that: in HITL both are live and `_json_loop` wrote lat/lon/alt/
-# attitude/mode/armed straight over whatever MAVLink had just put there, with no
-# TTL and no arbitration. The two sources then interleave at their own rates and
-# the aircraft jitters between the autopilot's estimate and the sim's truth --
-# and `armed`/`mode` from the sim can contradict the autopilot the operator is
-# commanding, which is a GCS lying about the state of the vehicle.
-#
-# So: once a vehicle is locked, MAVLink owns flight state, full stop. JSON keeps
-# only what MAVLink has no carrier for (the solar/power model, the sim's
-# modelled wind) plus the two PX4 SITL fakes that the existing TTL arbitration
-# already hands to it. With no vehicle locked -- the genuine no-PX4 rig -- JSON
-# owns everything, exactly as before.
-JSON_ONLY_KEYS = {
-    # No MAVLink carrier at all: the solar/power model, the sim's propeller speed
-    # and its own wind.
-    "genW", "loadW", "propW", "motorCurrent", "motorRpm", "irradiance", "sunEpochMs",
-    "windN", "windE", "windD",
-    # The scene: no MAVLink carrier, and nothing to arbitrate (see SCENE_KEYS).
-    "truthLat", "truthLon", "truthAlt", "daylight", "cloudCover",
-    # The feed's battery, over PX4's. MEASURED 2026-11-11: PX4 SITL reported
-    # its own simulated battery (16.2 V, flat) because AircraftSim injected the
-    # pack from sysid 100, which PX4 drops. AircraftSim now injects it as the
-    # vehicle's battery component and turns PX4's simulator off, and PX4 then
-    # reports the pack (measured: 25.2 V, current following the throttle). Kept
-    # here until the same is seen on the HITL board, whose battery comes from
-    # its power ADC; once it is, PX4 is the one battery path flight also uses.
-    "voltage", "current", "batteryRemaining",
-    # Already TTL-arbitrated against POSITION_TARGET_GLOBAL_INT in _on_mav_state.
-    "targetLat", "targetLon", "targetAlt",
-}
-
-
 # A crew drilling against a sim is told what it would know in the air, and no
 # more. That comes by two channels:
 #
@@ -1520,7 +1293,7 @@ JSON_ONLY_KEYS = {
 #
 # The commander, who plants the faults, gets everything. Take a key out of
 # SIM_TRUTH_KEYS once the aircraft carries a sensor that sends it; both sets
-# are the sim's side channel (JSON_ONLY_KEYS), never anything PX4 reports.
+# are the sim's side channel (FEED_KEYS), never anything PX4 reports.
 SIM_TRUTH_KEYS = frozenset({
     "windN", "windE", "windD",            # the sim's modelled wind
     "irradiance",                         # no irradiance sensor on board
@@ -1624,7 +1397,7 @@ def dumps(obj: Any) -> str:
 class Bridge:
     def __init__(
         self,
-        mavlink_endpoint: str = "udpin:0.0.0.0:14550",
+        mavlink_endpoint: str | None = None,
         json_port: int = 14555,
         json_host: str = "0.0.0.0",
         ws_host: str = "0.0.0.0",
@@ -1641,6 +1414,11 @@ class Bridge:
         practice: bool = False,
         sim_api: str = "http://127.0.0.1:8765",
     ) -> None:
+        # The one link this daemon talks to the vehicle on, as its operator
+        # declared it. Opened as given and reopened as given; never searched
+        # for (endpoint.py). None serves a replay, which has no link.
+        if mavlink_endpoint == _endpoint.AUTO:
+            raise ValueError(_endpoint.usage(mavlink_endpoint))
         self.mavlink_endpoint = mavlink_endpoint
         self.json_port = json_port
         # The JSON feed takes no token, so WHERE it listens is the only
@@ -1655,6 +1433,8 @@ class Bridge:
         # drown the console.
         self.json_rejected = 0
         self._json_reject_reported = False
+        # FEED_REFUSED_KEYS the feed has sent, each said once. See _apply_json.
+        self._feed_refused: set[str] = set()
         self.ws_host = ws_host
         self.ws_port = ws_port
         self.baud = baud
@@ -1710,17 +1490,20 @@ class Bridge:
         # PX4's MAVLink was dead and the console re-drew the same frozen position —
         # a GCS showing a stale aircraft as live, which is the worst failure it has.
         self.last_mav_at = 0
-        self._opened_at_ms = 0      # when the current transport opened; see _reopen_endpoint
         self.last_json_at = 0
 
-        # Source-arbitration / stream-health bookkeeping (mirrors the TS bridge).
+        # Stream-health bookkeeping.
         self._last_pos_boot_ms = -1
-        # When PX4's own POSITION_TARGET_GLOBAL_INT last arrived and was usable.
-        # While this is fresh, the JSON feed's target is ignored.
-        self._mav_target_at = 0
-        self._json_battery_at = 0
-        # Each pack PX4 reports, by BATTERY_STATUS.id: (V, A charge-positive, %).
+        # Each battery PX4 reports, by BATTERY_STATUS.id: (V, A charge-positive, %).
         self._packs: dict[int, tuple] = {}
+        # Each pack's own BMS status, and the events its changes make (packs.py).
+        # Events are made under the lock and said after it; see _on_mav_protocol.
+        self._pack_watch = _bms.PackWatch()
+        self._pack_events: list[dict[str, Any]] = []
+        self._pack_strangers: set[int] = set()     # array ids outside the pack range, said once
+        # Request id -> what was asked, so a refusal in the event log names it.
+        # Asyncio thread only; bounded (ASKED_MAX), since not every request is answered.
+        self._asked: dict[Any, str] = {}
         self._last_target_at = 0
         self._last_req_at: dict[int, int] = {}
         # Attempts per message id, for the backoff in _request_message.
@@ -1831,10 +1614,7 @@ class Bridge:
         # the operator saying what is really downstream. It also survives a
         # reopen, which a derived value must not.
         self._budget_pin = budget_bps
-        self.link_budget_bps = budget_bps or link_budget_bps(mavlink_endpoint, baud)
-        # The endpoint actually opened (differs from mavlink_endpoint under
-        # `auto`, and can change across a reopen).
-        self.active_endpoint = mavlink_endpoint
+        self.link_budget_bps = budget_bps or link_budget_bps(mavlink_endpoint or "", baud)
         self.handler_errors = 0                        # diagnostics: swallowed handler exceptions
         self._write_failures = 0                       # consecutive; see SERIAL_WRITE_TIMEOUT_S
         self.write_failures = 0                        # diagnostics: total
@@ -1929,17 +1709,19 @@ class Bridge:
         self._forget_output_map()   # ...and wire its outputs differently
         self._trim_at.clear()       # the new link is back on PX4's defaults
         self._trim_tries.clear()
-        # `_vehicle` and `_src_at` are read by the OTHER threads -- the broadcast
-        # loop copies `_src_at`, and `_apply_json` consults `_vehicle` to decide
-        # whether the JSON feed still owns flight state -- and every other access
-        # to them takes this lock. These two writes did not, which is how the
-        # JSON feed could see "no vehicle locked" mid-flight on every reconnect
-        # and accept position and armed state from an unauthenticated packet.
+        # `_vehicle` and `_src_at` are read by the OTHER threads (the broadcast
+        # loop copies `_src_at`), and every other access to them takes this lock.
         with self._lock:
             self._vehicle = None
             self._src_at.clear()    # the new link's streams have their own ages
             self._mppt.clear()      # ...and the next vehicle its own MPPTs
             self._packs.clear()     # ...and its own packs
+            self.latest.pop("batterySource", None)
+            for node in self._pack_watch.packs:
+                for k in _bms.frame_keys(node, self._pack_watch.packs[node]):
+                    self.latest.pop(k, None)
+            self._pack_watch.clear()
+            self._pack_events.clear()
             for slot in range(1, MPPT_SLOTS + 1):
                 for k in MPPT_KEYS:
                     self.latest.pop(f"mppt{slot}{k}", None)
@@ -1954,72 +1736,38 @@ class Bridge:
         if self._events_source == "vehicle":
             self._events_source = "previous vehicle"
 
-    def _resolve_endpoint(self) -> str | None:
-        """The endpoint to open. With `auto`, probe for one; the result is
-        re-resolved on every reopen, so unplugging the USB cable and bringing up
-        the radio instead is a hardware action, not a restart."""
-        if self.mavlink_endpoint != AUTODETECT:
-            return self.mavlink_endpoint
-        found = detect_endpoint(on_probe=lambda: self.watchdog.beat("mav"))
-        if found is None:
-            # Nothing on the wire yet -- which is the normal state while the
-            # aircraft is still powering up. Fall back to the UDP port PX4 and
-            # mavlink-router both default to, and keep listening there: a daemon
-            # that exits because the vehicle was not ready is useless on a hub
-            # that boots with the plane.
-            print("[gs] autodetect: nothing heartbeating yet; "
-                  f"listening on {NET_CANDIDATES[0]} and re-probing on reopen")
-            return NET_CANDIDATES[0]
-        return found
-
-    def _reopen_endpoint(self) -> str | None:
-        """Under `auto`, the endpoint a reopen should try BEFORE re-probing.
-
-        A reopen re-ran the whole probe: 2 s per serial device (and a Pi always
-        has /dev/serial0) plus 3 s per network port, ~10 s in which gs sends PX4
-        no GCS heartbeat -- past COM_DL_LOSS_T's 10 s default, so a burst of
-        recv errors on a healthy radio could itself trip the data-link-loss
-        failsafe. The link that was just working is the best candidate, so it
-        goes first, on two conditions: it delivered data since it was opened
-        (a dead device must not be retried forever ahead of a live one), and
-        its device node still exists (unplugging the USB for the radio is
-        still a hardware action, not a restart)."""
-        last = self.active_endpoint
-        if (self.mavlink_endpoint != AUTODETECT or not last or last == AUTODETECT
-                or self.last_mav_at <= self._opened_at_ms):
-            return None
-        dev = next((part for part in last.split(":") if part.startswith("/")), None)
-        if dev is not None and not os.path.exists(dev):
-            return None
-        return last
-
     def _open_with_retry(self) -> Any:
-        """Open the transport, retrying with backoff. A serial device that is not
-        plugged in yet, or a TCP peer that is not up, must not kill the daemon."""
+        """Open the DECLARED endpoint, retrying with backoff: the same one every
+        time, first open and reopen alike. A serial device that is not plugged
+        in yet, or a TCP peer that is not up, must not kill the daemon; a
+        serial port another process holds is not opened at all (endpoint.py),
+        and consoles are told why the link is down."""
         delay = LINK_REOPEN_MIN_S
-        preferred = self._reopen_endpoint()
+        endpoint = self.mavlink_endpoint
+        refused = None
         while True:
             self.watchdog.beat("mav")
-            endpoint, preferred = (preferred or self._resolve_endpoint()), None
             try:
+                why = _endpoint.refusal(endpoint)
+                if why is not None:
+                    if why != refused:
+                        refused = why
+                        self._say(3, why)
+                    raise OSError("refused")
                 conn = open_connection(endpoint, self.baud)
             except Exception as exc:
+                self.watchdog.beat("mav")   # the holder check can take seconds
                 print(f"[gs] mavlink open failed ({exc}); retrying in {delay:.0f}s")
                 time.sleep(delay)
                 delay = min(delay * 2, LINK_REOPEN_MAX_S)
                 continue
             self._write_failures = 0
             self._record_sends(conn)
-            # The link budget follows the transport we actually got, not the one
-            # configured -- under `auto` they are only known now, and asking a
-            # 57600 radio for 25 Hz is the fault H2 fixed.
             self._on_reopen()
-            self.active_endpoint = endpoint
-            self._opened_at_ms = _mono_ms()
-            if self._budget_pin is None:
-                self.link_budget_bps = link_budget_bps(endpoint, self.baud)
             print(f"[gs] listening for MAVLink on {endpoint} "
                   f"({self.link_budget_bps:.0f} B/s budget)")
+            self._record("link", text=f"opened {endpoint}", endpoint=endpoint,
+                         reopens=self.link_reopens)
             return conn
 
     def _record_sends(self, conn: Any) -> None:
@@ -2126,6 +1874,7 @@ class Bridge:
                 self._service_misc(conn)
                 self._service_missions(conn)
                 self._service_event_metadata(conn)
+                self._service_packs()
                 # A chunked status message whose last chunk was lost would
                 # otherwise sit in the buffer forever; the operator gets what
                 # arrived, marked as partial. See _on_statustext.
@@ -2223,12 +1972,28 @@ class Bridge:
             loop.call_soon_threadsafe(
                 self._emit_ack, {"id": cid, "ok": ok, "result": result, "text": text, "final": final})
 
+    # --- the session's event log (flightlog.py write_event) -------------------
+    def _record(self, kind: str, **fields: Any) -> None:
+        if self.flight_log is not None:
+            self.flight_log.write_event(kind, **fields)
+
+    def _say(self, severity: int, text: str) -> None:
+        """Something gs itself has to tell the operator: the daemon's log, every
+        console, and (through _broadcast) the event log."""
+        print(f"[gs] {text}")
+        self._broadcast({"type": "statustext", "severity": severity,
+                         "text": f"gs: {text}", "t": _now_ms()})
+
     # --- broadcast helper (mav thread -> all clients) ------------------------
     def _broadcast(self, obj: dict[str, Any]) -> None:
         """Fan a message to every client from the mav thread (schedules the actual
         send on the asyncio loop, which owns the websockets)."""
         if obj.get("type") == "fence":
             self._last_fence = obj
+        if obj.get("type") == "statustext":
+            # Every status text is saved, whoever is or is not connected.
+            self._record("pack" if obj.get("source") == "pack" else "statustext",
+                         **{k: v for k, v in obj.items() if k not in ("type", "t")})
         loop = self._loop
         if loop is not None:
             loop.call_soon_threadsafe(self._do_broadcast, dumps(obj), obj.get("type", "event"))
@@ -3120,6 +2885,8 @@ class Bridge:
             if self._vehicle is None:
                 self._vehicle = src
                 print(f"[gs] vehicle locked: sysid {src[0]} compid {src[1]}")
+                self._record("link", text=f"vehicle locked: sysid {src[0]} compid {src[1]}",
+                             endpoint=self.mavlink_endpoint, sysid=src[0], compid=src[1])
         if self._vehicle is not None and src != self._vehicle:
             return  # a companion / second autopilot: never let it overwrite our state
         # A stream that arrives has answered the question, so its backoff starts
@@ -3138,6 +2905,7 @@ class Bridge:
         with self._lock:
             self.last_mav_at = now
             self._on_mav_state(now, t, msg)
+        self._say_pack_events()
         self._on_mav_protocol(conn, now, t, msg)
 
     def _note_boot_ms(self, boot: int) -> bool:
@@ -3277,9 +3045,8 @@ class Bridge:
                 L["loadFactor"] = n if prev is None else prev + LOAD_FACTOR_ALPHA * (n - prev)
 
         elif t == "POSITION_TARGET_GLOBAL_INT":
-            # PX4's setpoint is the authority: this is the point the autopilot is
-            # actually tracking. It no longer yields to the sim's JSON target,
-            # which is projected about a different origin (TARGET_SOURCE_TTL_MS).
+            # The one owner of the target keys: the point the autopilot is
+            # actually tracking.
             self._last_target_at = now  # stream alive; hold off re-requesting
 
             # Two checks that were missing, and whose absence put the commanded
@@ -3305,7 +3072,6 @@ class Bridge:
                 L.pop("targetAltFrame", None)
                 return
 
-            self._mav_target_at = now   # a usable setpoint: JSON stands down
             L["targetLat"] = msg.lat_int / 1e7
             L["targetLon"] = msg.lon_int / 1e7
             L["targetAlt"] = msg.alt
@@ -3328,11 +3094,6 @@ class Bridge:
                 L["heading"] = msg.heading
 
         elif t == "BATTERY_STATUS":
-            # Yield to the sim/HW battery when its JSON feed is fresh -- PX4's
-            # simulated BATTERY_STATUS is a static dummy that would clobber it.
-            # See JSON_ONLY_KEYS.
-            if now - self._json_battery_at < BATTERY_SOURCE_TTL_MS:
-                return
             # One message per pack (BATTERY_STATUS.id), each replacing its pack
             # whole: PX4 reports a pack that went quiet with nothing measured, and
             # it then leaves the bus's numbers. Packs in parallel are one bus: mean
@@ -3347,7 +3108,13 @@ class Bridge:
                 # un-negated, "Net amps" flipped sign whenever the source changed.
                 None if msg.current_battery == -1 else -msg.current_battery / 100.0,
                 None if msg.battery_remaining == -1 else msg.battery_remaining)
-            volts, amps, left = ([p[i] for p in self._packs.values() if p[i] is not None]
+            # Real packs are the bus. The simulator's battery (id 255) is shown
+            # only when no real pack has been reported on this link, and the
+            # frame says which it is: once a real pack is known the source does
+            # not go back, whatever goes quiet.
+            real = [p for i, p in self._packs.items() if i != SIMULATED_BATTERY_ID]
+            L["batterySource"] = "packs" if real else "simulated"
+            volts, amps, left = ([p[i] for p in real or self._packs.values() if p[i] is not None]
                                  for i in range(3))
             if volts:
                 L["voltage"] = round(sum(volts) / len(volts), 3)
@@ -3357,9 +3124,23 @@ class Bridge:
                 L["batteryRemaining"] = round(sum(left) / len(left))
 
         elif t == "DEBUG_FLOAT_ARRAY":
+            if msg.name == _bms.ARRAY_NAME:
+                # One battery pack's own BMS status. See packs.py.
+                node, status = msg.array_id, _bms.decode(msg.data)
+                if status is None:
+                    return          # a layout older than this reads: not guessed at
+                if not _bms.NODE_FIRST <= node <= _bms.NODE_LAST:
+                    if node not in self._pack_strangers:
+                        self._pack_strangers.add(node)
+                        print(f"[gs] ignoring a BMS array from node {node}: packs are nodes "
+                              f"{_bms.NODE_FIRST}..{_bms.NODE_LAST}. Said once.")
+                    return
+                self._pack_events += self._pack_watch.heard(node, status, now, bool(L.get("armed")))
+                L.update(_bms.frame_keys(node, status))
+                self._src_at[f"pack{_bms.unit_of(node)}"] = now
+                return
             # One Packet Digital MPPT, as PX4 heard it on DroneCAN. See
-            # MPPT_ARRAY_NAME. PX4 sends its BMS on the same message under
-            # another name, which is not read here.
+            # MPPT_ARRAY_NAME.
             d = msg.data
             if msg.name != MPPT_ARRAY_NAME or not d[0] >= MPPT_LAYOUT_VERSION:
                 return
@@ -3568,6 +3349,22 @@ class Bridge:
         for sid in [k for k, r in self._text_runs.items()
                     if now - r["at"] >= STATUSTEXT_RUN_TIMEOUT_MS]:
             self._flush_text_run(sid)
+
+    def _say_pack_events(self) -> None:
+        """Send what the packs' changes made, outside the lock they were made under."""
+        events, self._pack_events = self._pack_events, []
+        for ev in events:
+            print(f"[gs] {ev['what']} Now: {ev['now']} Do: {ev['do']}")
+            self._broadcast(_bms.statustext(ev, _now_ms()))
+
+    def _service_packs(self) -> None:
+        """A pack that stopped reporting says so by saying nothing, so this runs
+        on the loop's own turn rather than on a message."""
+        now = _mono_ms()
+        with self._lock:
+            fresh = bool(self.last_mav_at) and now - self.last_mav_at < STREAM_STALE_MS
+            self._pack_events += self._pack_watch.silent(now, fresh)
+        self._say_pack_events()
 
     def _emit_statustext(self, severity: int, text: str) -> None:
         # `now` in the caller is monotonic (a duration clock); a statustext
@@ -3933,14 +3730,14 @@ class Bridge:
                 self._request_message(conn, tsys, tcomp, MSG_HIGHRES_IMU, hz_max=LOAD_FACTOR_HZ)
 
 
-    # --- JSON ingest (flightlink / no-PX4 path) ------------------------------
+    # --- JSON ingest (the simulator's feed: FEED_KEYS) ------------------------
     def _json_loop(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((self.json_host, self.json_port))
         except OSError as exc:
-            # The JSON feed is the sim's optional no-PX4 path. Losing it must not
+            # The JSON feed is the simulator's optional side channel. Losing it must not
             # look like a crash, and must not stop MAVLink telemetry.
             print(f"[gs] JSON telemetry disabled: cannot bind udp:{self.json_port} ({exc}). "
                   f"Another gs instance? Use --json-port to pick another.")
@@ -3975,13 +3772,11 @@ class Bridge:
                           "dropping it and carrying on (said once)")
 
     def _apply_json(self, obj: dict[str, Any]) -> None:
-        """Fold one JSON telemetry frame into `latest`, ownership rules and all.
+        """Fold one JSON feed frame into `latest`: the keys the feed owns
+        (FEED_KEYS), checked, and nothing else.
 
-        Lifted out of the socket loop so that replaying a recorded flight can
-        use exactly this, rather than a second implementation of the same
-        arbitration that would drift from it. A replay whose ownership rules
-        differed from the live ones would be showing a flight that never
-        happened, which is worse than having no replay at all."""
+        Lifted out of the socket loop so that replaying a recorded flight uses
+        exactly this rule rather than a second copy that would drift from it."""
         now = _mono_ms()
         # Validate BEFORE believing any of it, and before the frame counts as
         # evidence of a live link. `last_json_at` was set unconditionally at the
@@ -3990,51 +3785,28 @@ class Bridge:
         # position and armed state -- when no aircraft existed at all. A frame
         # that carries nothing believable is not a telemetry frame.
         good = {k: v for k, v in obj.items()
-                if k in JSON_KEYS and v is not None and json_value_ok(k, v)}
+                if k in FEED_KEYS and v is not None and json_value_ok(k, v)}
         rejected = sum(1 for k, v in obj.items()
-                       if k in JSON_KEYS and v is not None and k not in good)
+                       if k in FEED_KEYS and v is not None and k not in good)
         if rejected:
             self.json_rejected += rejected
             if not self._json_reject_reported:
                 self._json_reject_reported = True
-                bad = sorted(k for k in obj if k in JSON_KEYS and k not in good
+                bad = sorted(k for k in obj if k in FEED_KEYS and k not in good
                              and obj[k] is not None)
                 print(f"[gs] JSON feed sent unusable values for {', '.join(bad)} "
                       f"(wrong type or out of range); ignoring them. Said once.")
+        refused = sorted(k for k in obj if k in FEED_REFUSED_KEYS and k not in self._feed_refused)
+        if refused:
+            self._feed_refused.update(refused)
+            self._say(4, f"the simulator's JSON feed sent {', '.join(refused)}. Those are read "
+                         "from the vehicle's MAVLink and nowhere else (one owner per value), "
+                         "so the feed's copy is ignored. Said once per key.")
         if not good:
             return
         with self._lock:
             self.last_json_at = now
-            # PX4 owns the setpoint whenever it is streaming one; the sim's
-            # own target is projected about a different origin and would drag
-            # the commanded path off by that difference.
-            mav_owns_target = (now - self._mav_target_at) < TARGET_SOURCE_TTL_MS
-            for k, v in good.items():
-                # Two independent gates, and neither subsumes the other.
-                # `mav_owns_target` is PX4's claim on the commanded-path
-                # overlay while it is streaming one (it measured 2310 m of
-                # error when the sim won that argument). `_json_owns` is the
-                # broader rule that a locked autopilot owns flight state at
-                # all, which the target keys are deliberately NOT part of --
-                # they stay JSON-ownable so a flightdyn-only run, where no
-                # vehicle ever locks, still draws the overlay.
-                if mav_owns_target and k in _TARGET_KEYS:
-                    continue
-                if not self._json_owns(k):
-                    continue
-                self.latest[k] = v
-                if k == "targetAlt":
-                    # The feed does not say what its altitude is measured from.
-                    self.latest.pop("targetAltFrame", None)
-            if good.get("targetLat") is not None and not mav_owns_target:
-                # The setpoint stream is alive from SOME source, so hold off
-                # re-requesting message 87. (A `_json_target_at` was kept
-                # here too, as the JSON feed's claim on the overlay -- but
-                # its only reader was the yield-to-JSON branch that PX4
-                # ownership replaced, so the writes outlived the read.)
-                self._last_target_at = now
-            if any(good.get(k) is not None for k in ("voltage", "current", "batteryRemaining")):
-                self._json_battery_at = now
+            self.latest.update(good)
 
     def status(self) -> dict[str, Any]:
         """A snapshot of what this daemon currently believes.
@@ -4049,14 +3821,16 @@ class Bridge:
         return {
             "type": "status",
             # --- what gs decided about the link ---------------------------
-            "endpoint": self.active_endpoint,
-            "configuredEndpoint": self.mavlink_endpoint,
+            # The declared endpoint: gs opens this one and no other.
+            "endpoint": self.mavlink_endpoint,
             "linkBudgetBps": round(self.link_budget_bps),
             "linkBudgetPinned": self._budget_pin is not None,
             "paramFetch": ("paced" if self.link_budget_bps < PARAM_PACED_BELOW_BPS
                            else "flood"),
             # --- what it found on the other end ---------------------------
             "vehicle": list(self._vehicle) if self._vehicle else None,
+            "batterySource": self.latest.get("batterySource"),
+            "feedRefusedKeys": sorted(self._feed_refused),
             # Whether the aircraft is flying, for tools that are about to
             # disturb gs (`commandant update` restarts it). See landedState.
             "armed": self.latest.get("armed"),
@@ -4127,15 +3901,6 @@ class Bridge:
             }),
         }
 
-    def _json_owns(self, key: str) -> bool:
-        """May the flightlink JSON feed write this key? Once an autopilot is on
-        the link it owns flight state; the feed keeps only JSON_ONLY_KEYS. With
-        no vehicle locked (the no-PX4 rig) the feed is the only source there is
-        and owns everything it sends."""
-        if self._vehicle is None:
-            return True
-        return key in JSON_ONLY_KEYS
-
     # --- link state ----------------------------------------------------------
     def _link_state(self, now: int, last: int) -> str:
         """Freshness of the VEHICLE's data (see last_mav_at / last_json_at)."""
@@ -4150,6 +3915,13 @@ class Bridge:
 
     # --- WebSocket (telemetry out, commands in) ------------------------------
     async def _send(self, ws: Any, obj: dict[str, Any]) -> None:
+        if obj.get("id") is not None and obj.get("final", True):
+            asked = self._asked.pop(obj["id"], None)
+            if obj.get("ok") is False:
+                # Every request gs or the vehicle turned down, saved with what
+                # was asked: the reply itself carries only the id.
+                self._record("refusal", reply=obj.get("type"), asked=asked,
+                             text=obj.get("text"), result=obj.get("result"), id=obj["id"])
         try:
             await ws.send(dumps(obj))
         except Exception:
@@ -4173,6 +3945,11 @@ class Bridge:
         if not isinstance(msg, dict):
             return
         mtype = msg.get("type")
+        if isinstance(msg.get("id"), str) and isinstance(mtype, str):
+            name = msg.get("name")
+            self._asked[msg["id"]] = f"{mtype} {name}"[:ASKED_TEXT_MAX] if isinstance(name, str) else mtype[:ASKED_TEXT_MAX]
+            if len(self._asked) > ASKED_MAX:
+                del self._asked[next(iter(self._asked))]
 
         if mtype == "claim":
             # A plain claim takes authority only if it is free, and a client
@@ -4810,8 +4587,13 @@ class Bridge:
         asyncio.run(self._serve())
 
     def run(self) -> None:
+        if not self.mavlink_endpoint:
+            raise ValueError(_endpoint.usage(self.mavlink_endpoint))
         if self.flight_log is not None:
             self.flight_log.start()
+        self._record("session", text=f"gs {__version__} started on {self.mavlink_endpoint}",
+                     endpoint=self.mavlink_endpoint, version=__version__,
+                     practice=self.practice.enabled)
         threading.Thread(target=self._mav_loop, daemon=True).start()
         threading.Thread(target=self._json_loop, daemon=True).start()
         self.watchdog.start()
