@@ -826,3 +826,86 @@ gs → console:
 ## Authority confirm
 `claim` may carry an `id`; gs replies with an `ack {id, ok, text:"commander"|"not
 commander"}` so the console can show whether it holds command authority.
+
+## The console (`/console`)
+
+A terminal page: scripts on the left, the logs in the middle (PX4 text,
+practice faults, gs notices), and at the bottom every command with its result
+above the command line. It is its own page, so it is its own WS client: it
+sends a plain `claim` on connect like the flight page, and "Take command"
+sends `claim` with `force`. It parses what is typed into the messages already
+listed here (`command`, `param_set`, `stream`, `fault_inject`, ...) plus the
+four below; gs never parses console text.
+
+### `name` on `claim`
+```json
+{ "type": "claim", "id": "<uuid>", "name": "you@laptop" }
+```
+Optional, at most 40 characters: what the command log calls this console
+(`by`). Without it, `by` is the console's address. It labels; it grants nothing.
+
+### `via` on any write
+`command`, `command_raw` and `param_set` may carry `"via": "<text>"` (at most
+80 characters), e.g. `"script loiter_trim_check.cmd run 4 line 6"`. gs repeats
+it in `cmd_log` and the event log. It labels; it grants nothing.
+
+### `cmd_log` (gs → every console)
+Every `command`, `command_raw` and `param_set`, from any console, as it moves:
+```json
+{ "type": "cmd_log", "id": "<uuid>", "phase": "sent", "by": "you@laptop",
+  "via": null, "asked": "command arm", "mavCmd": 400, "params": [1,0,0,0,0,0,0], "t": 1764950000000 }
+{ "type": "cmd_log", "id": "<uuid>", "phase": "resent", "try": 2, "t": ... }
+{ "type": "cmd_log", "id": "<uuid>", "phase": "interim", "ok": true, "result": 0,
+  "text": "accepted; waiting for AUTO.LOITER", "t": ... }
+{ "type": "cmd_log", "id": "<uuid>", "phase": "final", "ok": false, "result": -1, "text": "timeout", "t": ... }
+```
+`phase` is `sent` (gs accepted it for the link), `resent` (no answer yet,
+sent again), `interim` (PX4 answered but it is not done: IN_PROGRESS, or a
+mode PX4 accepted and has not yet reported), `final` (the verdict), or
+`refused` (gs turned it down before sending: not commander, bad arguments,
+not on the raw allowlist; nothing reached the aircraft). Only `sent` and
+`refused` carry `by`, `via` and `asked`; later phases carry the same `id`.
+`mavCmd`/`params` are absent for `param_set`, which carries `name` and
+`value` instead. The requesting console still gets its own `ack` /
+`param_ack` as before. Every `sent`, `refused` and `final` is also an event-log
+line (`kind: "command"`), so a session's commands can be read back after.
+
+### `cmd_history` (gs → a console, once, on connect)
+```json
+{ "type": "cmd_history", "items": [ /* the last 200 cmd_log messages, oldest first */ ] }
+```
+
+### `command_raw` (console → gs, commander)
+```json
+{ "type": "command_raw", "id": "<uuid>", "command": 192, "params": [-1,1,0,0,37.399,-122.175,80] }
+```
+A `COMMAND_LONG` by number, sent and acked like `command`. Off unless gs was
+started with `--raw-allow FILE`, a TOML file the operator writes listing each
+allowed command with its reason:
+```toml
+[[allow]]
+command = 192
+name = "MAV_CMD_DO_REPOSITION"
+reason = "fly to a point by hand while testing"
+```
+A number not in the file is `refused` naming the file; without the flag every
+`command_raw` is refused ("raw commands are off"). `params` is exactly 7
+finite numbers.
+
+### Scripts: `scripts_list`, `script_get`, `script_save`
+Scripts are `.cmd` text files in the folder gs was started with
+(`--scripts DIR`); without it, the three are refused ("no scripts folder").
+A name is `[A-Za-z0-9_.-]+` ending `.cmd`, never a path.
+```json
+{ "type": "scripts_list", "id": "<uuid>" }
+{ "type": "scripts", "id": "<uuid>", "items": [{ "name": "preflight.cmd", "lines": 8, "modifiedMs": 1764950000000 }] }
+{ "type": "script_get", "id": "<uuid>", "name": "preflight.cmd" }
+{ "type": "script", "id": "<uuid>", "name": "preflight.cmd", "text": "arm\nmode mission\n" }
+{ "type": "script_save", "id": "<uuid>", "name": "loiter.cmd", "text": "..." }     // commander only
+{ "type": "script_ack", "id": "<uuid>", "ok": true, "text": "saved loiter.cmd" }
+```
+Listing and reading are open to any console; saving is the commander's, at
+most 64 KiB. A save is an event-log line. Every console is sent a fresh
+`scripts` (no `id`) after a save. The console runs a script itself, one line
+at a time, each line waiting for its `final` (or its `wait`) before the next;
+it stops on the first `ok: false`, and on losing command.
