@@ -56,8 +56,12 @@ export default function CommandsPanel() {
 
 	return (
 		<div className="w-64 text-xs text-white">
-			<div className="mb-2 text-[10px] uppercase tracking-wide text-white/50">
-				Commands
+			<div className="mb-2 flex items-center justify-between text-[10px] uppercase tracking-wide text-white/50">
+				<span>Commands</span>
+				{IS_VIEW ? null : (
+					<a href="/console" className="normal-case tracking-normal text-sky-300 hover:text-sky-200"
+						title="The terminal page: type commands, run scripts, see every command and its answer">Open the console</a>
+				)}
 			</div>
 
 			{IS_VIEW ? (

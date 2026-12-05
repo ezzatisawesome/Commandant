@@ -11,3 +11,7 @@ export const $gsReachable = atom<boolean>(false);
 // Whether this client holds command authority: true, false (another GCS holds it), or null for not yet
 // answered, which is treated optimistically so an older gs that does not ack claims still works.
 export const $commander = atom<boolean | null>(null);
+
+// What this console calls itself on its claim (gs labels its commands with it in every console's command log).
+// Empty: gs uses the console's address. Only the /console page sets it.
+export const $clientName = atom<string>("");

@@ -13,14 +13,12 @@ import { $missionItems, $vehicleMission, missionMatchesVehicle } from "@/stores/
 import { $vehicleFence } from "@/stores/geo.store";
 import { $params } from "@/stores/params.store";
 import { lookupFrom, missionBlockers } from "@/lib/missionCheck";
+import { PX4_MODES } from "@/lib/px4Modes";
 
 // PX4 custom_mode main/sub pairs, mirroring the decode in gs/bridge.py. `sub` only matters for AUTO (4).
-const MODES: Array<{ label: string; main: number; sub: number }> = [
-	{ label: "HOLD", main: 4, sub: 3 }, // AUTO.LOITER
-	{ label: "MISSION", main: 4, sub: 4 }, // AUTO.MISSION
-	{ label: "POSCTL", main: 3, sub: 0 },
-	{ label: "MANUAL", main: 1, sub: 0 },
-];
+// The table is lib/px4Modes.ts, shared with the /console page's `mode` verb.
+const MODES: Array<{ label: string; main: number; sub: number }> = ["hold", "mission", "posctl", "manual"]
+	.map((k) => ({ label: k.toUpperCase(), main: PX4_MODES[k].main, sub: PX4_MODES[k].sub }));
 
 // Arm/disarm, takeoff/land/RTL and mode set over the WS command channel, disabled unless the link is alive.
 // A derived store, so the panel re-renders on arm/disarm rather than on every frame.

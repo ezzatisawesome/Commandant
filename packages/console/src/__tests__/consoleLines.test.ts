@@ -1,0 +1,117 @@
+import { describe, it, expect } from "vitest";
+
+import { clock, commandLines, inFlight, passesFilter, practiceLines, readCmdLog, statusLine, MARK, type CmdLog } from "@/lib/console/lines";
+import { splitScript } from "@/lib/console/script";
+import { pastRunsSummary } from "@/stores/console.store";
+import { EMPTY_PLAN, type PracticeState } from "@/lib/ops";
+
+const T = new Date(2026, 11, 5, 14, 2, 19, 880).getTime();
+
+describe("cmd_log to Commands lines", () => {
+	const logs: CmdLog[] = [
+		{ cmd: "c42", phase: "sent", by: "ops@pi", via: null, asked: "command set_mode", mavCmd: 176, params: [1, 4, 3, 0, 0, 0, 0], t: T },
+		{ cmd: "c42", phase: "interim", ok: true, result: 0, text: "accepted; waiting for AUTO.LOITER", t: T + 161 },
+		{ cmd: "c42", phase: "final", ok: true, result: 0, text: "mode now AUTO.LOITER", t: T + 1353 },
+		{ cmd: "c43", phase: "sent", by: "you@laptop", asked: "command takeoff", mavCmd: 22, t: T + 2000 },
+		{ cmd: "c43", phase: "resent", try: 2, t: T + 3000 },
+		{ cmd: "c43", phase: "final", ok: false, result: -1, text: "timeout", t: T + 5000 },
+		{ cmd: "p17", phase: "sent", by: "you@laptop", via: "script trim.cmd run 4 line 2", asked: "param_set", name: "FW_AIRSPD_TRIM", value: 11.5, t: T + 6000 },
+		{ cmd: "c44", phase: "refused", by: "ops@pi", asked: "command arm", text: "not commander", t: T + 7000 },
+	];
+	const lines = commandLines(logs, { mine: { c43: "takeoff 30" } });
+	it("calls this console's own unnamed commands \"you\", not its address", () => {
+		const own = commandLines([{ cmd: "z1", phase: "sent", by: "127.0.0.1:59897", asked: "command arm", mavCmd: 400, t: T }],
+			{ mine: { z1: "arm" } });
+		expect(own[0].who).toBe("you");
+	});
+
+	it("prints each phase as its own line with who, mark and meta", () => {
+		expect(lines.map((l) => [l.who, MARK[l.kind]])).toEqual([
+			["ops@pi", "›"], ["PX4", "…"], ["PX4", "✓"],
+			["you@laptop", "›"], ["gs", "↻"], ["gs", "✗"],
+			["script 4", "›"], ["gs", "✗"],
+		]);
+		expect(lines[0]).toMatchObject({ tone: "other", text: "command set_mode", meta: "#c42" });
+		expect(lines[0].detail).toContain("MAV_CMD_DO_SET_MODE (176) p1=1 p2=4 p3=3");
+		expect(lines[2].meta).toBe("1.35 s · #c42");
+		expect(lines[3]).toMatchObject({ tone: "you", text: "takeoff 30" });
+		expect(lines[4].text).toBe("no answer, resent (try 2)");
+		expect(lines[5].text).toBe("timeout  takeoff 30");
+		expect(lines[6]).toMatchObject({ tone: "script", meta: "line 2 · #p17" });
+		expect(lines[6].detail).toContain("PARAM_SET FW_AIRSPD_TRIM = 11.5");
+		expect(lines[7]).toMatchObject({ kind: "fail", meta: "not sent · #c44" });
+		expect(lines[7].text).toContain("not commander");
+	});
+
+	it("knows which MAV_CMDs are still in flight", () => {
+		expect([...inFlight(logs).keys()]).toEqual([]);
+		expect(inFlight([...logs, { cmd: "c50", phase: "sent", mavCmd: 400 }]).get(400)).toBe("c50");
+	});
+
+	it("reads `cmd`, and `id` from a gs before the rename", () => {
+		expect(readCmdLog({ type: "cmd_log", cmd: "a", phase: "sent" })?.cmd).toBe("a");
+		expect(readCmdLog({ type: "cmd_log", id: "b", phase: "final" })?.cmd).toBe("b");
+		expect(readCmdLog({ type: "cmd_log", phase: "final" })).toBeNull();
+	});
+
+	it("formats time as HH:MM:SS.mmm", () => {
+		expect(clock(T)).toBe("14:02:19.880");
+	});
+});
+
+describe("Logs lines", () => {
+	it("tells PX4, gs, practice and pack apart, coloured by severity", () => {
+		expect(statusLine("a", { severity: 4, text: "[navigator] Takeoff denied", t: T })).toMatchObject({ who: "PX4", tone: "px4", kind: "px4", sev: 4, meta: "warning" });
+		expect(statusLine("b", { severity: 6, text: "gs: hub under-voltage", t: T })).toMatchObject({ who: "gs", text: "hub under-voltage" });
+		expect(statusLine("c", { severity: 6, text: "practice: fired f1", t: T })).toMatchObject({ who: "practice", kind: "fault" });
+		const p = statusLine("d", { severity: 2, text: "x", t: T, source: "pack", pack: 2, what: "Pack 2 raised SC", now: "Locked out", do: "Land" });
+		expect(p).toMatchObject({ who: "pack 2", text: "Pack 2 raised SC" });
+		expect(p.detail).toContain("Now: Locked out");
+	});
+
+	it("turns practice transitions into fired, cleared and graded lines", () => {
+		const plan = { ...EMPTY_PLAN, faults: [{ id: "f1", kind: "gps_loss" as const, label: "", trigger: { at: "manual" as const }, params: { durationS: 30 }, expect: { mode: "AUTO.LOITER", withinS: 20 }, note: "" }] };
+		const base: PracticeState = { enabled: true, active: true, clockUpMs: 0, events: [], modes: [] };
+		const fired: PracticeState = { ...base, events: [{ faultId: "f1", state: "active", how: "by hand", firedAtS: 120, verdict: { state: "watching", mode: "AUTO.LOITER", withinS: 20 } }] };
+		const graded: PracticeState = { ...base, events: [{ faultId: "f1", state: "active", how: "by hand", firedAtS: 120, verdict: { state: "pass", mode: "AUTO.LOITER", withinS: 20, responseS: 12.6 } }] };
+		const cleared: PracticeState = { ...base, events: [{ ...graded.events[0], state: "cleared", clearedHow: "after its duration" }] };
+		const a = practiceLines(base, fired, plan, T);
+		expect(a).toHaveLength(1);
+		expect(a[0]).toMatchObject({ who: "practice", kind: "fault", meta: "at 120 s" });
+		expect(a[0].text).toMatch(/^Fired {2}GPS/);
+		const b = practiceLines(fired, graded, plan, T);
+		expect(b.map((l) => l.text)).toEqual(["Expectation met: AUTO.LOITER after 12.6 s (limit 20 s)"]);
+		expect(b[0].graded).toBe(true);
+		expect(practiceLines(graded, cleared, plan, T).map((l) => l.text[0] + l.text.slice(1, 8))).toEqual(["Cleared "]);
+		expect(practiceLines(cleared, cleared, plan, T)).toEqual([]);
+	});
+
+	it("filters", () => {
+		const px4 = statusLine("a", { severity: 6, text: "Ready", t: T });
+		const warn = statusLine("b", { severity: 4, text: "Denied", t: T });
+		const gs = statusLine("c", { severity: 6, text: "gs: hi", t: T });
+		expect(passesFilter(px4, "px4")).toBe(true);
+		expect(passesFilter(gs, "px4")).toBe(false);
+		expect(passesFilter(warn, "warn")).toBe(true);
+		expect(passesFilter(px4, "warn")).toBe(false);
+		expect(passesFilter(gs, "gs")).toBe(true);
+	});
+});
+
+describe("scripts", () => {
+	it("splits lines, strips comments outside quotes", () => {
+		const l = splitScript("# head\narm  # spins\nfault gust 8 \"gust #1\"\n\nland");
+		expect(l.map((x) => [x.n, x.code, x.comment])).toEqual([
+			[1, "", true], [2, "arm", false], [3, "fault gust 8 \"gust #1\"", false], [4, "", true], [5, "land", false],
+		]);
+	});
+
+	it("summarises past runs", () => {
+		expect(pastRunsSummary([])).toBe("No past runs yet");
+		expect(pastRunsSummary([
+			{ name: "a", run: 1, outcome: "done", note: null, at: 0 },
+			{ name: "a", run: 2, outcome: "stopped", note: "line 8 (rtl): timeout", at: 0 },
+			{ name: "a", run: 3, outcome: "aborted", note: null, at: 0 },
+		])).toBe("Past runs: 1 completed · 1 stopped (last at line 8) · 1 aborted");
+	});
+});

@@ -25,7 +25,7 @@ import { pushFrame, markLinkDiscontinuity, loadHistory, clearRun, type HistoryMe
 import { resetDerived } from "@/stores/derived.store";
 import { $viewerStore } from "@/stores/cesium.store";
 import { applyDaylight } from "@/lib/renderQuality";
-import { $linkState, $commander, $gsReachable } from "@/stores/link.store";
+import { $linkState, $commander, $gsReachable, $clientName } from "@/stores/link.store";
 import { $commandToken, $tokenRequired } from "@/stores/token.store";
 import { $replay } from "@/stores/replay.store";
 import { pushStatus } from "@/stores/statustext.store";
@@ -78,6 +78,17 @@ type Reply = { ok: boolean; text: string };
 type GeoAck = FenceAckMessage | RallyAckMessage;
 type PendingMap<T> = Map<string, Pending<T>>;
 
+/** A reply to anything the console page sends by its wire shape (sendWire): an ack's verdict, words, and MAV_RESULT. */
+export type WireReply = Reply & { result?: number };
+/** A reply to scripts_list / script_get / script_save (or the script_ack refusing one of them). */
+export interface ScriptReply extends Reply {
+	items?: { name: string; lines?: number; modifiedMs?: number }[];
+	/** The file's text, on a `script` reply. */
+	body?: string;
+}
+/** Hears every non-telemetry message gs sends, after the client has handled it (the /console page's logs). */
+export type MessageListener = (msg: { type: string } & Record<string, unknown>) => void;
+
 export type PracticeRequest = "practice_start" | "practice_stop" | "fault_fire" | "fault_clear";
 
 // `status` carries no id on the wire: there is never more than one outstanding.
@@ -101,6 +112,8 @@ export class TelemetryClient {
 	private pendingFence: PendingMap<GeoAck> = new Map();
 	private pendingRally: PendingMap<GeoAck> = new Map();
 	private pendingStatus: PendingMap<StatusMessage> = new Map();   // at most one, under STATUS_ID
+	private pendingScripts: PendingMap<ScriptReply> = new Map();    // scripts_list, script_get, script_save
+	private listeners = new Set<MessageListener>();
 
 	constructor(private url: string = envs.MAVLINK_WS_ENDPOINT) {}
 
@@ -257,6 +270,14 @@ export class TelemetryClient {
 				const a = msg as unknown as { id: string; ok: boolean; text: string };
 				this.noteAuthority(a);
 				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
+			} else if (type === "scripts" || type === "script" || type === "script_ack") {
+				this.settleScript(msg as unknown as { type: string; id?: string } & Record<string, unknown>);
+			} else if (type === "mission_current_ack") {
+				const a = msg as unknown as { id: string; ok: boolean; text: string };
+				this.noteAuthority(a);
+				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
+			} else if (type === "cmd_log" || type === "cmd_history") {
+				// The /console page's command log: its listener keeps it (stores/console.store.ts).
 			} else if (type === "history") {
 				// The run so far, sent once as this socket opens (gs track.py).
 				loadHistory(msg as unknown as HistoryMessage);
@@ -266,6 +287,11 @@ export class TelemetryClient {
 				// A type this build does not know (newer gs). Treating it as telemetry
 				// would blank the HUD and wipe the trail.
 				this.warnUnknown(type);
+			}
+			if (type !== undefined && type !== "telemetry" && this.listeners.size > 0) {
+				for (const fn of this.listeners) {
+					try { fn(msg as unknown as { type: string } & Record<string, unknown>); } catch (err) { console.warn("telemetry: listener failed", err); }
+				}
 			}
 		};
 
@@ -288,6 +314,25 @@ export class TelemetryClient {
 		ws.onerror = () => {
 			ws.close();
 		};
+	}
+
+	/** Hear every non-telemetry message (after the client's own handling). Returns the unsubscribe. */
+	onMessage(fn: MessageListener): () => void {
+		this.listeners.add(fn);
+		return () => { this.listeners.delete(fn); };
+	}
+
+	private settleScript(m: { type: string; id?: string } & Record<string, unknown>) {
+		if (typeof m.id !== "string") return; // an unasked `scripts` after a save: the listener has it
+		if (m.type === "scripts") {
+			this.settle(this.pendingScripts, m.id, { ok: true, text: "", items: Array.isArray(m.items) ? m.items as ScriptReply["items"] : [] });
+		} else if (m.type === "script") {
+			this.settle(this.pendingScripts, m.id, { ok: true, text: String(m.name ?? ""), body: typeof m.text === "string" ? m.text : "" });
+		} else {
+			const a = { ok: m.ok === true, text: String(m.text ?? "") };
+			this.noteAuthority(a);
+			this.settle(this.pendingScripts, m.id, a);
+		}
 	}
 
 	private warned = new Set<string>();
@@ -411,6 +456,11 @@ export class TelemetryClient {
 		return this.bid(true);
 	}
 
+	/** A plain claim: authority only if it is free. The /console page re-sends it when its name changes. */
+	claimIfFree(): Promise<boolean> {
+		return this.bid(false);
+	}
+
 	/** Ask for command authority; without `force`, gs grants only if it is free. */
 	private bid(force: boolean): Promise<boolean> {
 		if (IS_VIEW) $commander.set(false); // the hosted view has no route back to the hub
@@ -418,7 +468,11 @@ export class TelemetryClient {
 		// privileged path already refuses a non-commander. Empty is normal.
 		const token = $commandToken.get();
 		return this.ask(this.pending, COMMAND_TIMEOUT_MS,
-			(id) => ({ type: "claim", id, ...(force ? { force: true } : {}), ...(token ? { token } : {}) }),
+			(id) => {
+				// `name` labels this console in every other console's command log (gs `cmd_log.by`); it grants nothing.
+				const name = $clientName.get().trim().slice(0, 40);
+				return { type: "claim", id, ...(force ? { force: true } : {}), ...(token ? { token } : {}), ...(name ? { name } : {}) };
+			},
 			{
 				finish: (ack) => {
 					$commander.set(ack.ok);
@@ -534,6 +588,58 @@ export class TelemetryClient {
 		return this.request({ type: "fault_inject", fault });
 	}
 
+	// --- the /console page: messages it built itself (lib/console/parse.ts toWire) ---
+
+	/**
+	 * Send one message the console page built, under its own `id`, and resolve with its reply: `ack` for
+	 * `command` / `command_raw`, `param_ack` for `param_set`, the practice or mission ack for the rest.
+	 * The id is the caller's so it can follow the same command through gs's `cmd_log`.
+	 */
+	sendWire(msg: { type: string; id: string } & Record<string, unknown>): Promise<WireReply> {
+		const opts = { id: msg.id };
+		const body = () => msg;
+		switch (msg.type) {
+			case "command":
+			case "command_raw": {
+				const pack = msg.type === "command" && msg.name === "pack";
+				return this.ask(this.pending, pack ? PACK_COMMAND_TIMEOUT_MS : COMMAND_TIMEOUT_MS, body,
+					{ ...opts, finish: (a) => { this.noteRefusal(a); return { ok: a.ok, text: a.text, result: a.result }; } });
+			}
+			case "param_set":
+				return this.ask(this.pendingParams, PARAM_TIMEOUT_MS, body,
+					{ ...opts, finish: (a) => { this.noteRefusal(a); return { ok: a.ok, text: a.text }; } });
+			case "fault_inject":
+			case "mission_set_current":
+			case "practice_start":
+			case "practice_stop":
+			case "fault_fire":
+			case "fault_clear":
+				return this.ask(this.pendingReplies, COMMAND_TIMEOUT_MS, body, opts);
+			default:
+				return Promise.reject(new Error(`cannot send a "${msg.type}" message`));
+		}
+	}
+
+	// Only a refusal by name moves authority here: an accepted command says nothing new about it.
+	private noteRefusal(a: { ok: boolean; text?: string }) {
+		if (!a.ok && a.text === "not commander") $commander.set(false);
+	}
+
+	/** The scripts in gs's `--scripts` folder (refused with "no scripts folder" without one). */
+	listScripts(): Promise<ScriptReply> {
+		return this.ask(this.pendingScripts, COMMAND_TIMEOUT_MS, (id) => ({ type: "scripts_list", id }));
+	}
+
+	/** One script's text, in `body`. */
+	getScript(name: string): Promise<ScriptReply> {
+		return this.ask(this.pendingScripts, COMMAND_TIMEOUT_MS, (id) => ({ type: "script_get", id, name }));
+	}
+
+	/** Save a script (commander only, at most 64 KiB). */
+	saveScript(name: string, text: string): Promise<ScriptReply> {
+		return this.ask(this.pendingScripts, COMMAND_TIMEOUT_MS, (id) => ({ type: "script_save", id, name, text }));
+	}
+
 	// gs answers these at once (nothing waits on the radio): a command's leash is plenty.
 	private request(body: Record<string, unknown>): Promise<Reply> {
 		return this.ask(this.pendingReplies, COMMAND_TIMEOUT_MS, (id) => ({ ...body, id }));
@@ -542,7 +648,7 @@ export class TelemetryClient {
 	private failAllPending(reason: string) {
 		const all: PendingMap<never>[] = [
 			this.pending, this.pendingParams, this.pendingMissions, this.pendingReplies,
-			this.pendingFence, this.pendingRally, this.pendingStatus,
+			this.pendingFence, this.pendingRally, this.pendingStatus, this.pendingScripts,
 		];
 		for (const pending of all) {
 			for (const p of pending.values()) {
