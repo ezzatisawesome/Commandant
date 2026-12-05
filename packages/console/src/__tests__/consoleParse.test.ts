@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { complete, dangerOf, describeAction, mavCmdOf, parseCommand, toWire, tracksCmdLog, type Action } from "@/lib/console/parse";
+import { complete, dangerOf, describeAction, helpLines, mavCmdOf, parseCommand, toWire, tracksCmdLog, type Action } from "@/lib/console/parse";
 
 const ok = (text: string, ctx = {}) => {
 	const p = parseCommand(text, ctx);
@@ -32,6 +32,20 @@ describe("console command line: verbs to messages", () => {
 		expect(wire("mode manual")?.args).toEqual({ main: 1, sub: 0 });
 		expect(wire("mode AUTO.RTL")?.args).toEqual({ main: 4, sub: 5 });
 		expect(err("mode banana")).toMatch(/not a PX4 mode/);
+	});
+
+	it("never resolves a mode name from Object.prototype", () => {
+		expect(err("mode constructor")).toMatch(/not a PX4 mode/);
+		expect(err("mode __proto__")).toMatch(/not a PX4 mode/);
+		expect(err("mode toString")).toMatch(/not a PX4 mode/);
+		expect(err("wait mode toString", { inScript: true })).toMatch(/not a PX4 mode/);
+		expect(err("wait mode constructor", { inScript: true })).toMatch(/not a PX4 mode/);
+	});
+
+	it("says takeoff's altitude is AMSL", () => {
+		expect(err("takeoff")).toMatch(/m AMSL/);
+		expect(err("takeoff 30 40")).toMatch(/takeoff <alt m AMSL>/);
+		expect(helpLines("takeoff")[0]).toMatch(/^takeoff <alt m AMSL>/);
 	});
 
 	it("takeoff, land, rtl, hold, goto", () => {
@@ -126,8 +140,20 @@ describe("dangerous commands need a typed word", () => {
 		expect(danger("disarm force")).toBe("FORCE");
 		expect(danger("disarm", { armed: true, landedState: "in_air" })).toBe("DISARM");
 		expect(danger("disarm", { armed: true })).toBe("DISARM");          // landed state unknown: assume it may fly
-		expect(danger("disarm", { armed: true, landedState: "on_ground" })).toBeNull();
+		// A fixed-wing can read "on_ground" in the air (false landing): armed always asks.
+		expect(danger("disarm", { armed: true, landedState: "on_ground" })).toBe("DISARM");
+		expect(danger("disarm", { armed: false, landedState: "on_ground" })).toBeNull();
+		expect(danger("disarm force", { armed: true, landedState: "on_ground" })).toBe("FORCE");
 		expect(danger("mode manual")).toBe("MANUAL");
+		expect(danger("mode altctl")).toBe("ALTCTL");
+		expect(danger("mode altitude")).toBe("ALTCTL");
+		expect(danger("mode posctl")).toBe("POSCTL");
+		expect(danger("mode position")).toBe("POSCTL");
+		expect(danger("mode acro")).toBe("ACRO");
+		expect(danger("mode stabilized")).toBe("STABILIZED");
+		expect(ok("mode posctl").confirm?.why).toBe("The RC sticks fly it: is someone holding them?");
+		expect(danger("mode offboard")).toBeNull();
+		expect(danger("mode rtl")).toBeNull();
 		expect(danger("mode loiter")).toBeNull();
 		expect(danger("pack 41 off")).toBe("OFF");
 		expect(danger("pack 41 on")).toBeNull();

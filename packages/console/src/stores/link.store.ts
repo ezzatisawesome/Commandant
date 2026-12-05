@@ -15,3 +15,13 @@ export const $commander = atom<boolean | null>(null);
 // What this console calls itself on its claim (gs labels its commands with it in every console's command log).
 // Empty: gs uses the console's address. Only the /console page sets it.
 export const $clientName = atom<string>("");
+
+// Why this console last stopped holding command ("another console took command", "lost the link to gs"), set
+// just before $commander leaves true, so a listener on $commander can say the real reason.
+export const $commandLost = atom<string | null>(null);
+
+/** Leave command, saying why: the reason is in place before $commander's listeners run. */
+export function loseCommand(held: false | null, reason: string) {
+	$commandLost.set(reason);
+	$commander.set(held);
+}

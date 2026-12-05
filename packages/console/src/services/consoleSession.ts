@@ -5,24 +5,27 @@ import { v4 as uuidv4 } from "uuid";
 
 import { telemetryClient } from "@/services/telemetry";
 import { $aircraftStore } from "@/stores/aircraft.store";
-import { $commander, $clientName, $gsReachable } from "@/stores/link.store";
+import { $commander, $commandLost, $clientName, $gsReachable } from "@/stores/link.store";
+import { $tokenRequired } from "@/stores/token.store";
 import { $params, $paramProgress } from "@/stores/params.store";
 import { $opsDraft, $opsShared, $practice } from "@/stores/ops.store";
 import type { PracticeState } from "@/lib/ops";
 import {
-	describeAction, helpLines, mavCmdOf, parseCommand, toWire, tracksCmdLog,
+	dangerOf, describeAction, helpLines, mavCmdOf, parseCommand, toWire, tracksCmdLog,
 	type Action, type ParseContext,
 } from "@/lib/console/parse";
 import { inFlight, practiceLines, readCmdLog, statusLine, type CmdLog, type WhoTone } from "@/lib/console/lines";
-import { ScriptRunner, type RunSnapshot, type RunnerTransport } from "@/lib/console/runner";
+import { FINAL_TIMEOUT_MS, ScriptRunner, type RunSnapshot, type RunnerTransport } from "@/lib/console/runner";
 import {
-	$cmdLogs, $promptConfirm, $run, $scripts, $scriptsError, addCmdLog, addLocal, addLog, addSessionLine,
+	$cmdLogs, $promptConfirm, $run, type PromptConfirm, $scripts, $scriptsError, addCmdLog, addLocal, addLog, addSessionLine,
 	loadPastRuns, markMine, nextRunNo, pushHistory, recordRun, setCmdHistory,
 } from "@/stores/console.store";
 
 type Outcome = { ok: boolean; text: string };
 
 const MISSION_PULL_TIMEOUT_MS = 30000;
+/** How long a prompt confirmation waits for its word before it lapses (the vehicle may have changed). */
+export const CONFIRM_TTL_MS = 30000;
 const PARAM_REFRESH_TIMEOUT_MS = 120000;
 
 // --- the vehicle, as the parser and the runner need it ---------------------------
@@ -115,10 +118,38 @@ export async function execute(action: Action, id: string, via: string | null): P
 	return { ok: r.ok, text: r.text || (r.ok ? "accepted" : "refused") };
 }
 
+// --- one command per MAV_CMD in flight ------------------------------------------------
+
+/** This console's own commands, id -> MAV_CMD, from the moment they are sent until their final, refusal,
+ *  rejection or timeout. gs's `sent` cmd_log comes later (or never, on an older gs), so cmd_log alone
+ *  would let a second command with the same MAV_CMD go out in that gap. */
+const sentHere = new Map<string, number>();
+
+/** MAV_CMD -> the request id holding it: this console's sends merged with every console's cmd_log. */
+export function inFlightNow(): Map<number, string> {
+	const out = inFlight($cmdLogs.get());
+	for (const [id, mav] of sentHere) if (!out.has(mav)) out.set(mav, id);
+	return out;
+}
+
 /** Do an action and print it: tracked commands print from cmd_log; the rest print here, as `who`. */
 async function perform(action: Action, text: string, who: string, tone: WhoTone, via: string | null, id = uuidv4()): Promise<Outcome> {
 	const tracked = tracksCmdLog(action);
 	const t0 = Date.now();
+	const mav = mavCmdOf(action);
+	if (mav !== null) sentHere.set(id, mav);
+	try {
+		return await performInner(action, text, who, tone, via, id, tracked, t0);
+	} finally {
+		// Settled without gs having logged a `sent` (rejected, timed out, an older gs): nothing is in flight.
+		// With a `sent`, the entry stays until its final/refused cmd_log (startConsoleSession) clears it, or
+		// FINAL_TIMEOUT_MS passes with none (the runner's own limit), so a lost final cannot block it for good.
+		if (!$cmdLogs.get().some((c) => c.cmd === id && c.phase === "sent")) sentHere.delete(id);
+		else if (sentHere.has(id)) setTimeout(() => sentHere.delete(id), FINAL_TIMEOUT_MS);
+	}
+}
+
+async function performInner(action: Action, text: string, who: string, tone: WhoTone, via: string | null, id: string, tracked: boolean, t0: number): Promise<Outcome> {
 	if (!tracked && action.kind !== "help" && action.kind !== "param_get") {
 		addLocal({ who, tone, kind: action.kind === "fault" ? "fault" : "sent", text, meta: via ? via.replace(/^script \S+ run \d+ /, "") : "", detail: describeAction(action) });
 	}
@@ -161,7 +192,7 @@ function myWho(): string {
 function sendNow(action: Action, text: string) {
 	const mav = mavCmdOf(action);
 	if (mav !== null) {
-		const busy = inFlight($cmdLogs.get()).get(mav);
+		const busy = inFlightNow().get(mav);
 		if (busy) {
 			addLocal({ who: "console", tone: "gs", kind: "fail", text: `${text}: MAV_CMD ${mav} is still waiting for its answer (#${busy.slice(0, 4)}); nothing sent`, meta: "not sent", detail: "One command per MAV_CMD number is in flight at a time." });
 			return;
@@ -173,14 +204,49 @@ function sendNow(action: Action, text: string) {
 	void perform(action, text, myWho(), "you", null, id);
 }
 
+let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Ask for a dangerous command's word; the question lapses after CONFIRM_TTL_MS. */
+function askConfirm(pc: Omit<PromptConfirm, "at">) {
+	if (confirmTimer) clearTimeout(confirmTimer);
+	const asked: PromptConfirm = { ...pc, at: Date.now() };
+	$promptConfirm.set(asked);
+	confirmTimer = setTimeout(() => {
+		confirmTimer = null;
+		if ($promptConfirm.get() !== asked) return;
+		$promptConfirm.set(null);
+		addLocal({ who: "console", tone: "gs", kind: "fail", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${asked.text} not sent`, meta: "expired",
+			detail: "The vehicle may have changed since it was asked. Type the command again to be asked again." });
+	}, CONFIRM_TTL_MS);
+}
+
+function clearConfirm() {
+	if (confirmTimer) { clearTimeout(confirmTimer); confirmTimer = null; }
+	$promptConfirm.set(null);
+}
+
 /** Enter at the prompt. */
 export function submit(typed: string) {
 	const text = typed.trim();
 	const pc = $promptConfirm.get();
 	if (pc) {
-		$promptConfirm.set(null);
-		if (text === pc.word) sendNow(pc.action, pc.text);
-		else addLocal({ who: "console", tone: "gs", kind: "fail", text: `Typed "${text}", not ${pc.word}: ${pc.text} not sent`, meta: "cancelled", detail: "A dangerous command goes only when its word is typed exactly." });
+		clearConfirm();
+		if (Date.now() - pc.at >= CONFIRM_TTL_MS) {
+			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${pc.text} not sent`, meta: "expired", detail: "Type the command again to be asked again." });
+			return;
+		}
+		if (text !== pc.word) {
+			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Typed "${text}", not ${pc.word}: ${pc.text} not sent`, meta: "cancelled", detail: "A dangerous command goes only when its word is typed exactly." });
+			return;
+		}
+		// Decided again against the vehicle as it is NOW: if what it needs changed, ask again rather than send.
+		const now = dangerOf(pc.action, vehicleContext());
+		if (now && (now.word !== pc.word || now.title !== pc.title)) {
+			addLocal({ who: "console", tone: "gs", kind: "fail", text: `The vehicle changed while asking: ${pc.text} now needs ${now.word} (${now.title}); not sent`, meta: "ask again", detail: now.why });
+			askConfirm({ ...now, text: pc.text, action: pc.action });
+			return;
+		}
+		sendNow(pc.action, pc.text);
 		return;
 	}
 	const run = $run.get();
@@ -209,7 +275,7 @@ export function submit(typed: string) {
 	}
 	if (p.action.kind === "run") { void startScript(p.action.script, true); return; }
 	if (p.confirm) {
-		$promptConfirm.set({ ...p.confirm, text: p.text, action: p.action });
+		askConfirm({ ...p.confirm, text: p.text, action: p.action });
 		return;
 	}
 	sendNow(p.action, p.text);
@@ -218,12 +284,27 @@ export function submit(typed: string) {
 export function cancelConfirm() {
 	const pc = $promptConfirm.get();
 	if (pc) {
-		$promptConfirm.set(null);
+		clearConfirm();
 		addLocal({ who: "console", tone: "gs", kind: "fail", text: `Cancelled  ${pc.text}`, meta: "not sent", detail: "Esc at the confirmation: nothing was sent." });
 		return;
 	}
 	const run = $run.get();
 	if (run?.state === "confirm") runner().abort("cancelled at the confirmation (Esc)");
+}
+
+/** The Take command button: a refusal prints its reason in the Commands panel. */
+export async function takeCommand(): Promise<boolean> {
+	try {
+		const r = await telemetryClient.takeCommandReply();
+		if (!r.ok) {
+			addLocal({ who: "gs", tone: "gs", kind: "fail", text: $tokenRequired.get() ? `Take command refused: command needs the hub token (${r.text})` : `Take command refused: ${r.text || "refused"}`,
+				meta: "authority", detail: "gs answered the claim with ok:false" });
+		}
+		return r.ok;
+	} catch (err) {
+		addLocal({ who: "console", tone: "gs", kind: "fail", text: `Take command failed: ${err instanceof Error ? err.message : "failed"}`, meta: "authority", detail: "the claim got no answer from gs" });
+		return false;
+	}
 }
 
 // --- scripts --------------------------------------------------------------------------
@@ -242,7 +323,7 @@ const transport: RunnerTransport = {
 		const r = $aircraftStore.get()?.relativeAlt;
 		return typeof r === "number" && Number.isFinite(r) ? r : null;
 	},
-	inFlightMavCmds: () => new Set(inFlight($cmdLogs.get()).keys()),
+	inFlightMavCmds: () => new Set(inFlightNow().keys()),
 	newId: () => uuidv4(),
 	setTimer: (fn, ms) => setTimeout(fn, ms),
 	clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -335,12 +416,17 @@ export function startConsoleSession(): () => void {
 		switch (m.type) {
 			case "cmd_log": {
 				const c = readCmdLog(m);
-				if (c) { addCmdLog(c); runner().onCmdLog(c); }
+				if (c) {
+					if (c.phase === "final" || c.phase === "refused") sentHere.delete(c.cmd);
+					addCmdLog(c);
+					runner().onCmdLog(c);
+				}
 				break;
 			}
 			case "cmd_history": {
 				const items = Array.isArray(m.items) ? (m.items as Record<string, unknown>[]).map(readCmdLog).filter((x): x is CmdLog => x !== null) : [];
 				setCmdHistory(items);
+				for (const c of items) if (c.phase === "final" || c.phase === "refused") sentHere.delete(c.cmd);
 				break;
 			}
 			case "statustext":
@@ -353,7 +439,9 @@ export function startConsoleSession(): () => void {
 				break;
 			}
 			case "commander":
-				runner().onCommander(m.held === true, typeof m.text === "string" ? m.text : undefined);
+				// The $commander listener below has already aborted a run with this text as the reason
+				// (telemetry.ts sets it first); this repeats it for a run that began without command.
+				if (m.held !== true) runner().onCommander(false, typeof m.text === "string" && m.text ? m.text : "another console took command");
 				addLog({ key: `n${logSeq++}`, t: Date.now(), who: "gs", tone: "gs", kind: "px4", sev: m.held === true ? 6 : 4,
 					text: m.held === true ? "this console has command" : `lost command: ${m.text || "another console took command"}`, meta: "authority", detail: "gs `commander` message" });
 				break;
@@ -367,13 +455,20 @@ export function startConsoleSession(): () => void {
 				break;
 		}
 	});
-	// Authority lost by a refusal rather than a `commander` message aborts a run too.
-	const offCmd = $commander.listen((held) => { if (held === false) runner().onCommander(false, "a command was refused: not commander"); });
+	// Any way of not holding command aborts a run: another console took it (`commander`), a refusal named
+	// "not commander", or authority unknown again (null: the link closed). The reason was set just before.
+	const offCmd = $commander.listen((held) => {
+		if (held !== true) runner().onCommander(false, $commandLost.get() ?? "lost command");
+	});
 	const offFrame = $aircraftStore.listen(() => runner().onTelemetry());
-	const offUp = $gsReachable.listen((up) => { if (up) void refreshScripts(); });
+	const offUp = $gsReachable.listen((up) => {
+		if (up) void refreshScripts();
+		else runner().abort("lost the link to gs");
+	});
 	telemetryClient.connect();
 	return () => {
 		offMsg(); offCmd(); offFrame(); offUp();
+		clearConfirm();
 		runner().abort("the page closed");
 		telemetryClient.disconnect();
 	};

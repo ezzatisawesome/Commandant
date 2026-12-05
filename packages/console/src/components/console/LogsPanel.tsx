@@ -5,7 +5,8 @@ import { useStore } from "@nanostores/react";
 
 import { $logLines, $warning, dismissWarning } from "@/stores/console.store";
 import { $commander, $gsReachable, $linkState } from "@/stores/link.store";
-import { telemetryClient } from "@/services/telemetry";
+import { $tokenRequired } from "@/stores/token.store";
+import { takeCommand } from "@/services/consoleSession";
 import { LOG_FILTERS, clock, passesFilter, type LogFilter } from "@/lib/console/lines";
 import envs from "@/lib/envs";
 import { AttitudeGlass } from "./AttitudeGlass";
@@ -23,13 +24,15 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 	const reachable = useStore($gsReachable);
 	const link = useStore($linkState);
 	const commander = useStore($commander);
+	const tokenRequired = useStore($tokenRequired);
 	const [filter, setFilter] = useState<LogFilter>("all");
 	const [open, setOpen] = useState<string | null>(null);
 	const [taking, setTaking] = useState(false);
 	const pane = useRef<HTMLElement>(null);
 	const list = useRef<HTMLDivElement>(null);
 	const shown = useMemo(() => lines.filter((l) => passesFilter(l, filter)), [lines, filter]);
-	useStickToBottom(list, shown.length);
+	// Keyed on the newest line, not the count: once the list is capped the count stops changing.
+	useStickToBottom(list, shown[shown.length - 1]?.key ?? null);
 	const toggle = useCallback((k: string) => setOpen((o) => (o === k ? null : k)), []);
 
 	const linkText = !reachable ? "gs not connected" : link === "alive" ? "Link alive" : link === "stale" ? "Link stale" : link === "connecting" ? "No vehicle yet" : "Link lost";
@@ -47,10 +50,10 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 				<div style={{ flex: "1 1 auto" }} />
 				<div className={styles.caption} style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", padding: "4px 0" }}>
 					<span><span style={{ color: reachable ? (LINK_DOT[link] ?? "#8a8a8a") : "#ff6b6f" }}>●</span> {linkText}{endpoint ? <> · <span className={styles.mono}>{endpoint}</span></> : null}</span>
-					<span>Command: <span style={{ color: "#f2f2f2" }}>{commander === true ? "this console" : commander === false ? "another console" : "unknown"}</span></span>
+					<span>Command: <span style={{ color: "#f2f2f2" }}>{commander === true ? "this console" : commander === false ? (tokenRequired ? "needs the hub token" : "another console") : "unknown"}</span></span>
 					{reachable && commander === false ? (
 						<button type="button" className={`${styles.btn} ${styles.btnSmall}`} disabled={taking}
-							onClick={() => { setTaking(true); telemetryClient.takeCommand().catch(() => false).finally(() => setTaking(false)); }}>
+							onClick={() => { setTaking(true); void takeCommand().finally(() => setTaking(false)); }}>
 							{taking ? "Taking…" : "Take command"}
 						</button>
 					) : null}

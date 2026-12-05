@@ -27,7 +27,8 @@ export const PX4_MODES: Record<string, Px4Mode> = {
 /** A mode by any of its names: "loiter", "HOLD", "AUTO.LOITER", "auto.rtl". */
 export function px4Mode(word: string): Px4Mode | null {
 	const w = word.toLowerCase();
-	if (PX4_MODES[w]) return PX4_MODES[w];
+	// Own keys only: `constructor` or `__proto__` would otherwise resolve from Object.prototype.
+	if (Object.hasOwn(PX4_MODES, w)) return PX4_MODES[w];
 	const full = Object.values(PX4_MODES).find((m) => m.full.toLowerCase() === w);
 	return full ?? null;
 }

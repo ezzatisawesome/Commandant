@@ -7,6 +7,7 @@ import { startConsoleSession } from "@/services/consoleSession";
 import { telemetryClient } from "@/services/telemetry";
 import { $gsReachable } from "@/stores/link.store";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import TokenPrompt from "@/components/flight/TokenPrompt";
 import { Brand } from "./Brand";
 import { ConsoleCommands } from "./ConsoleCommands";
 import { LogsPanel } from "./LogsPanel";
@@ -28,6 +29,8 @@ export default function ConsoleApp() {
 
 	return (
 		<div className={styles.root}>
+			{/* Shown only when gs refused the claim for want of the hub's token. */}
+			<TokenPrompt />
 			<div className={styles.left}>
 				<Brand />
 				<ErrorBoundary name="Scripts"><ScriptsPanel /></ErrorBoundary>

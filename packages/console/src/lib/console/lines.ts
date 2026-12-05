@@ -86,13 +86,23 @@ function params(p?: number[]): string {
 	return p.map((x, i) => `p${i + 1}=${x}`).join(" ");
 }
 
+/** A cmd_log's identity: request id, phase and time (a resend adds its try). Stable when the list is trimmed. */
+export function cmdLogKey(m: CmdLog): string {
+	return `c:${m.cmd}:${m.phase}:${m.t ?? 0}${m.phase === "resent" ? `:${m.try ?? ""}` : ""}`;
+}
+
 /** The Commands panel: one line per cmd_log phase, in arrival order. */
 export function commandLines(logs: CmdLog[], ctx: CmdContext): ConsoleLine[] {
 	const sent = new Map<string, CmdLog>();
 	const out: ConsoleLine[] = [];
-	logs.forEach((m, i) => {
+	const seen = new Map<string, number>();
+	logs.forEach((m) => {
 		const t = m.t ?? 0;
-		const key = `c${i}:${m.cmd}:${m.phase}`;
+		// Keyed by what the line is, not where it sits: trimming the oldest line must not remount the rest.
+		const base = cmdLogKey(m);
+		const dup = seen.get(base) ?? 0;
+		seen.set(base, dup + 1);
+		const key = dup ? `${base}#${dup}` : base;
 		const first = sent.get(m.cmd);
 		const typed = ctx.mine[m.cmd];
 		const meta = short(m.cmd);

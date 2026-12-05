@@ -6,13 +6,13 @@ import { useStore } from "@nanostores/react";
 import { $commandLines, $promptConfirm, $run, readHistory } from "@/stores/console.store";
 import { $commander, $clientName, $gsReachable } from "@/stores/link.store";
 import { $params } from "@/stores/params.store";
-import { cancelConfirm, setName, submit } from "@/services/consoleSession";
+import { CONFIRM_TTL_MS, cancelConfirm, setName, submit } from "@/services/consoleSession";
 import { complete, describeAction } from "@/lib/console/parse";
 import { Line } from "./Line";
 import { useStickToBottom } from "./stick";
 import styles from "./console.module.css";
 
-const RED_WORDS = new Set(["FORCE", "DISARM", "SEND", "MANUAL"]);
+const RED_WORDS = new Set(["FORCE", "DISARM", "SEND", "MANUAL", "ALTCTL", "POSCTL", "ACRO", "STABILIZED"]);
 
 // The bottom panel: every command from every console and script, PX4's answer to each, and the command line.
 export function ConsoleCommands() {
@@ -30,7 +30,8 @@ export function ConsoleCommands() {
 	const list = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLInputElement>(null);
 	const toggle = useCallback((k: string) => setOpen((o) => (o === k ? null : k)), []);
-	useStickToBottom(list, lines.length + (confirm ? 1 : 0) + (run?.confirm ? 1 : 0));
+	// Keyed on the newest line, not the count: once the list is capped the count stops changing.
+	useStickToBottom(list, `${lines[lines.length - 1]?.key ?? ""}|${confirm?.at ?? ""}|${run?.confirm?.line ?? ""}`);
 
 	const paramNames = useMemo(() => Object.keys(params).sort(), [params]);
 	const lastWord = draft.split(/\s+/).pop() ?? "";
@@ -98,7 +99,7 @@ export function ConsoleCommands() {
 					<div className={`${styles.confirmRow} ${RED_WORDS.has(confirm.word) ? styles.confirmRed : ""}`} role="alert">
 						<span style={{ color: RED_WORDS.has(confirm.word) ? "#ff6b6f" : "#e6b400", fontWeight: 600 }}>{confirm.title}.</span>{" "}
 						<span className={styles.mono} style={{ color: "#b5b5b5" }}>{describeAction(confirm.action)}.</span>{" "}
-						{confirm.why} Type <b>{confirm.word}</b> and press Enter. Esc cancels; nothing has been sent.
+						{confirm.why} Type <b>{confirm.word}</b> and press Enter within {CONFIRM_TTL_MS / 1000} s. Esc cancels; nothing has been sent.
 					</div>
 				) : scriptConfirm && run ? (
 					<div className={styles.confirmRow} role="alert">
@@ -119,15 +120,17 @@ export function ConsoleCommands() {
 					{hint.length > 8 ? <div className={styles.hintRow} style={{ color: "#8a8a8a" }}>+{hint.length - 8} more</div> : null}
 				</div>
 			) : null}
-			<label className={styles.prompt}>
-				<button type="button" onClick={() => { setNaming(true); setDraft(name); input.current?.focus(); }}
-					style={{ all: "unset", cursor: "pointer", color: labelColor }} title="What other consoles call this one: click to change">{label}</button>
+			{/* A div, not a label: a label's first labelable child is the naming button, so a click anywhere on
+			    the row would press it and replace the draft with the name. */}
+			<div className={styles.prompt}>
+				<button type="button" className={styles.nameBtn} onClick={() => { setNaming(true); setDraft(name); input.current?.focus(); }}
+					style={{ color: labelColor }} title="What other consoles call this one: click to change">{label}</button>
 				<span style={{ color: "#5c5c5c" }}>›</span>
 				<input ref={input} className={styles.input} aria-label="Command" placeholder={placeholder} value={draft}
 					spellCheck={false} autoComplete="off" autoCapitalize="off"
 					onChange={(e) => { setDraft(e.target.value); setHist(null); }} onKeyDown={onKey} />
 				<span className={styles.caption}>Enter sends</span>
-			</label>
+			</div>
 		</section>
 	);
 }

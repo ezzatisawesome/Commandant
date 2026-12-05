@@ -55,9 +55,9 @@ export type Parsed =
 /** Every verb, for Tab and `help`. */
 export const VERBS: { verb: string; usage: string; what: string; scriptOnly?: true }[] = [
 	{ verb: "arm", usage: "arm [force]", what: "arm the motor (confirm: ARM; force: FORCE)" },
-	{ verb: "disarm", usage: "disarm [force]", what: "disarm (confirm in the air: DISARM; force: FORCE)" },
-	{ verb: "mode", usage: "mode <hold|loiter|mission|rtl|land|takeoff|posctl|altctl|manual|stabilized|acro|offboard>", what: "set the flight mode" },
-	{ verb: "takeoff", usage: "takeoff <alt m>", what: "auto takeoff to an altitude" },
+	{ verb: "disarm", usage: "disarm [force]", what: "disarm (confirm while armed: DISARM; force: FORCE)" },
+	{ verb: "mode", usage: "mode <hold|loiter|mission|rtl|land|takeoff|posctl|altctl|manual|stabilized|acro|offboard>", what: "set the flight mode (manual, altctl, posctl, acro, stabilized: confirm with the mode's name)" },
+	{ verb: "takeoff", usage: "takeoff <alt m AMSL>", what: "auto takeoff to an altitude, metres above mean sea level (not above home)" },
 	{ verb: "land", usage: "land", what: "auto land" },
 	{ verb: "rtl", usage: "rtl", what: "return to launch" },
 	{ verb: "hold", usage: "hold", what: "loiter where it is" },
@@ -120,9 +120,9 @@ function parseAction(w: string[], ctx: ParseContext): Action {
 			return { kind: "command", name: "set_mode", args: { main: m.main, sub: m.sub } };
 		}
 		case "takeoff": {
-			const alt = num(w.shift(), "takeoff altitude (m)");
+			const alt = num(w.shift(), "takeoff altitude (m AMSL)");
 			if (alt <= 0) bad("takeoff altitude must be above 0");
-			noMore(w, "takeoff <alt>");
+			noMore(w, "takeoff <alt m AMSL>");
 			return { kind: "command", name: "takeoff", args: { alt } };
 		}
 		case "land":
@@ -255,6 +255,9 @@ function parseWait(w: string[]): Action {
 	return { kind: "wait", s };
 }
 
+/** Modes where the RC sticks fly the aircraft (custom_mode main), each confirmed by typing its name. */
+const STICK_MODES: Record<number, string> = { 1: "MANUAL", 2: "ALTCTL", 3: "POSCTL", 5: "ACRO", 7: "STABILIZED" };
+
 /** What a dangerous action needs typed before it goes, or null. Decided against the vehicle's state NOW. */
 export function dangerOf(action: Action, ctx: ParseContext): Confirm | null {
 	if (action.kind === "raw") {
@@ -270,10 +273,16 @@ export function dangerOf(action: Action, ctx: ParseContext): Confirm | null {
 				: { word: "ARM", title: "arm", why: "Arming spins the prop." };
 		case "disarm":
 			if (a.force) return { word: "FORCE", title: `disarm force${isAirborne(ctx) ? " · the aircraft may be airborne" : ""}`, why: "Stops the motor whatever PX4's checks say, in flight too." };
-			if (isAirborne(ctx)) return { word: "DISARM", title: "disarm · the aircraft may be airborne", why: "Disarming in the air stops the motor." };
+			// Armed always asks: a fixed-wing can report "on the ground" in the air (a false landing), so the
+			// landed state only changes the title, never whether a person confirms.
+			if (ctx.armed === true) return { word: "DISARM", title: `disarm${isAirborne(ctx) ? " · the aircraft may be airborne" : ""}`, why: "Disarming stops the motor, in the air too." };
 			return null;
-		case "set_mode":
-			return a.main === 1 ? { word: "MANUAL", title: "mode manual", why: "MANUAL hands the surfaces to the RC sticks; with no pilot on them the aircraft is uncontrolled." } : null;
+		case "set_mode": {
+			const main = Number(a.main);
+			if (!Object.hasOwn(STICK_MODES, main)) return null;
+			const word = STICK_MODES[main];
+			return { word, title: `mode ${word.toLowerCase()}`, why: "The RC sticks fly it: is someone holding them?" };
+		}
 		case "pack":
 			return a.action === "off" ? { word: "OFF", title: `pack ${a.node} off`, why: "Switching a pack off removes its power from the bus." } : null;
 		default:

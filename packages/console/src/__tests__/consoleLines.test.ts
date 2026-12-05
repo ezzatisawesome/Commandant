@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 
 import { clock, commandLines, inFlight, passesFilter, practiceLines, readCmdLog, statusLine, MARK, type CmdLog } from "@/lib/console/lines";
 import { splitScript } from "@/lib/console/script";
-import { pastRunsSummary } from "@/stores/console.store";
+import { $cmdLogs, addCmdLog, pastRunsSummary, setCmdHistory } from "@/stores/console.store";
 import { EMPTY_PLAN, type PracticeState } from "@/lib/ops";
 
 const T = new Date(2026, 11, 5, 14, 2, 19, 880).getTime();
@@ -41,6 +41,13 @@ describe("cmd_log to Commands lines", () => {
 		expect(lines[6].detail).toContain("PARAM_SET FW_AIRSPD_TRIM = 11.5");
 		expect(lines[7]).toMatchObject({ kind: "fail", meta: "not sent · #c44" });
 		expect(lines[7].text).toContain("not commander");
+	});
+
+	it("keys each line by what it is, so trimming the oldest does not rekey the rest", () => {
+		const keys = lines.map((l) => l.key);
+		expect(new Set(keys).size).toBe(keys.length);
+		expect(commandLines(logs.slice(1), { mine: { c43: "takeoff 30" } }).map((l) => l.key)).toEqual(keys.slice(1));
+		expect(keys[0]).toBe(`c:c42:sent:${T}`);
 	});
 
 	it("knows which MAV_CMDs are still in flight", () => {
@@ -113,5 +120,21 @@ describe("scripts", () => {
 			{ name: "a", run: 2, outcome: "stopped", note: "line 8 (rtl): timeout", at: 0 },
 			{ name: "a", run: 3, outcome: "aborted", note: null, at: 0 },
 		])).toBe("Past runs: 1 completed · 1 stopped (last at line 8) · 1 aborted");
+	});
+});
+
+describe("cmd_history merges with what is already heard", () => {
+	it("keeps a live cmd_log that reached the socket before cmd_history, ordered by time, no duplicates", () => {
+		$cmdLogs.set([]);
+		addCmdLog({ cmd: "new", phase: "sent", mavCmd: 176, t: T + 5000 });
+		setCmdHistory([
+			{ cmd: "old", phase: "sent", mavCmd: 400, t: T },
+			{ cmd: "old", phase: "final", ok: true, t: T + 100 },
+		]);
+		expect($cmdLogs.get().map((c) => `${c.cmd}:${c.phase}`)).toEqual(["old:sent", "old:final", "new:sent"]);
+		// The same ring again (a reconnect) adds nothing.
+		setCmdHistory([{ cmd: "old", phase: "sent", mavCmd: 400, t: T }, { cmd: "new", phase: "sent", mavCmd: 176, t: T + 5000 }]);
+		expect($cmdLogs.get()).toHaveLength(3);
+		$cmdLogs.set([]);
 	});
 });

@@ -1,6 +1,6 @@
 import { atom, computed } from "nanostores";
 
-import { commandLines, type CmdLog, type ConsoleLine } from "@/lib/console/lines";
+import { cmdLogKey, commandLines, type CmdLog, type ConsoleLine } from "@/lib/console/lines";
 import type { Action, Confirm } from "@/lib/console/parse";
 import type { RunSnapshot } from "@/lib/console/runner";
 
@@ -39,8 +39,15 @@ export function addCmdLog(m: CmdLog) {
 	$cmdLogs.set(capped([...$cmdLogs.get(), m], MAX_LOGS));
 }
 
+/** gs's ring on connect, MERGED with what is already here: a live cmd_log can reach the socket just before
+ *  cmd_history, and replacing the list would drop it. Union by (cmd, phase, t), sorted by t, capped. */
 export function setCmdHistory(items: CmdLog[]) {
-	$cmdLogs.set(capped(items, MAX_LOGS));
+	const byKey = new Map<string, CmdLog>();
+	for (const m of [...$cmdLogs.get(), ...items]) if (!byKey.has(cmdLogKey(m))) byKey.set(cmdLogKey(m), m);
+	const merged = [...byKey.values()].map((m, i) => ({ m, i }))
+		.sort((a, b) => (a.m.t ?? 0) - (b.m.t ?? 0) || a.i - b.i)   // stable: same-time lines keep their order
+		.map((x) => x.m);
+	$cmdLogs.set(capped(merged, MAX_LOGS));
 }
 
 export function markMine(id: string, typed: string) {
@@ -69,6 +76,8 @@ export function dismissWarning() {
 export interface PromptConfirm extends Confirm {
 	text: string;
 	action: Action;
+	/** When it was asked (ms); it lapses after consoleSession's CONFIRM_TTL_MS. */
+	at: number;
 }
 export const $promptConfirm = atom<PromptConfirm | null>(null);
 

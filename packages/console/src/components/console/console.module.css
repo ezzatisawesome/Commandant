@@ -73,7 +73,8 @@
 .btnSmall { padding: 2px 8px; }
 .btnDanger { background: rgba(209, 53, 58, .22); color: #ff8a8d; }
 .btnBlue { background: var(--c-blue); color: #fff; }
-.segBtn:focus-visible, .btn:focus-visible, .line:focus-visible, .scriptItem:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 1px; }
+.nameBtn { all: unset; cursor: pointer; border-radius: 4px; }
+.segBtn:focus-visible, .btn:focus-visible, .line:focus-visible, .scriptItem:focus-visible, .nameBtn:focus-visible, .smallInput:focus-visible, .glass:focus-visible { outline: 2px solid var(--c-blue); outline-offset: 1px; }
 
 .input { all: unset; flex: 1; min-width: 0; color: var(--c-text); font: 400 13px/18px var(--f-mono); caret-color: var(--c-blue); }
 .input::placeholder { color: var(--c-text4); }

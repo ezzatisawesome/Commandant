@@ -6,7 +6,7 @@
 //  - it stops on the first ok:false, refusal, timeout or bad line;
 //  - it aborts when this console loses command (`commander` held:false);
 //  - it never sends a command while one with the same MAV_CMD number is still in flight;
-//  - a dangerous line (arm, force, manual, pack off, cmd, disarm in the air) waits for a person to type its word;
+//  - a dangerous line (arm, force, a stick mode, pack off, cmd, disarm while armed) waits for a person to type its word;
 //  - every send is tagged `via: "script <name> run <n> line <k>"`.
 
 import { dangerOf, mavCmdOf, parseCommand, tracksCmdLog, type Action, type Confirm, type ParseContext } from "./parse";

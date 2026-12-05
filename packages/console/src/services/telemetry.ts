@@ -25,7 +25,7 @@ import { pushFrame, markLinkDiscontinuity, loadHistory, clearRun, type HistoryMe
 import { resetDerived } from "@/stores/derived.store";
 import { $viewerStore } from "@/stores/cesium.store";
 import { applyDaylight } from "@/lib/renderQuality";
-import { $linkState, $commander, $gsReachable, $clientName } from "@/stores/link.store";
+import { $linkState, $commander, $gsReachable, $clientName, loseCommand } from "@/stores/link.store";
 import { $commandToken, $tokenRequired } from "@/stores/token.store";
 import { $replay } from "@/stores/replay.store";
 import { pushStatus } from "@/stores/statustext.store";
@@ -244,7 +244,8 @@ export class TelemetryClient {
 				// Another console took command: said, so this one greys out instead
 				// of the operator finding out from every action being rejected.
 				const c = msg as { held?: boolean; text?: string };
-				$commander.set(c.held === true);
+				if (c.held === true) $commander.set(true);
+				else loseCommand(false, c.text || "another console took command");
 				if (c.held !== true) {
 					pushStatus(SEVERITY_WARNING,
 						c.text || "another console took command", Date.now());
@@ -304,7 +305,7 @@ export class TelemetryClient {
 			// clearance number read as current is a frozen position reported alive.
 			$linkState.set("lost");
 			$gsReachable.set(false);
-			$commander.set(null); // authority is unknown again until we re-claim
+			loseCommand(null, "lost the link to gs"); // authority is unknown again until we re-claim
 			markLinkDiscontinuity();
 			resetDerived();
 			this.failAllPending("link closed");
@@ -417,7 +418,7 @@ export class TelemetryClient {
 	// gs rejects a write from a non-commander by NAME, and that reply is the only
 	// place a loss of authority shows: a claim granted at connect can be stale.
 	private noteAuthority(ack: { ok: boolean; text?: string }) {
-		if (!ack.ok && ack.text === "not commander") $commander.set(false);
+		if (!ack.ok && ack.text === "not commander") loseCommand(false, "a command was refused: not commander");
 		else if (ack.ok) $commander.set(true);
 	}
 
@@ -453,16 +454,21 @@ export class TelemetryClient {
 	 * and tells the console that held it.
 	 */
 	takeCommand(): Promise<boolean> {
+		return this.bid(true).then((a) => a.ok);
+	}
+
+	/** takeCommand with gs's answer in words, so a refusal can say why ("needs the hub token"). */
+	takeCommandReply(): Promise<Reply> {
 		return this.bid(true);
 	}
 
 	/** A plain claim: authority only if it is free. The /console page re-sends it when its name changes. */
 	claimIfFree(): Promise<boolean> {
-		return this.bid(false);
+		return this.bid(false).then((a) => a.ok);
 	}
 
 	/** Ask for command authority; without `force`, gs grants only if it is free. */
-	private bid(force: boolean): Promise<boolean> {
+	private bid(force: boolean): Promise<Reply> {
 		if (IS_VIEW) $commander.set(false); // the hosted view has no route back to the hub
 		// The token rides on the claim, the only message gs gates: every
 		// privileged path already refuses a non-commander. Empty is normal.
@@ -475,11 +481,12 @@ export class TelemetryClient {
 			},
 			{
 				finish: (ack) => {
-					$commander.set(ack.ok);
+					if (ack.ok) $commander.set(true);
+					else loseCommand(false, `claim refused: ${ack.text || "refused"}`);
 					// "needs the hub token" is the one refusal the operator can act
 					// on, so it drives a prompt.
 					$tokenRequired.set(!ack.ok && /token/i.test(ack.text || ""));
-					return ack.ok;
+					return { ok: ack.ok, text: ack.text || "" };
 				},
 			});
 	}
@@ -622,7 +629,7 @@ export class TelemetryClient {
 
 	// Only a refusal by name moves authority here: an accepted command says nothing new about it.
 	private noteRefusal(a: { ok: boolean; text?: string }) {
-		if (!a.ok && a.text === "not commander") $commander.set(false);
+		if (!a.ok && a.text === "not commander") loseCommand(false, "a command was refused: not commander");
 	}
 
 	/** The scripts in gs's `--scripts` folder (refused with "no scripts folder" without one). */
@@ -692,7 +699,7 @@ export class TelemetryClient {
 		this.failAllPending("disconnected");
 		$linkState.set("lost");
 		$gsReachable.set(false);
-		$commander.set(null);
+		loseCommand(null, "disconnected from gs");
 		this.ws?.close();
 		this.ws = null;
 	}

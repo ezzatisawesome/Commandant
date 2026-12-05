@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useStore } from "@nanostores/react";
 
 import { $hudFrame } from "@/stores/aircraft.store";
@@ -17,6 +17,8 @@ const C = 46;
 const PX_PER_DEG = 1.2;          // the flight HUD's ball scale
 const POS_KEY = "cmdt:console:ball";
 const DEFAULT_POS = { right: 16, top: 92 };
+const NUDGE_PX = 8;              // an arrow key moves it this far; with Shift, five times
+
 
 type Pos = { right: number; top: number };
 
@@ -41,7 +43,6 @@ export function AttitudeGlass({ container }: { container: RefObject<HTMLElement 
 	const [drag, setDrag] = useState<{ x: number; y: number; from: Pos } | null>(null);
 	const self = useRef<HTMLElement>(null);
 
-	useEffect(() => { setPos(readPos()); }, []);
 
 	const { attitudeDead } = hudGating(linkState, f?.connected, groupAgeMs(f?.ages, "attitude"));
 	const roll = quantize(isNum(f?.roll) ? (f!.roll * 180) / Math.PI : null, HUD_STEP.attitudeDeg);
@@ -49,7 +50,7 @@ export function AttitudeGlass({ container }: { container: RefObject<HTMLElement 
 	const known = roll !== null && pitch !== null && !attitudeDead;
 
 	// Kept inside the Logs panel whatever its size.
-	function clamp(p: Pos): Pos {
+	const clamp = useCallback((p: Pos): Pos => {
 		const box = container.current?.getBoundingClientRect();
 		const me = self.current?.getBoundingClientRect();
 		if (!box || !me) return { right: Math.max(0, p.right), top: Math.max(0, p.top) };
@@ -57,12 +58,33 @@ export function AttitudeGlass({ container }: { container: RefObject<HTMLElement 
 			right: Math.min(Math.max(0, p.right), Math.max(0, box.width - me.width)),
 			top: Math.min(Math.max(0, p.top), Math.max(0, box.height - me.height)),
 		};
-	}
+	}, [container]);
+
+	// The saved position was for another window size: clamp it once the panel is
+	// there, and again whenever it resizes. The panel's ref is attached after this
+	// child's layout effect runs, so wait a frame for it rather than clamp to nothing.
+	useLayoutEffect(() => {
+		let raf = 0;
+		let ro: ResizeObserver | undefined;
+		const attach = () => {
+			const el = container.current;
+			if (!el) { raf = requestAnimationFrame(attach); return; }
+			setPos(clamp(readPos()));
+			if (typeof ResizeObserver === "undefined") return;
+			ro = new ResizeObserver(() => setPos((p) => {
+				const c = clamp(p);
+				return c.right === p.right && c.top === p.top ? p : c;
+			}));
+			ro.observe(el);
+		};
+		attach();
+		return () => { cancelAnimationFrame(raf); ro?.disconnect(); };
+	}, [clamp, container]);
 
 	const r = known ? Math.round(roll!) : 0;
 	const label = known
-		? `Attitude: ${r === 0 ? "wings level" : `rolled ${Math.abs(r)} degrees ${r > 0 ? "right" : "left"}`}, pitch ${Math.round(pitch!)} degrees. Drag to move.`
-		: "Attitude: no attitude data. Drag to move.";
+		? `Attitude: ${r === 0 ? "wings level" : `rolled ${Math.abs(r)} degrees ${r > 0 ? "right" : "left"}`}, pitch ${Math.round(pitch!)} degrees. Drag, or use the arrow keys, to move it.`
+		: "Attitude: no attitude data. Drag, or use the arrow keys, to move it.";
 
 	return (
 		<figure
@@ -70,8 +92,19 @@ export function AttitudeGlass({ container }: { container: RefObject<HTMLElement 
 			className={`${styles.glass} ${drag ? styles.glassDrag : ""}`}
 			style={{ right: pos.right, top: pos.top }}
 			aria-label={label}
-			title="Drag to move"
+			title="Drag to move (or focus it and use the arrow keys)"
+			tabIndex={0}
+			onKeyDown={(e) => {
+				const step = e.shiftKey ? NUDGE_PX * 5 : NUDGE_PX;
+				const d = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+				if (!d) return;
+				e.preventDefault();
+				const next = clamp({ right: pos.right + d[0], top: pos.top + d[1] });
+				setPos(next);
+				savePos(next);
+			}}
 			onPointerDown={(e) => {
+				if (e.button !== 0) return; // a right or middle click is not a drag
 				e.currentTarget.setPointerCapture(e.pointerId);
 				setDrag({ x: e.clientX, y: e.clientY, from: pos });
 			}}
