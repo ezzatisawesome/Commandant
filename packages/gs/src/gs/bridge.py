@@ -987,6 +987,7 @@ class Bridge:
         # asyncio only: the pack command awaiting its ack, and when to stop
         # believing it is. PX4 relays one at a time, and acks carry no node.
         self._pack_cmd: tuple[str, int] | None = None
+        self._pack_timed_out: str | None = None   # the pack command whose ack never came
         self._commander: Any = None                        # asyncio only
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_link_state: str | None = None
@@ -1296,6 +1297,10 @@ class Bridge:
                 continue
             if waiting or e["tries"] >= (1 if pack else CMD_MAX_TRIES):
                 del self._pending[cid]
+                if pack:
+                    # It went out and was never answered: its late ack may still
+                    # come, and an ack names no pack (_emit_ack holds the next).
+                    self._pack_timed_out = cid
                 self._report(cid, ok=False, result=-1, text="timeout (in progress)" if waiting
                              else _bms.no_answer(e["params"]) if pack else "timeout")
                 # One owed ACK, not one per send: a timeout usually means the
@@ -2455,6 +2460,8 @@ class Bridge:
                     if e["mav_cmd"] == msg.command and e["tries"] > 0:
                         e["swallowed"] = e.get("swallowed", 0) + 1
                         break
+                if msg.command == _bms.MAV_CMD_PACK:
+                    self._pack_cmd = None    # the late ack came: nothing more is owed
                 if echo.get("late"):
                     echo["late"] = 0
                     self._broadcast({
@@ -2915,9 +2922,9 @@ class Bridge:
                 # A second one would meet PX4 busy, and its "busy" ack would be
                 # matched to the first (an ack names the command, not the pack).
                 if self._pack_cmd is not None and _mono_ms() < self._pack_cmd[1]:
-                    await self._refuse(ws, "ack", rid, "a pack command is still waiting for its "
-                                       "answer (up to 6 s), or for a late answer after it timed "
-                                       "out (up to 10 s); send this one after it")
+                    await self._refuse(ws, "ack", rid, "the previous pack command is still waiting "
+                                       "for its answer, or for a late answer after it timed out; "
+                                       "send this one after it")
                     return
                 self._pack_cmd = (rid, _mono_ms() + 2 * _bms.ACK_WAIT_MS)
             self._pending_clients[rid] = ws     # where the eventual ack goes
@@ -3061,11 +3068,12 @@ class Bridge:
         self._cmd_log(event["id"], "final" if final else "interim",
                       {k: event[k] for k in ("ok", "result", "text")})
         if self._pack_cmd is not None and self._pack_cmd[0] == event["id"] and event.get("final", True):
-            # No answer: its late ack may still come, and an ack names no pack, so
-            # the next pack command waits out LATE_ACK_WINDOW_MS rather than have
-            # that late ack taken for its own.
-            self._pack_cmd = ((event["id"], _mono_ms() + LATE_ACK_WINDOW_MS)
-                              if event.get("result") == -1 else None)
+            # A real timeout (sent, never answered) holds the next pack command
+            # until its late ack arrives or LATE_ACK_WINDOW_MS passes; any other
+            # end (answered, never sent, refused) releases it now.
+            late = self._pack_timed_out == event["id"]
+            self._pack_cmd = (event["id"], _mono_ms() + LATE_ACK_WINDOW_MS) if late else None
+            self._pack_timed_out = None
         practice = self._practice_cmds.get(event["id"])
         if practice is None:
             self._spawn(self._deliver_ack(event))

@@ -545,9 +545,9 @@ def test_a_pack_command_with_no_answer_is_not_resent_and_holds_the_next_back(por
         await send(ws, type="command", id="k1", name="pack", args={"node": 41, "action": "off"})
         await send(ws, type="command", id="k2", name="pack", args={"node": 43, "action": "on"})
         held = await ack_for(ws, "k2", "ack", tries=200)
-        assert (held["ok"], held["text"]) == (False, "a pack command is still waiting for its answer "
-                                                     "(up to 6 s), or for a late answer after it timed "
-                                                     "out (up to 10 s); send this one after it")
+        assert (held["ok"], held["text"]) == (False, "the previous pack command is still waiting "
+                                                     "for its answer, or for a late answer after it timed "
+                                                     "out; send this one after it")
         ack = await ack_for(ws, "k1", "ack", tries=200)
         assert ack["ok"] is False and ack["result"] == -1
         assert ack["text"].startswith("Pack 2 (node 41) off: no answer from PX4 in 1 s.")
