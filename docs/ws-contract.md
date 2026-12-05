@@ -349,8 +349,15 @@ no room for.
 | `arm`      | `{ "force": false }`                   | `COMMAND_LONG` `MAV_CMD_COMPONENT_ARM_DISARM` p1=1  |
 | `disarm`   | `{ "force": false }`                   | `COMMAND_LONG` `MAV_CMD_COMPONENT_ARM_DISARM` p1=0  |
 | `set_mode` | `{ "main": 4, "sub": 3 }` (e.g. LOITER)| `COMMAND_LONG` `MAV_CMD_DO_SET_MODE`                |
+| `takeoff`    | `{ "alt": 30 }`            | `COMMAND_LONG` `MAV_CMD_NAV_TAKEOFF` (p7=alt, lat/lon NaN) |
+| `land`       | `{}`                       | `MAV_CMD_NAV_LAND`                         |
+| `rtl`        | `{}`                       | `MAV_CMD_NAV_RETURN_TO_LAUNCH`             |
+| `hold`       | `{}`                       | `MAV_CMD_NAV_LOITER_UNLIM` (or set_mode AUTO.LOITER) |
+| `reposition` | `{ "lat", "lon", "alt" }`  | `MAV_CMD_DO_REPOSITION` ("fly to here"; FW = loiter-at-point) |
+| `set_message_interval` | `{ "msgId": 30, "hz": 10 }` | `MAV_CMD_SET_MESSAGE_INTERVAL` (p2 = µs period, `-1` when hz ≤ 0) |
+| `pack`       | `{ "node": 41, "action": "on" }` | `MAV_CMD_USER_2` (31011), mojave-px4's pack relay: p1 = node id, p2 = 0 off / 1 on / 2 clear faults |
 
-Reuse the exact command shapes in `AircraftSim/src/px4/mavlink_io.py`
+Reuse the exact command shapes in `AircraftSim/packages/sim/src/aircraftsim/px4/mavlink_io.py`
 (`arm`, `set_mode`, targets system 1 / component 1).
 
 ### `claim` (authority)
@@ -404,24 +411,6 @@ action being rejected. A client should set its own authority state from `held`.
   transitions.
 - **Authority:** single commander (see `claim`). No cross-plane reach (never
   touches Guppi / power-system firmware).
-
----
-
-# Extensions (Phase 1 / 2 / 5)
-
-## More commands (console → gs `command`)
-Same `{type:"command", id, name, args}` envelope + `ack` response. Shapes mirror
-`AircraftSim/src/px4/mavlink_io.py` where present.
-
-| name         | args                       | MAVLink                                    |
-|--------------|----------------------------|--------------------------------------------|
-| `takeoff`    | `{ "alt": 30 }`            | `COMMAND_LONG` `MAV_CMD_NAV_TAKEOFF` (p7=alt, lat/lon NaN) |
-| `land`       | `{}`                       | `MAV_CMD_NAV_LAND`                         |
-| `rtl`        | `{}`                       | `MAV_CMD_NAV_RETURN_TO_LAUNCH`             |
-| `hold`       | `{}`                       | `MAV_CMD_NAV_LOITER_UNLIM` (or set_mode AUTO.LOITER) |
-| `reposition` | `{ "lat", "lon", "alt" }`  | `MAV_CMD_DO_REPOSITION` ("fly to here"; FW = loiter-at-point) |
-| `set_message_interval` | `{ "msgId": 30, "hz": 10 }` | `MAV_CMD_SET_MESSAGE_INTERVAL` (p2 = µs period, `-1` when hz ≤ 0) |
-| `pack`       | `{ "node": 41, "action": "on" }` | `MAV_CMD_USER_2` (31011), mojave-px4's pack relay: p1 = node id, p2 = 0 off / 1 on / 2 clear faults |
 
 ## Battery pack commands
 A battery pack is switched on or off, or its latched faults cleared, through
@@ -480,7 +469,7 @@ begin `gs:`. A battery pack's events come this way too, with `source: "pack"`
 and the structured fields in "Battery packs" above; a client that ignores them
 still shows the sentence. Every one is appended to gs's event log.
 
-## Parameters (Phase 2)
+## Parameters
 console → gs:
 ```json
 { "type": "param_refresh" }
@@ -504,7 +493,7 @@ gs → console:
 - `param_set` → `PARAM_SET`; confirm against the echoed `PARAM_VALUE`
   (value match) → `param_ack`; mismatch/timeout → `ok:false`.
 
-## Stream control (Phase 5)
+## Stream control
 
 A rate change is a **command**, so it is acked like one. console → gs:
 ```json
@@ -540,7 +529,7 @@ control not working.
 under that id, so a refusal (`not commander`) or a clamp is visible instead of
 the request appearing to do nothing.
 
-## Missions (Phase 4)
+## Missions
 
 A console-friendly item shape; gs maps each `kind` to a `MISSION_ITEM_INT`
 (lat/lon as int 1e7, `MAV_FRAME_GLOBAL_RELATIVE_ALT_INT` for waypoints):
@@ -688,7 +677,7 @@ Two constraints shape the automatic read:
   not reported to consoles. gs retries it after 5 s, three times, then waits
   for the next trigger.
 
-### Geofence + rally (Phase 4 extension)
+### Geofence + rally
 Same handshake, generalized by **`mission_type`** (`MAV_MISSION_TYPE_FENCE`=1,
 `MAV_MISSION_TYPE_RALLY`=2). Item kinds + MAV_CMD:
 
@@ -724,7 +713,7 @@ else has already gone wrong, so `accepted` has to mean it. The `fence_ack`
 authoring (the Upload button says why), but gs is the authority: it serves
 clients other than the console.
 
-## Param metadata (Phase 2 completion)
+## Param metadata
 PX4's `parameters.json` (name/shortDesc/longDesc/min/max/units/type/default) is
 bundled with the console and matched to live `param` values by name — units,
 range validation, and help text. Not on the MAVLink wire.
@@ -834,6 +823,6 @@ gs → console:
 - Every telemetry frame carries `practice: true` while gs runs with
   `--practice`, as it does `replay`, and `status` has a `practice` block.
 
-## Authority confirm (polish)
+## Authority confirm
 `claim` may carry an `id`; gs replies with an `ack {id, ok, text:"commander"|"not
 commander"}` so the console can show whether it holds command authority.
