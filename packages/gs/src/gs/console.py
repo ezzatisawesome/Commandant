@@ -15,6 +15,9 @@ SCRIPT_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.cmd$")
 SCRIPT_MAX_BYTES = 64 * 1024
 LABEL_MAX = {"name": 40, "via": 80}
 RAW_PARAMS = 7
+# Commands gs sends with checks of their own: the pack relay one at a time
+# (its acks name no pack), a stream rate within the link budget.
+RAW_NOT_ALLOWED = {31011: "pack", 511: "stream"}
 
 
 class ConsoleError(ValueError):
@@ -50,6 +53,9 @@ def load_raw_allow(path: str) -> dict[int, dict[str, Any]]:
             raise ConsoleError(f"--raw-allow {path}: [[allow]] #{i} name and reason must be non-empty text")
         if cmd in allowed:
             raise ConsoleError(f"--raw-allow {path}: command {cmd} is listed twice")
+        if cmd in RAW_NOT_ALLOWED:
+            raise ConsoleError(f"--raw-allow {path}: command {cmd} has its own verb with guards a raw "
+                               f"send would skip: use `{RAW_NOT_ALLOWED[cmd]}`")
         allowed[cmd] = {"name": entry["name"], "reason": entry["reason"]}
     return allowed
 

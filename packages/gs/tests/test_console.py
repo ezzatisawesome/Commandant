@@ -3,6 +3,8 @@ write's journey told to every console, the raw allowlist, and the scripts folder
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import websockets
 from _helpers import (
@@ -104,7 +106,7 @@ def test_raw_command_only_from_the_allowlist(tmp_path, ports):
             assert (await claim(ws))["ok"] is True
             await send(ws, type="command_raw", id="r1", command=31000, params=[0] * 7)
             no = await ack_for(ws, "r1", "ack")
-            assert no["ok"] is False and str(allow) in no["text"]
+            assert no["ok"] is False and no["text"] == "command 31000 is not in raw.toml"     # the file's name, not its path
             await send(ws, type="command_raw", id="r2", command=192, params=[-1, 1, 0, 0])
             bad = await ack_for(ws, "r2", "ack")
             assert bad["ok"] is False and "7" in bad["text"]
@@ -165,3 +167,58 @@ def test_scripts_are_refused_without_a_folder(ports):
             assert got["ok"] is False and "--scripts" in got["text"]
 
     run_served(ws_bridge(ports), scenario)
+
+
+def test_another_console_cannot_rewrite_a_command_by_quoting_its_id(ports):
+    """A viewer that reuses the commander's id (it is in every cmd_log) is
+    turned away without touching the commander's log: the arm still gets its
+    real verdict, and nobody is told it was refused."""
+    bridge = ws_bridge(ports)
+    stop = start_px4(ports["mav"], _ack_commands)
+
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as pilot, websockets.connect(ws_url(ports)) as viewer:
+            assert (await claim(pilot, name="pilot"))["ok"] is True
+            await send(pilot, type="command", id="a1", name="arm", args={})
+            assert await _log(viewer, "a1", "sent") is not None
+            await send(viewer, type="command", id="a1", name="disarm", args={})
+            await send(viewer, type="script_save", id="a1", name="x.cmd", text="")
+            final = await _log(viewer, "a1", "final")
+            assert final is not None and final["ok"] is True, "the arm's verdict was lost or rewritten"
+        assert not [e for e in bridge._cmd_ring if e["phase"] == "refused"], list(bridge._cmd_ring)
+
+    run_served(bridge, scenario, stop=stop)
+
+
+def test_param_set_is_told_and_the_relay_never_hears_who(ports):
+    bridge = ws_bridge(ports)
+    offered = []
+    class Relay:                    # the hosted viewer's uplink, recording what it is offered
+        connected, sent, dropped = True, 0, 0
+
+        def offer(self, payload, kind):
+            offered.append((kind, payload))
+
+        async def run(self):
+            return None
+
+    bridge.relay = Relay()
+
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as ws:
+            assert (await claim(ws, name="you@laptop"))["ok"] is True
+            await send(ws, type="param_set", id="p1", name="FW_AIRSPD_TRIM", value=11.5, via="script t.cmd run 1 line 1")
+            sent = await _log(ws, "p1", "sent")
+            assert (sent["name"], sent["value"], sent["by"]) == ("FW_AIRSPD_TRIM", 11.5, "you@laptop")
+
+    run_served(bridge, scenario)
+    told = [json.loads(p) for kind, p in offered if kind == "cmd_log"]
+    assert told and all("by" not in e and "via" not in e for e in told), told
+
+
+def test_pack_and_stream_cannot_be_allowlisted_raw(tmp_path):
+    for cmd, verb in ((31011, "pack"), (511, "stream")):
+        f = tmp_path / "raw.toml"
+        f.write_text(f'[[allow]]\ncommand = {cmd}\nname = "x"\nreason = "y"\n')
+        with pytest.raises(console.ConsoleError, match=verb):
+            console.load_raw_allow(str(f))

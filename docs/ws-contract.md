@@ -870,7 +870,13 @@ for its answer.
 `mavCmd`/`params` are absent for `param_set`, which carries `name` and
 `value` instead. The requesting console still gets its own `ack` /
 `param_ack` as before. Every `sent`, `refused` and `final` is also an event-log
-line (`kind: "command"`), so a session's commands can be read back after.
+line (`kind: "command"`), so a session's commands can be read back after
+(a write's refusal is that line alone, not also a `refusal` line).
+
+An `id` names one write until its `final`: a write reusing an id still in
+flight (yours, or one copied from another console's `cmd_log`) is answered
+`ok: false, "request id already in use"` and touches nothing else. The hosted
+viewer (relay) gets `cmd_log` without `by` and `via`, and never `scripts`.
 
 ### `cmd_history` (gs → a console, once, on connect)
 ```json
@@ -890,9 +896,12 @@ command = 192
 name = "MAV_CMD_DO_REPOSITION"
 reason = "fly to a point by hand while testing"
 ```
-A number not in the file is `refused` naming the file; without the flag every
-`command_raw` is refused ("raw commands are off"). `params` is exactly 7
-finite numbers.
+A number not in the file is `refused` naming the file (its name, not its
+path); without the flag every `command_raw` is refused ("raw commands are
+off"). `params` is exactly 7 finite numbers. The file may not list 31011 (the
+pack relay) or 511 (a stream rate): gs sends those through `pack` and `stream`
+with checks a raw send would skip (one pack command at a time; the link
+budget), and refuses to start with them listed.
 
 ### Scripts: `scripts_list`, `script_get`, `script_save`
 Scripts are `.cmd` text files in the folder gs was started with

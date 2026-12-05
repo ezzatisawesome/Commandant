@@ -67,6 +67,7 @@ ASKED_MAX = 256                  # request ids remembered, to name a refusal in 
 ASKED_TEXT_MAX = 80
 CMD_HISTORY_MAX = 200             # cmd_log messages a console is sent on connect
 CONSOLE_WRITES = ("command", "command_raw", "param_set")
+NOT_RELAYED = frozenset({"scripts"})      # broadcasts the public viewer is never sent
 TARGET_STALE_MS = 3000           # re-request POSITION_TARGET once the setpoint stream goes quiet
 # The age group of each message: fields that arrive together go stale together.
 _AGE_GROUPS = {
@@ -958,6 +959,8 @@ class Bridge:
         self._names: dict[Any, str] = {}     # asyncio only: ws -> the name its claim gave
         self._cmd_meta: dict[str, dict[str, Any]] = {}     # asyncio only: id -> who asked, until final
         self._cmd_ring: deque[dict[str, Any]] = deque(maxlen=CMD_HISTORY_MAX)
+        self._cmd_owner: dict[str, Any] = {}     # asyncio only: id -> the console that sent it, until final
+        self._cmd_told: deque[str] = deque(maxlen=CMD_HISTORY_MAX)     # ids whose verdict cmd_log carried
         self._last_target_at = 0
         self._last_req_at: dict[int, int] = {}   # stream requests: when, and how often (backoff)
         self._req_tries: dict[int, int] = {}
@@ -1364,7 +1367,13 @@ class Bridge:
         elif kind == "statustext":      # every status text is saved, whoever is connected
             self._record("pack" if obj.get("source") == "pack" else "statustext",
                          **{k: v for k, v in obj.items() if k not in ("type", "t")})
-        self._post(self._do_broadcast, dumps(obj), obj.get("type", "event"))
+        # The public viewer (relay) sees what a console asked and was answered,
+        # never who asked or from which script, nor the operator's script list.
+        payload = dumps(obj)
+        relayed = (None if kind in NOT_RELAYED
+                   else dumps({k: v for k, v in obj.items() if k not in ("by", "via")}) if kind == "cmd_log"
+                   else payload)
+        self._post(self._do_broadcast, payload, kind or "event", relayed)
 
     def _drop_slow_clients(self) -> int:
         """Close any console whose unsent backlog is running away:
@@ -1398,12 +1407,14 @@ class Bridge:
             print(f"[gs] dropped {dropped} console(s) over {CLIENT_BACKLOG_MAX_BYTES} B of unsent telemetry")
         return dropped
 
-    def _do_broadcast(self, payload: str, kind: str = "event") -> None:
+    def _do_broadcast(self, payload: str, kind: str = "event", relay_payload: str | None = "") -> None:
         self._drop_slow_clients()
         if self._clients:
             websockets.broadcast(self._clients, payload)
-        if self.relay is not None:
-            self.relay.offer(payload, kind)
+        if relay_payload == "":
+            relay_payload = payload
+        if self.relay is not None and relay_payload is not None:
+            self.relay.offer(relay_payload, kind)
 
     def clamp_stream_hz(self, msg_id: int, hz: float) -> float:
         """Cap a requested stream rate to the link's budget, and say so: a rate
@@ -2772,9 +2783,10 @@ class Bridge:
     async def _send(self, ws: Any, obj: dict[str, Any]) -> None:
         if obj.get("id") is not None and obj.get("final", True):
             asked = self._asked.pop(obj["id"], None)
-            if obj.get("ok") is False:
+            if obj.get("ok") is False and obj["id"] not in self._cmd_told:
                 # Every request turned down is saved with what was asked: the
-                # reply itself carries only the id.
+                # reply itself carries only the id. A write's verdict is
+                # already saved as its cmd_log line.
                 self._record("refusal", reply=obj.get("type"), asked=asked,
                              text=obj.get("text"), result=obj.get("result"), id=obj["id"])
         try:
@@ -2785,7 +2797,7 @@ class Bridge:
     async def _refuse(self, ws: Any, reply: str, rid: Any, text: str, result: int | None = -1,
                       **more: Any) -> None:
         """Turn a request down, in the shape of the reply it would have had."""
-        if isinstance(rid, str) and rid in self._cmd_meta:
+        if isinstance(rid, str) and self._cmd_owner.get(rid) is ws and rid not in self._pending_clients:
             self._cmd_log(rid, "refused", {"ok": False, "text": text})
         await self._send(ws, {"type": reply, "id": rid, **more, "ok": False,
                               **({} if result is None else {"result": result}), "text": text})
@@ -2826,11 +2838,20 @@ class Bridge:
             if len(self._asked) > ASKED_MAX:
                 del self._asked[next(iter(self._asked))]
         commander = ws is self._commander
-        if mtype in CONSOLE_WRITES and isinstance(rid, str) and rid and rid not in self._cmd_meta:
+        if mtype in CONSOLE_WRITES and isinstance(rid, str) and rid:
+            if rid in self._cmd_meta or rid in self._pending_clients:
+                # An id names one write: a second use (or another console
+                # quoting one it saw in cmd_log) must not touch the first's log.
+                await self._send(ws, {"type": "param_ack" if mtype == "param_set" else "ack", "id": rid,
+                                      "ok": False, "result": -1, "text": "request id already in use"})
+                return
             self._cmd_meta[rid] = {"by": self._by(ws), "via": _console.label(msg.get("via"), "via"),
                                    "asked": self._asked.get(rid)}
+            self._cmd_owner[rid] = ws
             if len(self._cmd_meta) > ASKED_MAX:     # a write that never resolved must not pile up
-                del self._cmd_meta[next(iter(self._cmd_meta))]
+                stale = next(iter(self._cmd_meta))
+                del self._cmd_meta[stale]
+                self._cmd_owner.pop(stale, None)
 
         if mtype == "claim":
             name = _console.label(msg.get("name"), "name")
@@ -2915,7 +2936,7 @@ class Bridge:
                 return
             mav_cmd = msg.get("command")
             if isinstance(mav_cmd, bool) or not isinstance(mav_cmd, int) or mav_cmd not in self.raw_allow:
-                await self._refuse(ws, "ack", rid, f"command {mav_cmd!r} is not in {self.raw_allow_path}")
+                await self._refuse(ws, "ack", rid, f"command {mav_cmd!r} is not in {os.path.basename(self.raw_allow_path or '')}")
                 return
             try:
                 params = _console.raw_params(msg.get("params"))
@@ -3212,6 +3233,8 @@ class Bridge:
             self._record("command", **{k: v for k, v in entry.items() if k not in ("type", "t")})
         if phase in ("refused", "final"):
             del self._cmd_meta[rid]
+            self._cmd_owner.pop(rid, None)
+            self._cmd_told.append(rid)
         self._broadcast(entry)
 
     async def _on_script_message(self, ws: Any, mtype: str, rid: Any, msg: dict[str, Any],
@@ -3263,9 +3286,12 @@ class Bridge:
                 for msg in first:
                     if msg is not None:
                         await self._send(ws, msg)
-            await self._send(ws, {"type": "cmd_history", "items": list(self._cmd_ring)})
             await self._send_drill_to(ws)       # a console that has just connected is crew until it claims
+            # The command log so far and every line after it: copied and
+            # registered with no await between, so no cmd_log falls in a gap.
+            cmd_history = {"type": "cmd_history", "items": list(self._cmd_ring)}
             self._clients.add(ws)
+            await self._send(ws, cmd_history)
             peer = _peer(ws)
             self._record("console", text=f"console connected from {peer}", peer=peer,
                          clients=len(self._clients))
