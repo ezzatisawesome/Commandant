@@ -82,18 +82,19 @@ class Scripts:
             raise ConsoleError(f"--scripts {folder}: not a folder")
 
     def _path(self, name: Any) -> Path:
-        if not isinstance(name, str) or not SCRIPT_NAME.match(name) or name.startswith("."):
+        if not isinstance(name, str) or not SCRIPT_NAME.fullmatch(name) or name.startswith("."):
             raise ConsoleError(f"a script name is letters, digits, _ . - ending .cmd, not {name!r}")
         return self.folder / name
 
     def list(self) -> list[dict[str, Any]]:
         items = []
         for p in sorted(self.folder.glob("*.cmd")):
-            if not p.is_file() or not SCRIPT_NAME.match(p.name):
+            if not p.is_file() or not SCRIPT_NAME.fullmatch(p.name):
                 continue
             try:
-                text = p.read_text(errors="replace")
-                items.append({"name": p.name, "lines": len(text.splitlines()),
+                with p.open("rb") as f:     # bounded: a huge file must not stall the loop
+                    head = f.read(SCRIPT_MAX_BYTES)
+                items.append({"name": p.name, "lines": len(head.splitlines()),
                               "modifiedMs": int(p.stat().st_mtime * 1000)})
             except OSError:
                 continue
@@ -102,6 +103,8 @@ class Scripts:
     def read(self, name: Any) -> str:
         path = self._path(name)
         try:
+            if path.stat().st_size > SCRIPT_MAX_BYTES:
+                raise ConsoleError(f"{name} is over {SCRIPT_MAX_BYTES // 1024} KiB: not a script this page runs")
             return path.read_text(errors="replace")
         except FileNotFoundError:
             raise ConsoleError(f"no script {name}") from None
@@ -112,7 +115,10 @@ class Scripts:
         path = self._path(name)
         if not isinstance(text, str):
             raise ConsoleError("a script's text must be a string")
-        data = text.encode()
+        try:
+            data = text.encode()
+        except UnicodeEncodeError:
+            raise ConsoleError("a script's text must be valid Unicode") from None
         if len(data) > SCRIPT_MAX_BYTES:
             raise ConsoleError(f"a script is at most {SCRIPT_MAX_BYTES // 1024} KiB")
         tmp = path.with_name(f".{path.name}.{int(time.time() * 1000)}.tmp")

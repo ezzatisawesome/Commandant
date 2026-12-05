@@ -57,11 +57,16 @@ def test_a_command_is_told_to_every_console_with_who_and_why(ports):
 
 
 def test_a_refused_write_is_told_and_a_late_console_gets_the_history(ports):
+    """The commander's refused write is everyone's to see, late consoles included;
+    a write from a console without command is told to it alone."""
     async def scenario():
-        async with websockets.connect(ws_url(ports)) as ws:
-            await send(ws, type="command", id="x1", name="arm", args={})      # never claimed
+        async with websockets.connect(ws_url(ports)) as ws, websockets.connect(ws_url(ports)) as other:
+            await send(other, type="command", id="o1", name="arm", args={})     # never claimed
+            assert (await ack_for(other, "o1", "ack"))["text"] == "not commander"
+            assert (await claim(ws))["ok"] is True
+            await send(ws, type="command", id="x1", name="frob", args={})
             refused = await _log(ws, "x1", "refused")
-            assert refused is not None and refused["ok"] is False and refused["text"] == "not commander"
+            assert refused is not None and refused["ok"] is False and "frob" in refused["text"]
         async with websockets.connect(ws_url(ports)) as late:
             hist = await recv_until(late, lambda x: x.get("type") == "cmd_history")
             assert hist is not None and [e["cmd"] for e in hist["items"]] == ["x1"]
@@ -145,9 +150,10 @@ def test_scripts_list_read_and_save(tmp_path, ports):
             assert (await ack_for(watcher, "g1", "script"))["text"] == "arm\nmode mission\n"
             await send(watcher, type="script_save", id="s0", name="x.cmd", text="arm\n")
             assert (await ack_for(watcher, "s0", "script_ack"))["text"] == "not commander"
-            for bad in ("../escape.cmd", "x.txt", ".hidden.cmd", 7):
-                await send(watcher, type="script_get", id="gb", name=bad)
-                assert (await ack_for(watcher, "gb", "script"))["ok"] is False, bad
+            for i, bad in enumerate(("../escape.cmd", "x.txt", ".hidden.cmd", 7, "x.cmd\n")):
+                await send(watcher, type="script_get", id=f"gb{i}", name=bad)
+                got = await ack_for(watcher, f"gb{i}", "script")
+                assert got["ok"] is False and "name" in got["text"], bad
             assert (await claim(pilot))["ok"] is True
             await send(pilot, type="script_save", id="s1", name="loiter.cmd", text="mode loiter\n")
             assert (await ack_for(pilot, "s1", "script_ack"))["ok"] is True
@@ -222,3 +228,62 @@ def test_pack_and_stream_cannot_be_allowlisted_raw(tmp_path):
         f.write_text(f'[[allow]]\ncommand = {cmd}\nname = "x"\nreason = "y"\n')
         with pytest.raises(console.ConsoleError, match=verb):
             console.load_raw_allow(str(f))
+
+
+def test_a_refused_claim_keeps_no_name_and_viewers_cannot_fill_the_log(ports):
+    """Without the hub token a console's claim is refused and its name is not
+    kept; its writes never reach the shared log or the public viewer."""
+    bridge = ws_bridge(ports, command_token="secret")
+    offered = []
+
+    class Relay:
+        connected, sent, dropped = True, 0, 0
+
+        def offer(self, payload, kind):
+            offered.append((kind, payload))
+
+        async def run(self):
+            return None
+
+    bridge.relay = Relay()
+
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as pilot, websockets.connect(ws_url(ports)) as spoof:
+            assert (await claim(pilot, name="pilot", token="secret"))["ok"] is True
+            assert (await claim(spoof, cid="s0", name="pilot"))["ok"] is False
+            await send(pilot, type="command", id="a1", name="arm", args={})
+            assert await _log(pilot, "a1", "sent") is not None
+            for i in range(250):
+                await send(spoof, type="command", id=f"x{i}", name="hello world", args={})
+            assert (await ack_for(spoof, "x249", "ack"))["text"] == "not commander"
+
+    run_served(bridge, scenario)
+    assert [e["cmd"] for e in bridge._cmd_ring if e["phase"] == "sent"] == ["a1"], "the commander's arm was evicted"
+    assert all(e["cmd"] == "a1" for e in bridge._cmd_ring)
+    assert not [p for kind, p in offered if kind == "cmd_log" and "hello" in p]
+
+
+def test_a_write_that_breaks_gs_is_answered_under_its_own_id(ports):
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as ws:
+            assert (await claim(ws))["ok"] is True
+            await ws.send('{"type":"command","id":"s1","name":"set_message_interval","args":{"msgId":Infinity,"hz":5}}')
+            ack = await ack_for(ws, "s1", "ack")
+            assert ack is not None and ack["ok"] is False
+            await send(ws, type="command", id="s1", name="land", args={})       # the id is free again
+            again = await ack_for(ws, "s1", "ack")
+            assert again["text"] != "request id already in use"
+
+    run_served(ws_bridge(ports), scenario)
+
+
+def test_script_text_must_be_unicode_and_names_are_whole(tmp_path):
+    s = console.Scripts(str(tmp_path))
+    with pytest.raises(console.ConsoleError, match="Unicode"):
+        s.save("x.cmd", "\ud800")
+    with pytest.raises(console.ConsoleError, match="name"):
+        s.save("x.cmd\n", "arm\n")
+    (tmp_path / "big.cmd").write_bytes(b"arm\n" * (console.SCRIPT_MAX_BYTES // 2))
+    with pytest.raises(console.ConsoleError, match="KiB"):
+        s.read("big.cmd")
+    assert [i["name"] for i in s.list()] == ["big.cmd"]

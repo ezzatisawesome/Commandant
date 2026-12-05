@@ -842,7 +842,8 @@ four below; gs never parses console text.
 { "type": "claim", "id": "<uuid>", "name": "you@laptop" }
 ```
 Optional, at most 40 characters: what the command log calls this console
-(`by`). Without it, `by` is the console's address. It labels; it grants nothing.
+(`by`), kept only when the claim is granted. Without it, `by` is the
+console's address. It labels; it grants nothing.
 
 ### `via` on any write
 `command`, `command_raw` and `param_set` may carry `"via": "<text>"` (at most
@@ -850,7 +851,10 @@ Optional, at most 40 characters: what the command log calls this console
 it in `cmd_log` and the event log. It labels; it grants nothing.
 
 ### `cmd_log` (gs → every console)
-Every `command`, `command_raw` and `param_set`, from any console, as it moves:
+Every `command`, `command_raw` and `param_set` (with a string `id`) from the
+commander's console, as it moves. A write from a console without command is
+refused to that console alone (and the event log): it never enters the shared
+log, so a console without command or the hub token cannot fill it.
 ```json
 { "type": "cmd_log", "cmd": "<uuid>", "phase": "sent", "by": "you@laptop",
   "via": null, "asked": "command arm", "mavCmd": 400, "params": [1,0,0,0,0,0,0], "t": 1764950000000 }
@@ -862,8 +866,9 @@ Every `command`, `command_raw` and `param_set`, from any console, as it moves:
 `phase` is `sent` (gs accepted it for the link), `resent` (no answer yet,
 sent again), `interim` (PX4 answered but it is not done: IN_PROGRESS, or a
 mode PX4 accepted and has not yet reported), `final` (the verdict), or
-`refused` (gs turned it down before sending: not commander, bad arguments,
-not on the raw allowlist; nothing reached the aircraft). Only `sent` and
+`refused` (gs turned it down before queueing it: bad arguments, not on the
+raw allowlist; nothing reached the aircraft). A `param_set` whose name or
+value the link layer rejects shows as `sent` then a failed `final`. Only `sent` and
 `refused` carry `by`, `via` and `asked`. `cmd` is the request's `id`; it is not
 called `id` so that a client matching replies by `id` never takes a log line
 for its answer.
@@ -876,7 +881,9 @@ line (`kind: "command"`), so a session's commands can be read back after
 An `id` names one write until its `final`: a write reusing an id still in
 flight (yours, or one copied from another console's `cmd_log`) is answered
 `ok: false, "request id already in use"` and touches nothing else. The hosted
-viewer (relay) gets `cmd_log` without `by` and `via`, and never `scripts`.
+viewer (relay) gets `cmd_log` without `by` and `via`, never a `refused` line,
+and never `scripts`. A message gs fails on is still answered under its own
+`id`, so its write's log line closes and the id is free again.
 
 ### `cmd_history` (gs → a console, once, on connect)
 ```json
@@ -906,7 +913,8 @@ budget), and refuses to start with them listed.
 ### Scripts: `scripts_list`, `script_get`, `script_save`
 Scripts are `.cmd` text files in the folder gs was started with
 (`--scripts DIR`); without it, the three are refused ("no scripts folder").
-A name is `[A-Za-z0-9_.-]+` ending `.cmd`, never a path.
+A name is `[A-Za-z0-9_.-]+` ending `.cmd`, never a path. A file over 64 KiB
+is listed but not read.
 ```json
 { "type": "scripts_list", "id": "<uuid>" }
 { "type": "scripts", "id": "<uuid>", "items": [{ "name": "preflight.cmd", "lines": 8, "modifiedMs": 1764950000000 }] }

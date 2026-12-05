@@ -810,6 +810,15 @@ def _mono_ms() -> int:
     return int((time.monotonic() - _MONO_EPOCH) * 1000) + _MONO_ORIGIN_MS
 
 
+def _request_of(raw: Any) -> tuple[Any, Any]:
+    """A message's (id, type) for answering it, or (None, None) when unreadable."""
+    try:
+        msg = json.loads(raw)
+    except Exception:
+        return None, None
+    return (msg.get("id"), msg.get("type")) if isinstance(msg, dict) else (None, None)
+
+
 def _peer(ws: Any) -> str:
     """A console's address, for the event log."""
     addr = getattr(ws, "remote_address", None)
@@ -1375,7 +1384,7 @@ class Bridge:
         # The public viewer (relay) sees what a console asked and was answered,
         # never who asked or from which script, nor the operator's script list.
         payload = dumps(obj)
-        relayed = (None if kind in NOT_RELAYED
+        relayed = (None if kind in NOT_RELAYED or (kind == "cmd_log" and obj.get("phase") == "refused")
                    else dumps({k: v for k, v in obj.items() if k not in ("by", "via")}) if kind == "cmd_log"
                    else payload)
         self._post(self._do_broadcast, payload, kind or "event", relayed)
@@ -2845,7 +2854,11 @@ class Bridge:
             if len(self._asked) > ASKED_MAX:
                 del self._asked[next(iter(self._asked))]
         commander = ws is self._commander
-        if mtype in CONSOLE_WRITES and isinstance(rid, str) and rid:
+        # Only the commander's writes enter the shared command log: anyone else's
+        # is refused to the asker and the event log alone, so a console without
+        # command (or the hub token) cannot fill every console's log, or the
+        # public viewer's, with lines of its own.
+        if mtype in CONSOLE_WRITES and isinstance(rid, str) and rid and commander:
             if rid in self._cmd_meta or rid in self._pending_clients:
                 # An id names one write: a second use (or another console
                 # quoting one it saw in cmd_log) must not touch the first's log.
@@ -2861,9 +2874,6 @@ class Bridge:
                 self._cmd_owner.pop(stale, None)
 
         if mtype == "claim":
-            name = _console.label(msg.get("name"), "name")
-            if name is not None:
-                self._names[ws] = name
             # A plain claim takes authority only if it is free (a page merely
             # loading must never take command from someone flying); `force` is
             # an operator pressing "Take command", and the displaced console is
@@ -2882,6 +2892,9 @@ class Bridge:
                     await self._refuse(ws, "ack", rid, why)
                 return
             displaced = self._commander if self._commander not in (None, ws) else None
+            name = _console.label(msg.get("name"), "name")      # a name is kept only by a granted claim
+            if name is not None:
+                self._names[ws] = name
             if self._commander is not ws:
                 self._record("commander", text=f"command taken over by {_peer(ws)} from {_peer(displaced)}"
                              if displaced is not None else f"command taken by {_peer(ws)}", peer=_peer(ws))
@@ -2912,7 +2925,7 @@ class Bridge:
                     try:    # the link budget applies to this spelling of a stream rate too
                         args = {**args, "hz": self.clamp_stream_hz(
                             int(args.get("msgId")), float(args.get("hz") or 0))}
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         pass  # build_command owns the complaint about bad args
                 mav_cmd, params = build_command(msg.get("name"), args)
             except (ValueError, TypeError) as exc:
@@ -3311,7 +3324,14 @@ class Bridge:
                         # One malformed message must not close the socket, and
                         # with it silently drop this client's command authority.
                         print(f"[gs] bad ws message ignored: {exc!r}")
-                        await self._refuse(ws, "ack", None, f"bad message: {exc}")
+                        # Answered under its own id, so the asker hears it and a
+                        # write's log line closes instead of holding the id.
+                        rid, mtype = _request_of(raw)
+                        await self._refuse(ws, "param_ack" if mtype == "param_set" else "ack", rid,
+                                           f"bad message: {exc}")
+                        if isinstance(rid, str) and self._cmd_owner.get(rid) is ws:
+                            self._cmd_meta.pop(rid, None)
+                            self._cmd_owner.pop(rid, None)
             except Exception:
                 pass  # connection dropped; cleaned up below
             finally:

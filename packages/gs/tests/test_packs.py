@@ -430,13 +430,13 @@ def test_the_event_log_keeps_pack_events_status_texts_and_refusals(tmp_path):
     b.flight_log.flush_events()
     lines = [json.loads(l) for l in path.read_text().splitlines()]
     # Each console write is a "command" line too (docs/ws-contract.md, cmd_log).
-    # A write's refusal is its cmd_log line alone, not a second "refusal" line.
-    assert [l["kind"] for l in lines] == ["pack", "pack", "statustext", "command", "refusal", "command"]
+    # The commander's write is a "command" line (cmd_log); a non-commander's
+    # refusal is a plain "refusal" line, never in the shared command log.
+    assert [l["kind"] for l in lines] == ["pack", "pack", "statustext", "command", "refusal", "refusal"]
     for l in lines:
         assert l["t"] > 1_600_000_000_000 and l["time"].endswith("Z") and l["tUs"] > 0
     lockout, sc, text, arm_sent, denied, not_commander = lines
     assert (arm_sent["phase"], arm_sent["cmd"], arm_sent["mavCmd"]) == ("sent", "a1", 400)
-    assert (not_commander["phase"], not_commander["cmd"]) == ("refused", "p1")
     assert (sc["event"], sc["pack"], sc["codes"]["fault"]) == ("fault_raised", 2, "SC")
     assert sc["what"] and sc["now"] and sc["do"] and sc["severity"] == packs.CRITICAL
     assert lockout["event"] == "state" and "type" not in lockout
