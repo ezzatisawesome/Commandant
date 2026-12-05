@@ -143,7 +143,9 @@ export type CommandName =
     | "arm" | "disarm" | "set_mode"
     | "takeoff" | "land" | "rtl" | "hold" | "reposition"
     // Stream control: args { msgId, hz }, hz 0 stops the stream.
-    | "set_message_interval";
+    | "set_message_interval"
+    // One battery pack through PX4's relay: args { node, action: "on" | "off" | "clear" }.
+    | "pack";
 
 // The console -> gs messages are built in services/telemetry.ts; their shapes
 // are docs/ws-contract.md's.

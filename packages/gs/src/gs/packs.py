@@ -7,7 +7,8 @@ phrases, says "failed to arm" for every reason a pack is off, and says nothing
 at all for a pack that stopped charging. So the array is decoded here
 (`decode`, mirroring mojave-fsw tools/dut-driver/px4_bms.py) and every CHANGE
 becomes an event (`PackWatch`): what happened, what the pack is doing now, what
-to do, and the raw codes.
+to do, and the raw codes. A pack is switched on or off, or its faults cleared,
+through PX4's relay (`command`), and the answer said in words (`ack_text`).
 
 The wording of each fault and its advice is the firmware's behaviour as written
 up in "How a battery pack's BMS behaves" (4 December 2026). What the pack "is
@@ -354,6 +355,86 @@ class PackWatch:
                     now_text="Unknown. Silence says nothing about its switches; "
                              "the codes are the last it sent."))
         return out
+
+
+# --- commanding a pack -----------------------------------------------------------
+# mojave-px4 relays one command to one pack (bms_control.hpp): MAV_CMD_USER_2,
+# param1 the pack's node id, param2 its mojave.bms.OutputCmd COMMAND_*. The
+# COMMAND_ACK carries the pack's RESULT_* in `progress` and its state after the
+# command in `result_param2`. The wording mirrors mojave-fsw
+# tools/dut-driver/px4_bms.py (command_pack).
+MAV_CMD_PACK = 31011                        # MAV_CMD_USER_2
+ACTIONS = {"off": 0, "on": 1, "clear": 2}   # OutputCmd COMMAND_DISABLE / ENABLE / CLEAR_FAULTS
+_ACTION_WORDS = {0: "off", 1: "on", 2: "clear faults"}
+_STATE_WORDS = {0: "off", 1: "on", 2: "locked out"}
+# The pack answers within its 4 s watchdog and PX4 waits 4.5 s for it, so a
+# pack command is sent once and its ack waited for this long: a resend inside
+# that window only meets PX4 still busy with the first.
+ACK_WAIT_MS = 6000
+# Why PX4 acks a command that was not applied, by (MAV_RESULT, the pack's RESULT_*).
+_PACK_REFUSALS = {(2, 2): "the pack's interlocks blocked it (a fault, LOCKOUT or a silent AFE)",
+                  (4, 0): "the pack rejected the request or did not answer"}
+# (2, 0) is PX4 refusing before anything reached the pack; result_param2 is then
+# why (UavcanBmsControl::Refusal). A build from before the reasons sends 0.
+_PX4_REFUSALS = {
+    0: "PX4 refused it and this PX4 build does not say why: the vehicle is armed, "
+       "or PX4 does not hear this pack",
+    1: "PX4 refused it as a bad request (the node id or the command)",
+    2: "the vehicle is armed and PX4 does not switch a pack off while armed; disarm first",
+    3: "PX4 does not hear this pack on CAN; check its power, its CAN cable and its node id",
+    4: "PX4 has not heard this pack's status for 3 s; retry once its telemetry is back",
+    5: "the pack is in LOCKOUT; wait for the lockout to end, then clear faults and enable again",
+    6: "airspeed or ground speed says the vehicle is flying, and PX4 does not switch a pack "
+       "off in flight; on the ground, the pack's own USB disable isolates it",
+    7: "the pack is under load (its current is above UAVCAN_BMS_OFF_A); remove the load, "
+       "or use the pack's own USB to isolate it",
+    8: "this PX4 build lacks a threshold parameter a pack switch-off is judged by "
+       "(LNDFW_AIRSPD_MAX, LNDFW_VEL_XY_MAX or UAVCAN_BMS_OFF_A), so it does not switch a "
+       "pack off; flash a mojave-px4 build that has all three, or use the pack's own USB "
+       "to isolate it",
+}
+_MAV_RESULTS = {0: "accepted", 1: "PX4 is busy with the previous pack request; try again",
+                2: "value refused", 3: "not supported by this PX4 build (no mojave-px4 pack relay)",
+                4: "the device did not answer"}
+
+
+def command(args: dict[str, Any]) -> tuple[int, list[float]]:
+    """A WS `pack` command's args ({node, action}) -> (MAV_CMD, 7 params)."""
+    node, action = args.get("node"), args.get("action")
+    if isinstance(node, bool) or not isinstance(node, int):
+        raise ValueError(f"pack needs an integer node id, got {node!r}")
+    if not NODE_FIRST <= node <= NODE_LAST:
+        raise ValueError(f"pack node id {node} is outside {NODE_FIRST}..{NODE_LAST}")
+    if action not in ACTIONS:
+        raise ValueError(f"pack action must be one of {', '.join(ACTIONS)}, got {action!r}")
+    return MAV_CMD_PACK, [float(node), float(ACTIONS[action]), 0, 0, 0, 0, 0]
+
+
+def _asked(params: list[float]) -> str:
+    node = int(params[0])
+    return f"Pack {unit_of(node)} (node {node}) {_ACTION_WORDS.get(int(params[1]), 'command')}"
+
+
+def ack_text(params: list[float], result: int, progress: int, param2: int) -> tuple[bool, str]:
+    """A pack command's COMMAND_ACK as (applied, what happened in words)."""
+    asked = _asked(params)
+    if (result, progress) == (2, 0):        # param2 is PX4's reason here, not a pack state
+        return False, f"{asked}: " + _PX4_REFUSALS.get(
+            param2, f"PX4 refused it (reason {param2}, newer than this gs)")
+    now = f"; it is now {_STATE_WORDS.get(param2, f'in state code {param2}')}"
+    if result == 0:
+        return True, f"{asked}: accepted{now}"
+    if (result, progress) == (2, 2):
+        return False, f"{asked}: {_PACK_REFUSALS[(2, 2)]}{now}"
+    return False, f"{asked}: " + _PACK_REFUSALS.get(
+        (result, progress), _MAV_RESULTS.get(result, f"MAV_RESULT {result}"))
+
+
+def no_answer(params: list[float]) -> str:
+    """A pack command PX4 never acknowledged."""
+    return (f"{_asked(params)}: no answer from PX4 in {ACK_WAIT_MS / 1000:.0f} s. The command or "
+            "its answer was lost, or this PX4 build has no pack relay; the pack may still have "
+            "acted, so read its tile before sending again")
 
 
 def statustext(ev: dict[str, Any], t_ms: int) -> dict[str, Any]:

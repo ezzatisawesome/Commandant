@@ -277,6 +277,8 @@ def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
         if not math.isfinite(hz):
             raise ValueError("hz must be finite")
         return M.MAV_CMD_SET_MESSAGE_INTERVAL, [float(msg_id), -1.0 if hz <= 0 else 1e6 / hz, 0, 0, 0, 0, 0]
+    if name == "pack":           # one battery pack on, off or clear faults, through PX4's relay
+        return _bms.command(args)
     raise ValueError(f"unknown command '{name}'")
 
 
@@ -965,6 +967,9 @@ class Bridge:
         self._mission_queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._pending: dict[str, dict[str, Any]] = {}      # commands awaiting COMMAND_ACK
         self._pending_clients: dict[str, Any] = {}         # asyncio only: id -> the ws to answer
+        # asyncio only: the pack command awaiting its ack, and when to stop
+        # believing it is. PX4 relays one at a time, and acks carry no node.
+        self._pack_cmd: tuple[str, int] | None = None
         self._commander: Any = None                        # asyncio only
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_link_state: str | None = None
@@ -1266,13 +1271,16 @@ class Bridge:
                                   + (f": {v['reason']}" if v["reason"] else ""))
         for cid, e in list(self._pending.items()):
             waiting = e.get("in_progress_ms")       # IN_PROGRESS: no resends, a bounded wait
+            # A pack command is sent once: PX4 answers a resend "busy" while the pack is still deciding.
+            pack = e["mav_cmd"] == _bms.MAV_CMD_PACK
             if waiting and now - waiting <= CMD_IN_PROGRESS_MS:
                 continue
-            if not waiting and now - e["last_send_ms"] < CMD_RETRY_MS:
+            if not waiting and now - e["last_send_ms"] < (_bms.ACK_WAIT_MS if pack else CMD_RETRY_MS):
                 continue
-            if waiting or e["tries"] >= CMD_MAX_TRIES:
+            if waiting or e["tries"] >= (1 if pack else CMD_MAX_TRIES):
                 del self._pending[cid]
-                self._report(cid, ok=False, result=-1, text="timeout (in progress)" if waiting else "timeout")
+                self._report(cid, ok=False, result=-1, text="timeout (in progress)" if waiting
+                             else _bms.no_answer(e["params"]) if pack else "timeout")
                 # One owed ACK, not one per send: a timeout usually means the
                 # ACKs were lost, and owing them all would eat the retry's replies.
                 self._ack_echoes[e["mav_cmd"]] = {"n": 1, "until": now + LATE_ACK_WINDOW_MS, "late": 1}
@@ -2449,6 +2457,11 @@ class Bridge:
                                       "reason": None}
             self._report(cid, ok=True, result=msg.result, final=False,
                          text=f"accepted; waiting for {done['expect_mode']}")
+        elif msg.command == _bms.MAV_CMD_PACK:
+            # The relay's ack also carries the pack's own answer and state.
+            ok, text = _bms.ack_text(done["params"], msg.result, getattr(msg, "progress", 0) or 0,
+                                     getattr(msg, "result_param2", 0) or 0)
+            self._report(cid, ok=ok, result=msg.result, text=text)
         else:
             self._report(cid, ok=ok, result=msg.result, text=result_text(msg.result))
 
@@ -2851,6 +2864,14 @@ class Bridge:
             except (ValueError, TypeError) as exc:
                 await self._refuse(ws, "ack", rid, str(exc))
                 return
+            if mav_cmd == _bms.MAV_CMD_PACK:
+                # A second one would meet PX4 busy, and its "busy" ack would be
+                # matched to the first (an ack names the command, not the pack).
+                if self._pack_cmd is not None and _mono_ms() < self._pack_cmd[1]:
+                    await self._refuse(ws, "ack", rid, "a pack command is still waiting for its "
+                                       "answer (up to 6 s); send this one after it")
+                    return
+                self._pack_cmd = (rid, _mono_ms() + 2 * _bms.ACK_WAIT_MS)
             self._pending_clients[rid] = ws     # where the eventual ack goes
             self._cmd_queue.put({"id": rid, "mav_cmd": mav_cmd, "params": params})
 
@@ -2959,6 +2980,8 @@ class Bridge:
         task.add_done_callback(self._tasks.discard)
 
     def _emit_ack(self, event: dict[str, Any]) -> None:
+        if self._pack_cmd is not None and self._pack_cmd[0] == event["id"] and event.get("final", True):
+            self._pack_cmd = None
         practice = self._practice_cmds.get(event["id"])
         if practice is None:
             self._spawn(self._deliver_ack(event))

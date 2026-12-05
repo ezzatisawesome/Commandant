@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 os.environ.setdefault("MAVLINK20", "1")
 
@@ -442,3 +443,120 @@ def test_the_event_log_keeps_pack_events_status_texts_and_refusals(tmp_path):
     b.flight_log.stop()
     b.flight_log.write_event("statustext", text="after the log closed")     # dropped, not raised
     assert len(path.read_text().splitlines()) == 5
+
+
+# --- commanding a pack -----------------------------------------------------------
+
+@pytest.mark.parametrize("args,why", [
+    ({"node": 39, "action": "on"}, "pack node id 39 is outside 40..51"),
+    ({"node": 52, "action": "on"}, "pack node id 52 is outside 40..51"),
+    ({"node": 41.0, "action": "on"}, "pack needs an integer node id, got 41.0"),
+    ({"node": True, "action": "on"}, "pack needs an integer node id, got True"),
+    ({"action": "on"}, "pack needs an integer node id, got None"),
+    ({"node": 41, "action": "enable"}, "pack action must be one of off, on, clear, got 'enable'"),
+    ({"node": 41}, "pack action must be one of off, on, clear, got None"),
+])
+def test_a_pack_command_gs_can_prove_wrong_is_refused(args, why):
+    with pytest.raises(ValueError, match=f"^{re.escape(why)}$"):
+        B.build_command("pack", args)
+
+
+@pytest.mark.parametrize("action,code", [("off", 0), ("on", 1), ("clear", 2)])
+def test_a_pack_command_is_the_relays_user_2(action, code):
+    """mojave-px4 bms_control.hpp: param1 the node id, param2 OutputCmd COMMAND_*."""
+    assert B.build_command("pack", {"node": 51, "action": action}) == (31011, [51.0, float(code), 0, 0, 0, 0, 0])
+
+
+@pytest.mark.parametrize("asked,ack,said", [
+    ((41, 1), (0, 1, 1), (True, "Pack 2 (node 41) on: accepted; it is now on")),
+    ((41, 0), (0, 1, 0), (True, "Pack 2 (node 41) off: accepted; it is now off")),
+    ((40, 2), (0, 1, 2), (True, "Pack 1 (node 40) clear faults: accepted; it is now locked out")),
+    ((41, 1), (2, 2, 0), (False, "Pack 2 (node 41) on: the pack's interlocks blocked it (a fault, "
+                                 "LOCKOUT or a silent AFE); it is now off")),
+    ((41, 1), (4, 0, 0), (False, "Pack 2 (node 41) on: the pack rejected the request or did not answer")),
+    # (2, 0): PX4 refused before the pack heard it, and result_param2 is its reason.
+    ((41, 0), (2, 0, 2), (False, "Pack 2 (node 41) off: the vehicle is armed and PX4 does not switch "
+                                 "a pack off while armed; disarm first")),
+    ((41, 0), (2, 0, 7), (False, "Pack 2 (node 41) off: the pack is under load (its current is above "
+                                 "UAVCAN_BMS_OFF_A); remove the load, or use the pack's own USB to "
+                                 "isolate it")),
+    ((41, 1), (2, 0, 3), (False, "Pack 2 (node 41) on: PX4 does not hear this pack on CAN; check its "
+                                 "power, its CAN cable and its node id")),
+    ((41, 1), (2, 0, 99), (False, "Pack 2 (node 41) on: PX4 refused it (reason 99, newer than this gs)")),
+    ((41, 1), (1, 0, 0), (False, "Pack 2 (node 41) on: PX4 is busy with the previous pack request; try again")),
+    ((41, 1), (3, 0, 0), (False, "Pack 2 (node 41) on: not supported by this PX4 build (no mojave-px4 "
+                                 "pack relay)")),
+])
+def test_a_pack_commands_ack_reads_as_what_happened(asked, ack, said):
+    params = [float(asked[0]), float(asked[1]), 0, 0, 0, 0, 0]
+    assert packs.ack_text(params, *ack) == said
+
+
+def _pack_px4(acks, seen):
+    """A fake PX4 that answers each USER_2 with the next (result, progress, result_param2), or not at all."""
+    def on_msg(px4, got):
+        if got.get_type() == "COMMAND_LONG" and got.command == packs.MAV_CMD_PACK:
+            seen.append((got.param1, got.param2, got.confirmation))
+            if acks:
+                result, progress, state = acks.pop(0)
+                px4.mav.command_ack_send(got.command, result, progress, state, 255, 0)
+    return on_msg
+
+
+def test_a_pack_command_goes_out_once_and_its_ack_comes_back_in_words(ports):
+    from _helpers import ack_for, claim, run_ws, send, start_px4, ws_bridge
+    seen = []
+    bridge = ws_bridge(ports)
+    stop = start_px4(ports["mav"], _pack_px4([(0, 1, 1)], seen))
+
+    async def scenario(ws):
+        assert (await claim(ws))["ok"] is True
+        await send(ws, type="command", id="k1", name="pack", args={"node": 42, "action": "on"})
+        ack = await ack_for(ws, "k1", "ack", tries=200)
+        assert (ack["ok"], ack["result"], ack["text"]) == (True, 0, "Pack 3 (node 42) on: accepted; it is now on")
+        # A refusal from PX4 is ok:false with its reason, not "denied".
+        await send(ws, type="command", id="k2", name="pack", args={"node": 99, "action": "on"})
+        bad = await ack_for(ws, "k2", "ack", tries=200)
+        assert (bad["ok"], bad["text"]) == (False, "pack node id 99 is outside 40..51")
+
+    run_ws(bridge, ports, scenario, settle=0.4, stop=stop)
+    assert seen == [(42.0, 1.0, 0)]
+    assert bridge._pack_cmd is None
+
+
+def test_a_pack_command_with_no_answer_is_not_resent_and_holds_the_next_back(ports, monkeypatch):
+    """PX4 answers a resend "busy" while the pack is still deciding, and that ack
+    would be matched to the first: one send, one wait, one at a time."""
+    from _helpers import ack_for, claim, run_ws, send, start_px4, ws_bridge
+    monkeypatch.setattr(packs, "ACK_WAIT_MS", 800)
+    seen = []
+    bridge = ws_bridge(ports)
+    stop = start_px4(ports["mav"], _pack_px4([], seen))
+
+    async def scenario(ws):
+        assert (await claim(ws))["ok"] is True
+        await send(ws, type="command", id="k1", name="pack", args={"node": 41, "action": "off"})
+        await send(ws, type="command", id="k2", name="pack", args={"node": 43, "action": "on"})
+        held = await ack_for(ws, "k2", "ack", tries=200)
+        assert (held["ok"], held["text"]) == (False, "a pack command is still waiting for its answer "
+                                                     "(up to 6 s); send this one after it")
+        ack = await ack_for(ws, "k1", "ack", tries=200)
+        assert ack["ok"] is False and ack["result"] == -1
+        assert ack["text"].startswith("Pack 2 (node 41) off: no answer from PX4 in 1 s.")
+        # Answered, so the next one goes.
+        await send(ws, type="command", id="k3", name="pack", args={"node": 43, "action": "on"})
+        assert (await ack_for(ws, "k3", "ack", tries=200))["text"].startswith("Pack 4 (node 43) on: no answer")
+
+    run_ws(bridge, ports, scenario, settle=0.4, stop=stop)
+    assert seen == [(41.0, 0.0, 0), (43.0, 1.0, 0)]
+
+
+def test_a_console_without_command_cannot_switch_a_pack(ports):
+    from _helpers import ack_for, run_ws, send, ws_bridge
+
+    async def scenario(ws):
+        await send(ws, type="command", id="k1", name="pack", args={"node": 41, "action": "on"})
+        ack = await ack_for(ws, "k1", "ack", tries=200)
+        assert (ack["ok"], ack["text"]) == (False, "not commander")
+
+    run_ws(ws_bridge(ports), ports, scenario)

@@ -19,9 +19,11 @@ import {
 	NO_VALUE, STALE_DATA_MS, cellHoverText, cellMinRem, fmtNum as fmt, heartbeatStaleMs, isClipped, netAmpsView, batteryTone, sameCellView,
 } from "@/lib/strip";
 import { batterySourceView, packTiles } from "@/lib/packs";
+import { IS_VIEW } from "@/lib/envs";
 import { Sparkline } from "./Sparkline";
 import { HealthStrip } from "./HealthStrip";
 import { ControlBar } from "./ControlBar";
+import { PackControl } from "./PackControl";
 
 // The telemetry strip: a grid on the globe's bottom edge, edited in place behind an explicit
 // edit mode so a normal click never rearranges it. Raw and derived values share one catalog.
@@ -170,7 +172,7 @@ export function TelemetryStrip() {
 		return out;
 	}, [history, charted]);
 
-	// One tile per battery pack gs has heard, always shown (lib/packs.ts).
+	// One tile per battery pack gs has heard, always shown (lib/packs.ts); in the cockpit, each opens its commands.
 	const packs = packTiles(f);
 
 	const dot = LINK_DOT[linkState];
@@ -568,8 +570,13 @@ export function TelemetryStrip() {
 						border-t border-white/10 py-1.5">
 						<div className={`sticky left-0 z-10 shrink-0 self-stretch ${LINK_GUTTER}`} aria-hidden />
 						<Divider />
-						{packs.map((p) => (
+						{/* A tile opens its pack's commands, except in the read-only view, which never shows a control. */}
+						{packs.map((p) => IS_VIEW ? (
 							<Cell key={p.pack} view={p} editing={false} onEdit={NO_EDIT} />
+						) : (
+							<PackControl key={p.pack} tile={p}>
+								<Cell view={p} editing={false} onEdit={NO_EDIT} />
+							</PackControl>
 						))}
 					</div>
 				) : null}

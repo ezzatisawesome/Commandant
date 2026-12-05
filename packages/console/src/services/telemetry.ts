@@ -45,6 +45,7 @@ import {
 import { setFenceItems, setRallyItems, setVehicleFence } from "@/stores/geo.store";
 import { $practice, $practiceMode, receiveSharedPlan } from "@/stores/ops.store";
 import type { OpsPlan, PlannedFault, PracticeState } from "@/lib/ops";
+import type { PackAction } from "@/lib/packs";
 import envs, { IS_VIEW } from "@/lib/envs";
 
 /** MAV_SEVERITY_WARNING: what gs uses for its own operator notices. */
@@ -54,6 +55,8 @@ const SEVERITY_WARNING = 4;
 // about 1 s, and allows 15 s for the final result after MAV_RESULT_IN_PROGRESS.
 const COMMAND_TIMEOUT_MS = 5000;
 const COMMAND_IN_PROGRESS_TIMEOUT_MS = 20000;
+// gs sends a pack command once and waits 6 s for the pack's answer (packs.py ACK_WAIT_MS).
+const PACK_COMMAND_TIMEOUT_MS = 9000;
 const PARAM_TIMEOUT_MS = 8000;
 // A plan transfer's leash is on SILENCE, not the whole transfer: every
 // mission_progress re-arms it. A fixed total said "timeout" on a long plan over
@@ -458,6 +461,15 @@ export class TelemetryClient {
 	 */
 	setStream(msgId: number, hz: number): Promise<AckMessage> {
 		return this.sendCommand("set_message_interval", { msgId, hz });
+	}
+
+	/**
+	 * Switch one battery pack on or off, or clear its faults, through PX4's relay. The ack's text is the
+	 * pack's answer in words (accepted and its state now, blocked by its interlocks, or PX4's reason).
+	 */
+	commandPack(node: number, action: PackAction): Promise<AckMessage> {
+		return this.ask(this.pending, PACK_COMMAND_TIMEOUT_MS,
+			(id) => ({ type: "command", id, name: "pack", args: { node, action } }));
 	}
 
 	// --- missions, geofence, rally -------------------------------------------

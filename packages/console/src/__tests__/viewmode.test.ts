@@ -43,6 +43,7 @@ describe("view mode is read-only by construction", () => {
 			client.takeCommand(),
 			// A stream rate change is a command now, so it settles like one.
 			client.setStream(30, 10),
+			client.commandPack(41, "on"),
 		];
 		client.refreshParams();
 		client.pullMission();

@@ -177,7 +177,9 @@ speaks first: `pack<unit>…`, with its own entry in `ages` (`pack2`, …).
 
 A pack that stops reporting keeps its last values and its `ages` entry grows.
 The console draws one tile per pack from these keys (state, switches, faults),
-red when it is locked out, off while armed, or 5 s silent. A link reopen keeps
+red when it is locked out, off while armed, or 5 s silent. In the cockpit a
+tile opens the pack's on / off / clear commands ("Battery pack commands"
+below); the read-only view shows no control. A link reopen keeps
 the packs; they are forgotten only when a different sysid locks.
 
 **Every change to a pack is said**, as a `statustext` (below) so it lands in
@@ -387,7 +389,8 @@ action being rejected. A client should set its own authority state from `held`.
 - **ACK tracking:** after TX, await the matching `COMMAND_ACK` (by command id),
   retry up to 3× at ~1 s, then `ack` with `ok:false, text:"timeout"`. Never
   fire-and-forget. A `MAV_RESULT_IN_PROGRESS` (5) ack stops the retries and
-  extends the wait (15 s) for the final result.
+  extends the wait (15 s) for the final result. A `pack` command is the
+  exception: sent once, with a 6 s wait (see "Battery pack commands").
 - **JSON safety:** gs never emits `NaN`/`Infinity` (the browser's `JSON.parse`
   rejects them); a non-finite float is sent as `null`.
 - **Transport:** the link is the one endpoint gs was started with. If it fails
@@ -418,6 +421,45 @@ Same `{type:"command", id, name, args}` envelope + `ack` response. Shapes mirror
 | `hold`       | `{}`                       | `MAV_CMD_NAV_LOITER_UNLIM` (or set_mode AUTO.LOITER) |
 | `reposition` | `{ "lat", "lon", "alt" }`  | `MAV_CMD_DO_REPOSITION` ("fly to here"; FW = loiter-at-point) |
 | `set_message_interval` | `{ "msgId": 30, "hz": 10 }` | `MAV_CMD_SET_MESSAGE_INTERVAL` (p2 = µs period, `-1` when hz ≤ 0) |
+| `pack`       | `{ "node": 41, "action": "on" }` | `MAV_CMD_USER_2` (31011), mojave-px4's pack relay: p1 = node id, p2 = 0 off / 1 on / 2 clear faults |
+
+## Battery pack commands
+A battery pack is switched on or off, or its latched faults cleared, through
+PX4's relay to the pack (mojave-px4 `bms_control.hpp`). console → gs:
+```json
+{ "type": "command", "id": "<uuid>", "name": "pack", "args": { "node": 41, "action": "off" } }
+```
+- `node` is the pack's CAN node id, 40..51 (the frame's `pack<u>Node`);
+  `action` is `"on"`, `"off"` or `"clear"`. Anything else is refused by gs
+  (`ok:false`, the reason in `text`) and not sent. Commander-only, like every
+  other command.
+- gs sends it **once** and waits 6 s for the ack (the pack may take 4.5 s to
+  answer): a resend inside that window only meets PX4 still busy with the
+  first. For the same reason one pack command is out at a time; a second sent
+  while the first waits is refused (`"a pack command is still waiting for its
+  answer ..."`).
+- gs adds no refusal of its own for the vehicle's state. PX4 refuses `off`
+  while armed, flying or under load; `on` and `clear` are relayed while armed,
+  since turning a pack back on after a lockout is a recovery.
+
+The reply is the usual `ack`, with `result` the MAV_RESULT and `text` the
+answer in words, always naming the pack:
+
+| `ok` | `result` | `text` |
+|---|---|---|
+| true | 0 | `Pack 2 (node 41) on: accepted; it is now on` (the state is the pack's own, after the command) |
+| false | 2 | `Pack 2 (node 41) on: the pack's interlocks blocked it (a fault, LOCKOUT or a silent AFE); it is now off` |
+| false | 2 | PX4 refused before the pack heard it, with its reason: `Pack 2 (node 41) off: the vehicle is armed and PX4 does not switch a pack off while armed; disarm first` (also: not heard on CAN, status stale, in LOCKOUT, flying, under load, a missing threshold parameter) |
+| false | 4 | `Pack 2 (node 41) on: the pack rejected the request or did not answer` |
+| false | 1 | `... PX4 is busy with the previous pack request; try again` |
+| false | 3 | `... not supported by this PX4 build (no mojave-px4 pack relay)` |
+| false | -1 | `Pack 2 (node 41) on: no answer from PX4 in 6 s. ...; the pack may still have acted, so read its tile before sending again` |
+
+On the wire, PX4's COMMAND_ACK carries the pack's `OutputCmd` RESULT_* in
+`progress` and its state after the command in `result_param2`, except when
+(`result`, `progress`) is (2, 0): then `result_param2` is PX4's refusal reason.
+The wording mirrors mojave-fsw `tools/dut-driver/px4_bms.py` (`command_pack`).
+The pack's tile shows the new state from its next status either way.
 
 ## Health / status (gs → console)
 Merged into the `telemetry` frame (not separate messages):
