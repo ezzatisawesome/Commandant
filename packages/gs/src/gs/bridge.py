@@ -2895,7 +2895,8 @@ class Bridge:
                 # matched to the first (an ack names the command, not the pack).
                 if self._pack_cmd is not None and _mono_ms() < self._pack_cmd[1]:
                     await self._refuse(ws, "ack", rid, "a pack command is still waiting for its "
-                                       "answer (up to 6 s); send this one after it")
+                                       "answer (up to 6 s), or for a late answer after it timed "
+                                       "out (up to 10 s); send this one after it")
                     return
                 self._pack_cmd = (rid, _mono_ms() + 2 * _bms.ACK_WAIT_MS)
             self._pending_clients[rid] = ws     # where the eventual ack goes
@@ -3039,7 +3040,11 @@ class Bridge:
         self._cmd_log(event["id"], "final" if final else "interim",
                       {k: event[k] for k in ("ok", "result", "text")})
         if self._pack_cmd is not None and self._pack_cmd[0] == event["id"] and event.get("final", True):
-            self._pack_cmd = None
+            # No answer: its late ack may still come, and an ack names no pack, so
+            # the next pack command waits out LATE_ACK_WINDOW_MS rather than have
+            # that late ack taken for its own.
+            self._pack_cmd = ((event["id"], _mono_ms() + LATE_ACK_WINDOW_MS)
+                              if event.get("result") == -1 else None)
         practice = self._practice_cmds.get(event["id"])
         if practice is None:
             self._spawn(self._deliver_ack(event))

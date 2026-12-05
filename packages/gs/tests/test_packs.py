@@ -3,6 +3,7 @@ DEBUG_FLOAT_ARRAY, so the operator saw six phrases for 26 faults."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -533,6 +534,8 @@ def test_a_pack_command_with_no_answer_is_not_resent_and_holds_the_next_back(por
     would be matched to the first: one send, one wait, one at a time."""
     from _helpers import ack_for, claim, run_ws, send, start_px4, ws_bridge
     monkeypatch.setattr(packs, "ACK_WAIT_MS", 800)
+    import gs.bridge as gs_bridge
+    monkeypatch.setattr(gs_bridge, "LATE_ACK_WINDOW_MS", 600)
     seen = []
     bridge = ws_bridge(ports)
     stop = start_px4(ports["mav"], _pack_px4([], seen))
@@ -543,13 +546,19 @@ def test_a_pack_command_with_no_answer_is_not_resent_and_holds_the_next_back(por
         await send(ws, type="command", id="k2", name="pack", args={"node": 43, "action": "on"})
         held = await ack_for(ws, "k2", "ack", tries=200)
         assert (held["ok"], held["text"]) == (False, "a pack command is still waiting for its answer "
-                                                     "(up to 6 s); send this one after it")
+                                                     "(up to 6 s), or for a late answer after it timed "
+                                                     "out (up to 10 s); send this one after it")
         ack = await ack_for(ws, "k1", "ack", tries=200)
         assert ack["ok"] is False and ack["result"] == -1
         assert ack["text"].startswith("Pack 2 (node 41) off: no answer from PX4 in 1 s.")
-        # Answered, so the next one goes.
+        # Timed out: its late ack may still come and would be taken for the next
+        # command's, so the next one waits out the late window...
         await send(ws, type="command", id="k3", name="pack", args={"node": 43, "action": "on"})
-        assert (await ack_for(ws, "k3", "ack", tries=200))["text"].startswith("Pack 4 (node 43) on: no answer")
+        assert (await ack_for(ws, "k3", "ack", tries=200))["ok"] is False
+        await asyncio.sleep(0.7)
+        # ...and then goes.
+        await send(ws, type="command", id="k4", name="pack", args={"node": 43, "action": "on"})
+        assert (await ack_for(ws, "k4", "ack", tries=200))["text"].startswith("Pack 4 (node 43) on: no answer")
 
     run_ws(bridge, ports, scenario, settle=0.4, stop=stop)
     assert seen == [(41.0, 0.0, 0), (43.0, 1.0, 0)]
