@@ -7,7 +7,6 @@ import { startConsoleSession } from "@/services/consoleSession";
 import { telemetryClient } from "@/services/telemetry";
 import { $gsReachable } from "@/stores/link.store";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import TokenPrompt from "@/components/flight/TokenPrompt";
 import { Brand } from "./Brand";
 import { ConsoleCommands } from "./ConsoleCommands";
 import { LogsPanel } from "./LogsPanel";
@@ -21,6 +20,14 @@ export default function ConsoleApp() {
 
 	useEffect(() => startConsoleSession(), []);
 
+	// The page is black edge to edge: overscroll and the area behind the fixed root show the body.
+	useEffect(() => {
+		const body = document.body;
+		const was = body.style.background;
+		body.style.background = "#000";
+		return () => { body.style.background = was; };
+	}, []);
+
 	// What link gs was told to open, asked once per connection (a question for a person, never polled).
 	useEffect(() => {
 		if (!reachable) { setEndpoint(null); return; }
@@ -29,8 +36,6 @@ export default function ConsoleApp() {
 
 	return (
 		<div className={styles.root}>
-			{/* Shown only when gs refused the claim for want of the hub's token. */}
-			<TokenPrompt />
 			<div className={styles.left}>
 				<Brand />
 				<ErrorBoundary name="Scripts"><ScriptsPanel /></ErrorBoundary>

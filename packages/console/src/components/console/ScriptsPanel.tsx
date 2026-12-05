@@ -68,7 +68,8 @@ export function ScriptsPanel() {
 				</div>
 			) : null}
 			{saveMsg ? <div className={styles.caption} style={{ padding: "6px 12px", color: saveMsg.ok ? "#22b573" : "#ff6b6f" }}>{saveMsg.text}</div> : null}
-			<div style={{ padding: 6, display: "flex", flexDirection: "column", gap: 2, flex: "0 1 auto", overflowY: "auto", maxHeight: "40%" }}>
+			{/* A fixed cap, not a share of a content-sized panel (which cut items off on a phone): it scrolls past it. */}
+			<div className={styles.scriptList} role="group" aria-label="Scripts on gs">
 				{!reachable ? <div className={styles.caption} style={{ padding: "6px 8px" }}>gs isn&apos;t connected</div>
 					: error ? (
 						<div className={styles.caption} style={{ padding: "6px 8px" }}>

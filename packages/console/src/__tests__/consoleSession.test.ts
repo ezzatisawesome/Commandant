@@ -30,11 +30,12 @@ vi.mock("@/services/telemetry", () => ({
 	},
 }));
 
-import { CONFIRM_TTL_MS, startConsoleSession, startScript, submit, takeCommand } from "@/services/consoleSession";
+import { CONFIRM_TTL_MS, inFlightNow, startConsoleSession, startScript, submit, takeCommand, vehicleContext } from "@/services/consoleSession";
 import { $aircraftStore } from "@/stores/aircraft.store";
 import { $commander, $gsReachable, loseCommand } from "@/stores/link.store";
 import { $tokenRequired } from "@/stores/token.store";
-import { $cmdLogs, $localLines, $promptConfirm, $run } from "@/stores/console.store";
+import { $cmdLogs, $localLines, $promptConfirm, $run, readHistory } from "@/stores/console.store";
+import { SENT_EXPIRY_MS } from "@/lib/console/lines";
 import type { TelemetryFrame } from "@/types/app";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -169,5 +170,122 @@ describe("cmd_history on connect", () => {
 		fake.push({ type: "cmd_log", cmd: "live", phase: "sent", mavCmd: 400, t: 50 });
 		fake.push({ type: "cmd_history", items: [{ cmd: "old", phase: "sent", mavCmd: 176, t: 10 }, { cmd: "old", phase: "final", ok: true, t: 20 }] });
 		expect($cmdLogs.get().map((c) => c.cmd)).toEqual(["old", "old", "live"]);
+	});
+});
+
+describe("a lost final cannot hold a MAV_CMD (review finding 1)", () => {
+	it("after a reconnect, cmd_history replaces a `sent` it does not carry, and disarm goes", async () => {
+		const now = Date.now();
+		fake.push({ type: "cmd_log", cmd: "old-1", phase: "sent", mavCmd: 400, params: [0], t: now - 1000 });
+		expect(inFlightNow().get(400)).toBe("old-1");
+		$gsReachable.set(false);                 // gs restarted
+		$gsReachable.set(true);
+		fake.push({ type: "cmd_history", items: [] });
+		expect(inFlightNow().has(400)).toBe(false);
+		submit("disarm");
+		submit("DISARM");
+		expect(fake.sent.some((m) => m.name === "disarm")).toBe(true);
+	});
+
+	it("a `sent` heard on this socket with no final stops counting after SENT_EXPIRY_MS", () => {
+		const now = Date.now();
+		fake.push({ type: "cmd_log", cmd: "stale", phase: "sent", mavCmd: 400, params: [0], t: now - SENT_EXPIRY_MS - 1 });
+		fake.push({ type: "cmd_history", items: [] });
+		expect(inFlightNow().has(400)).toBe(false);
+		fake.push({ type: "cmd_log", cmd: "fresh", phase: "sent", mavCmd: 400, params: [0], t: now });
+		expect(inFlightNow().get(400)).toBe("fresh");
+	});
+});
+
+describe("scripts re-decide danger at send time (review findings 2, 3)", () => {
+	it("a disarm that waited for a busy arm asks for DISARM once the arm completed", async () => {
+		frame({ armed: false, landedState: "on_ground", mode: "AUTO.LOITER" });
+		fake.script = "disarm\n";
+		fake.push({ type: "cmd_log", cmd: "arm-1", phase: "sent", mavCmd: 400, params: [1], t: Date.now() });
+		await startScript("x.cmd", true);
+		await flush();
+		expect($run.get()?.state).toBe("running");
+		frame({ armed: true, landedState: "in_air", mode: "AUTO.TAKEOFF" });
+		fake.push({ type: "cmd_log", cmd: "arm-1", phase: "final", ok: true, result: 0, t: Date.now() });
+		await flush();
+		expect(fake.sent).toHaveLength(0);
+		expect($run.get()?.state).toBe("confirm");
+		expect($run.get()?.confirm?.word).toBe("DISARM");
+	});
+
+	it("a script's confirmation lapses after 30 s, says so in Commands, and the word no longer sends", async () => {
+		vi.useFakeTimers();
+		frame({ armed: false, landedState: "on_ground", mode: "AUTO.LOITER" });
+		fake.script = "arm\n";
+		await startScript("y.cmd", true);
+		expect($run.get()?.state).toBe("confirm");
+		await vi.advanceTimersByTimeAsync(CONFIRM_TTL_MS);
+		expect($run.get()?.state).toBe("stopped");
+		expect($localLines.get().some((l) => /confirmation \(ARM\) expired after 30 s/.test(l.text))).toBe(true);
+		submit("ARM");                       // now an ordinary `arm`: it asks afresh, nothing goes
+		expect(fake.sent).toHaveLength(0);
+		expect($promptConfirm.get()?.word).toBe("ARM");
+	});
+});
+
+describe("the prompt's history never holds a confirmation (review finding 4)", () => {
+	it("keeps parsed commands, not confirm words or lines that do not parse", () => {
+		globalThis.localStorage?.removeItem("cmdt:console:history");
+		submit("ARM");                       // a stray word: parses as arm, asks ARM
+		submit("nonsense verb");             // answers (cancels) the question
+		submit("DISARM");                    // stray, nothing waiting
+		submit("blorp");                     // does not parse
+		submit("mode loiter");
+		const h = readHistory();
+		expect(h).not.toContain("ARM");
+		expect(h).not.toContain("DISARM");
+		expect(h).not.toContain("blorp");
+		expect(h).toContain("mode loiter");
+	});
+});
+
+describe("a command typed while a script waits at its confirmation (review finding 5)", () => {
+	it("aborts the script, says so, and is handled as usual", async () => {
+		frame({ armed: false, landedState: "on_ground", mode: "AUTO.LOITER" });
+		fake.script = "arm\n";
+		await startScript("z.cmd", true);
+		expect($run.get()?.state).toBe("confirm");
+		submit("mode loiter");
+		expect($run.get()?.state).toBe("aborted");
+		expect($localLines.get().some((l) => /typed while script run \d+ waited at line 1: the script is aborted/.test(l.text))).toBe(true);
+		expect(fake.sent).toHaveLength(1);
+		expect(fake.sent[0]).toMatchObject({ name: "set_mode" });
+		expect(fake.sent.some((m) => m.name === "arm")).toBe(false);
+	});
+
+	it("a dangerous command typed instead asks its own confirmation", async () => {
+		frame({ armed: true, landedState: "in_air", mode: "AUTO.LOITER" });
+		fake.script = "mode posctl\n";
+		await startScript("w.cmd", true);
+		expect($run.get()?.confirm?.word).toBe("POSCTL");
+		submit("disarm");
+		expect($run.get()?.state).toBe("aborted");
+		expect($promptConfirm.get()?.word).toBe("DISARM");
+		expect(fake.sent).toHaveLength(0);
+	});
+
+	it("a typo or a wrong word does not abort it", async () => {
+		frame({ armed: false, landedState: "on_ground", mode: "AUTO.LOITER" });
+		fake.script = "arm\n";
+		await startScript("v.cmd", true);
+		submit("blorp");
+		submit("DISARM");
+		expect($run.get()?.state).toBe("confirm");
+		expect(lastLocal()).toMatch(/still waits at line 1/);
+	});
+});
+
+describe("armed unknown (review finding 6)", () => {
+	it("is not disarmed: disarm with no telemetry asks for DISARM", () => {
+		$aircraftStore.set(null as unknown as TelemetryFrame);
+		expect(vehicleContext().armed).toBeUndefined();
+		submit("disarm");
+		expect($promptConfirm.get()?.word).toBe("DISARM");
+		expect(fake.sent).toHaveLength(0);
 	});
 });

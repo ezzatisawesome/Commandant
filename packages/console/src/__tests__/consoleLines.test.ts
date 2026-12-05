@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 
-import { clock, commandLines, inFlight, passesFilter, practiceLines, readCmdLog, statusLine, MARK, type CmdLog } from "@/lib/console/lines";
+import { clock, commandLines, inFlight, passesFilter, practiceLines, readCmdLog, statusLine, MARK, SENT_EXPIRY_MS, type CmdLog } from "@/lib/console/lines";
+import { FINAL_TIMEOUT_MS } from "@/lib/console/runner";
 import { splitScript } from "@/lib/console/script";
-import { $cmdLogs, addCmdLog, pastRunsSummary, setCmdHistory } from "@/stores/console.store";
+import { $cmdLogs, addCmdLog, cmdSocketOpened, pastRunsSummary, setCmdHistory } from "@/stores/console.store";
 import { EMPTY_PLAN, type PracticeState } from "@/lib/ops";
 
 const T = new Date(2026, 11, 5, 14, 2, 19, 880).getTime();
@@ -133,8 +134,41 @@ describe("cmd_history merges with what is already heard", () => {
 		]);
 		expect($cmdLogs.get().map((c) => `${c.cmd}:${c.phase}`)).toEqual(["old:sent", "old:final", "new:sent"]);
 		// The same ring again (a reconnect) adds nothing.
-		setCmdHistory([{ cmd: "old", phase: "sent", mavCmd: 400, t: T }, { cmd: "new", phase: "sent", mavCmd: 176, t: T + 5000 }]);
+		setCmdHistory([
+			{ cmd: "old", phase: "sent", mavCmd: 400, t: T },
+			{ cmd: "old", phase: "final", ok: true, t: T + 100 },
+			{ cmd: "new", phase: "sent", mavCmd: 176, t: T + 5000 },
+		]);
 		expect($cmdLogs.get()).toHaveLength(3);
 		$cmdLogs.set([]);
+	});
+
+	it("is authoritative up to its newest item after a reconnect: a `sent` whose final was never heard is dropped", () => {
+		$cmdLogs.set([]);
+		cmdSocketOpened();
+		addCmdLog({ cmd: "lost", phase: "sent", mavCmd: 400, t: T });         // its final went out while we were away
+		cmdSocketOpened();                                                     // gs restarted / the socket reopened
+		setCmdHistory([{ cmd: "other", phase: "sent", mavCmd: 176, t: T + 1000 }, { cmd: "other", phase: "final", ok: true, t: T + 1100 }]);
+		expect($cmdLogs.get().map((c) => c.cmd)).toEqual(["other", "other"]);
+		expect(inFlight($cmdLogs.get(), T + 2000).has(400)).toBe(false);
+		// An empty ring (gs restarted) clears what the old socket heard, too.
+		addCmdLog({ cmd: "lost2", phase: "sent", mavCmd: 400, t: T + 3000 });
+		cmdSocketOpened();
+		setCmdHistory([]);
+		expect($cmdLogs.get()).toEqual([]);
+		// A line newer than the ring's newest is kept even from the old socket.
+		$cmdLogs.set([{ cmd: "late", phase: "sent", mavCmd: 400, t: T + 9000 }]);
+		setCmdHistory([{ cmd: "x", phase: "final", ok: true, t: T + 8000 }]);
+		expect($cmdLogs.get().map((c) => c.cmd)).toEqual(["x", "late"]);
+		$cmdLogs.set([]);
+	});
+});
+
+describe("inFlight", () => {
+	it("expires a `sent` with no final after SENT_EXPIRY_MS from its t", () => {
+		const logs: CmdLog[] = [{ cmd: "a", phase: "sent", mavCmd: 400, t: T }];
+		expect(inFlight(logs, T + SENT_EXPIRY_MS - 1).get(400)).toBe("a");
+		expect(inFlight(logs, T + SENT_EXPIRY_MS).has(400)).toBe(false);
+		expect(SENT_EXPIRY_MS).toBeGreaterThan(FINAL_TIMEOUT_MS);
 	});
 });

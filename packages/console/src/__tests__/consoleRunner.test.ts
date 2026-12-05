@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 
-import { ScriptRunner, FINAL_TIMEOUT_MS, ACK_FALLBACK_MS, type RunSnapshot, type RunnerTransport } from "@/lib/console/runner";
+import { ScriptRunner, FINAL_TIMEOUT_MS, ACK_FALLBACK_MS, CONFIRM_TTL_MS, type RunSnapshot, type RunnerTransport } from "@/lib/console/runner";
 import { toWire, type Action, type ParseContext } from "@/lib/console/parse";
 
 // A fake transport: a hand-driven clock, a record of every send, and the vehicle state as plain fields.
@@ -31,6 +31,8 @@ class Fake implements RunnerTransport {
 	newId() { return `id${++this.n}`; }
 	setTimer(fn: () => void, ms: number) { const id = ++this.n; this.timers.push({ at: this.now + ms, fn, id }); return id; }
 	clearTimer(h: unknown) { this.timers = this.timers.filter((t) => t.id !== h); }
+	clock() { return this.wall ?? this.now; }
+	wall: number | null = null;   // set to move the wall clock without firing timers (a backgrounded tab)
 	advance(ms: number) {
 		const end = this.now + ms;
 		for (;;) {
@@ -241,5 +243,72 @@ describe("script runner", () => {
 		r.load("a.cmd", "? land\n", 1);
 		r.run();
 		expect(snap().note).toMatch(/dry run/);
+	});
+
+	it("re-decides a busy line's danger when it finally goes: a disarm parsed while disarmed asks once an arm completed", () => {
+		t.busy = new Set([400]);                       // an arm is in flight
+		r.load("a.cmd", "disarm\n", 1);
+		r.run();
+		expect(snap().state).toBe("running");
+		expect(t.sent).toHaveLength(0);
+		t.ctx = { armed: true, landedState: "in_air" }; // the arm completed
+		t.busy = new Set();
+		r.onCmdLog({ cmd: "arm-1", phase: "final", ok: true });
+		expect(t.sent).toHaveLength(0);
+		expect(snap().state).toBe("confirm");
+		expect(snap().confirm?.word).toBe("DISARM");
+		expect(r.confirmWord("DISARM")).toBe(true);
+		expect(t.last().wire).toMatchObject({ name: "disarm" });
+	});
+
+	it("asks again when a confirmed line's question changed before it went", () => {
+		t.ctx = { armed: true, landedState: "on_ground" };
+		r.load("a.cmd", "disarm\n", 1);
+		r.run();
+		expect(snap().confirm?.title).toBe("disarm");
+		t.busy = new Set([400]);                       // confirmed, but its MAV_CMD is busy
+		expect(r.confirmWord("DISARM")).toBe(true);
+		expect(t.sent).toHaveLength(0);
+		t.ctx = { armed: true, landedState: "in_air" }; // now it may be airborne: a different question
+		t.busy = new Set();
+		r.onTelemetry();
+		expect(t.sent).toHaveLength(0);
+		expect(snap().state).toBe("confirm");
+		expect(snap().confirm?.title).toMatch(/airborne/);
+		expect(snap().note).toMatch(/vehicle changed/);
+		expect(r.confirmWord("DISARM")).toBe(true);
+		expect(t.sent).toHaveLength(1);
+	});
+
+	it("a confirmed line whose question did not change goes after the busy wait without asking again", () => {
+		r.load("a.cmd", "arm\n", 1);
+		r.run();
+		t.busy = new Set([400]);
+		expect(r.confirmWord("ARM")).toBe(true);
+		expect(t.sent).toHaveLength(0);
+		t.busy = new Set();
+		r.onTelemetry();
+		expect(t.last().wire).toMatchObject({ name: "arm" });
+	});
+
+	it("a script's confirmation lapses after CONFIRM_TTL_MS and the run stops, sending nothing", () => {
+		r.load("a.cmd", "arm\n", 1);
+		r.run();
+		t.advance(CONFIRM_TTL_MS - 1);
+		expect(snap().state).toBe("confirm");
+		t.advance(1);
+		expect(snap().state).toBe("stopped");
+		expect(snap().note).toMatch(/confirmation \(ARM\) expired after 30 s/);
+		expect(r.confirmWord("ARM")).toBe(false);
+		expect(t.sent).toHaveLength(0);
+	});
+
+	it("a late word is refused by the wall clock even if the lapse timer was delayed", () => {
+		r.load("a.cmd", "arm\n", 1);
+		r.run();
+		t.wall = t.now + CONFIRM_TTL_MS;               // the tab slept: the timer has not fired yet
+		expect(r.confirmWord("ARM")).toBe(false);
+		expect(snap().state).toBe("stopped");
+		expect(t.sent).toHaveLength(0);
 	});
 });

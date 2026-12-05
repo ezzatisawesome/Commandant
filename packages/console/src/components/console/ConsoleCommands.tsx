@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useStore } from "@nanostores/react";
 
 import { $commandLines, $promptConfirm, $run, readHistory } from "@/stores/console.store";
@@ -8,6 +8,7 @@ import { $commander, $clientName, $gsReachable } from "@/stores/link.store";
 import { $params } from "@/stores/params.store";
 import { CONFIRM_TTL_MS, cancelConfirm, setName, submit } from "@/services/consoleSession";
 import { complete, describeAction } from "@/lib/console/parse";
+import { IS_VIEW } from "@/lib/envs";
 import { Line } from "./Line";
 import { useStickToBottom } from "./stick";
 import styles from "./console.module.css";
@@ -29,6 +30,8 @@ export function ConsoleCommands() {
 	const [naming, setNaming] = useState(false);
 	const list = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLInputElement>(null);
+	const listId = useId();
+	const optId = (i: number) => `${listId}-opt-${i}`;
 	const toggle = useCallback((k: string) => setOpen((o) => (o === k ? null : k)), []);
 	// Keyed on the newest line, not the count: once the list is capped the count stops changing.
 	useStickToBottom(list, `${lines[lines.length - 1]?.key ?? ""}|${confirm?.at ?? ""}|${run?.confirm?.line ?? ""}`);
@@ -45,7 +48,8 @@ export function ConsoleCommands() {
 
 	const scriptConfirm = run?.state === "confirm" ? run.confirm : null;
 	const confirming = confirm ?? scriptConfirm;
-	const readOnly = reachable && commander === false;
+	// The hosted view build never commands: it says so whatever gs is doing.
+	const readOnly = IS_VIEW || (reachable && commander === false);
 
 	function onKey(e: KeyboardEvent<HTMLInputElement>) {
 		if (e.key === "Enter") {
@@ -64,7 +68,8 @@ export function ConsoleCommands() {
 			e.preventDefault();
 			setDraft(complete(draft, paramNames).text);
 		} else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-			if (naming) return;
+			// No history while a confirmation waits: ↑ Enter must never answer it.
+			if (naming || confirming) return;
 			const h = hist ?? { list: readHistory(), at: -1 };
 			if (h.list.length === 0) return;
 			e.preventDefault();
@@ -80,6 +85,7 @@ export function ConsoleCommands() {
 	const labelColor = confirming ? "#ff6b6f" : readOnly || naming ? "#8a8a8a" : "#0091ff";
 	const placeholder = naming ? "what other consoles call this one (Enter saves, Esc cancels)"
 		: confirming ? `type ${confirming.word} and press Enter · Esc cancels`
+		: IS_VIEW ? "read-only view: commanding happens on the hub · help, ? dry runs and param get still work"
 		: readOnly ? "read-only: another console has command · help, ? dry runs and param get still work"
 		: "type a command · run <script> · fault <…> · ↑ history · Tab completes";
 
@@ -109,10 +115,10 @@ export function ConsoleCommands() {
 				) : null}
 			</div>
 			{hint ? (
-				<div className={styles.hint} role="listbox" aria-label="Completions">
+				<div id={listId} className={styles.hint} role="listbox" aria-label="Completions">
 					<div className={styles.eyebrow} style={{ padding: "6px 8px" }}>Tab to complete</div>
 					{hint.slice(0, 8).map((o, i) => (
-						<div key={o} role="option" aria-selected={i === 0} className={`${styles.hintRow} ${i === 0 ? styles.hintOn : ""}`}>
+						<div key={o} id={optId(i)} role="option" aria-selected={i === 0} className={`${styles.hintRow} ${i === 0 ? styles.hintOn : ""}`}>
 							<span>{o}</span>
 							{params[o] ? <span style={{ color: "#8a8a8a" }}>{params[o].value}</span> : null}
 						</div>
@@ -123,10 +129,12 @@ export function ConsoleCommands() {
 			{/* A div, not a label: a label's first labelable child is the naming button, so a click anywhere on
 			    the row would press it and replace the draft with the name. */}
 			<div className={styles.prompt}>
-				<button type="button" className={styles.nameBtn} onClick={() => { setNaming(true); setDraft(name); input.current?.focus(); }}
+				<button type="button" className={styles.nameBtn} disabled={IS_VIEW} onClick={() => { setNaming(true); setDraft(name); input.current?.focus(); }}
 					style={{ color: labelColor }} title="What other consoles call this one: click to change">{label}</button>
 				<span style={{ color: "#5c5c5c" }}>›</span>
 				<input ref={input} className={styles.input} aria-label="Command" placeholder={placeholder} value={draft}
+					role="combobox" aria-autocomplete="list" aria-expanded={hint !== null}
+					aria-controls={hint ? listId : undefined} aria-activedescendant={hint ? optId(0) : undefined}
 					spellCheck={false} autoComplete="off" autoCapitalize="off"
 					onChange={(e) => { setDraft(e.target.value); setHist(null); }} onKeyDown={onKey} />
 				<span className={styles.caption}>Enter sends</span>

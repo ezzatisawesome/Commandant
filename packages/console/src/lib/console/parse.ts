@@ -94,7 +94,7 @@ function noMore(w: string[], usage: string) {
 function isAirborne(ctx: ParseContext): boolean {
 	if (ctx.landedState === "on_ground") return false;
 	if (ctx.landedState === "in_air" || ctx.landedState === "takeoff" || ctx.landedState === "landing") return true;
-	return ctx.armed === true; // unknown landed state: armed counts as possibly flying
+	return ctx.armed !== false; // unknown landed state: armed (or armed unknown) counts as possibly flying
 }
 
 /** The script name a `run` means: `.cmd` added when left off. */
@@ -258,6 +258,15 @@ function parseWait(w: string[]): Action {
 /** Modes where the RC sticks fly the aircraft (custom_mode main), each confirmed by typing its name. */
 const STICK_MODES: Record<number, string> = { 1: "MANUAL", 2: "ALTCTL", 3: "POSCTL", 5: "ACRO", 7: "STABILIZED" };
 
+/** Every word a confirmation can ask for. */
+export const CONFIRM_WORDS: ReadonlySet<string> = new Set(["ARM", "FORCE", "DISARM", "SEND", "OFF", ...Object.values(STICK_MODES)]);
+
+/** True for a line that is exactly a confirmation's word: never kept in the prompt's history, so ↑ Enter cannot
+ *  answer a later question. */
+export function isConfirmWord(text: string): boolean {
+	return CONFIRM_WORDS.has(text.trim());
+}
+
 /** What a dangerous action needs typed before it goes, or null. Decided against the vehicle's state NOW. */
 export function dangerOf(action: Action, ctx: ParseContext): Confirm | null {
 	if (action.kind === "raw") {
@@ -274,8 +283,9 @@ export function dangerOf(action: Action, ctx: ParseContext): Confirm | null {
 		case "disarm":
 			if (a.force) return { word: "FORCE", title: `disarm force${isAirborne(ctx) ? " · the aircraft may be airborne" : ""}`, why: "Stops the motor whatever PX4's checks say, in flight too." };
 			// Armed always asks: a fixed-wing can report "on the ground" in the air (a false landing), so the
-			// landed state only changes the title, never whether a person confirms.
-			if (ctx.armed === true) return { word: "DISARM", title: `disarm${isAirborne(ctx) ? " · the aircraft may be airborne" : ""}`, why: "Disarming stops the motor, in the air too." };
+			// landed state only changes the title, never whether a person confirms. Armed unknown (no telemetry)
+			// asks too: only a frame that says disarmed skips the word.
+			if (ctx.armed !== false) return { word: "DISARM", title: `disarm${isAirborne(ctx) ? " · the aircraft may be airborne" : ""}`, why: "Disarming stops the motor, in the air too." };
 			return null;
 		case "set_mode": {
 			const main = Number(a.main);

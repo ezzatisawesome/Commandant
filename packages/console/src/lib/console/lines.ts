@@ -5,6 +5,7 @@ import type { FaultEvent, OpsPlan, PracticeState } from "@/lib/ops";
 import { FAULT_KINDS } from "@/lib/ops";
 import { describeFault } from "@/lib/faultScript";
 import { MAV_RESULT, mavCmdLabel } from "./mavlink";
+import { FINAL_TIMEOUT_MS } from "./runner";
 
 /** sent ›, ok ✓, wait …(interim), retry ↻, fail ✗, px4 · (autopilot text), fault ◆. */
 export type LineKind = "sent" | "ok" | "wait" | "retry" | "fail" | "px4" | "fault";
@@ -150,12 +151,17 @@ export function commandLines(logs: CmdLog[], ctx: CmdContext): ConsoleLine[] {
 	return out;
 }
 
-/** MAV_CMDs with a `sent` and no `final`/`refused` yet. */
-export function inFlight(logs: CmdLog[]): Map<number, string> {
+/** How long after its `sent` a command with no `final` still counts as in flight: gs gives up and sends
+ *  its own final within FINAL_TIMEOUT_MS, so past this the final was lost (a reconnect, a rolled ring). */
+export const SENT_EXPIRY_MS = FINAL_TIMEOUT_MS + 10000;
+
+/** MAV_CMDs with a `sent` and no `final`/`refused` yet, and sent less than SENT_EXPIRY_MS before `now`. */
+export function inFlight(logs: CmdLog[], now = Date.now()): Map<number, string> {
 	const open = new Map<string, number>();
 	for (const m of logs) {
-		if (m.phase === "sent" && m.mavCmd !== undefined) open.set(m.cmd, m.mavCmd);
-		else if (m.phase === "final" || m.phase === "refused") open.delete(m.cmd);
+		if (m.phase === "sent" && m.mavCmd !== undefined) {
+			if (m.t === undefined || now - m.t < SENT_EXPIRY_MS) open.set(m.cmd, m.mavCmd);
+		} else if (m.phase === "final" || m.phase === "refused") open.delete(m.cmd);
 	}
 	const out = new Map<number, string>();
 	for (const [cmd, mav] of open) out.set(mav, cmd);

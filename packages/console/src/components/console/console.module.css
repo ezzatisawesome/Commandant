@@ -36,7 +36,10 @@
 @media (max-width: 899px) {
 	.left { max-width: none; }
 	.right { padding-top: 0; }
-	.logsPane { min-height: 420px; }
+	/* The page scrolls here, so nothing above may grow with its content: Logs and the Commands list get a
+	   bounded height and scroll inside, and the prompt under them stays reachable. */
+	.logsPane { flex: 0 0 auto; height: 55vh; min-height: 320px; }
+	.cmdList { height: auto; min-height: 120px; max-height: 40vh; }
 }
 
 .brand { height: 40px; flex: 0 0 40px; display: flex; align-items: center; gap: 8px; padding: 0 4px; }
@@ -137,6 +140,7 @@
 .glassCap { align-self: stretch; display: flex; justify-content: space-between; gap: 10px; padding: 0 2px; font: 400 11px/14px var(--f-ui); color: var(--c-text3); }
 .glassNum { font: 500 12px/14px var(--f-mono); color: var(--c-text); }
 
+.scriptList { padding: 6px; display: flex; flex-direction: column; gap: 2px; flex: 0 0 auto; overflow-y: auto; max-height: 200px; scrollbar-width: thin; scrollbar-color: #3a3a3c transparent; }
 .scriptItem { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 8px; }
 .scriptItem:hover { background: rgba(120, 120, 128, .14); }
 .scriptOn { background: rgba(120, 120, 128, .24); }
@@ -148,7 +152,11 @@
 
 .confirmRow { margin: 8px 12px 4px 226px; padding: 10px 12px; border-radius: 8px; background: rgba(230, 180, 0, .1); font: 400 12px/18px var(--f-ui); color: #d6d6d6; }
 .confirmRed { background: rgba(209, 53, 58, .14); }
-@media (max-width: 640px) { .confirmRow { margin-left: 12px; } }
+@media (max-width: 640px) {
+	.confirmRow { margin-left: 12px; }
+	/* The attitude glass floats at the right of the Logs list: keep its empty-state text clear of it. */
+	.logsPane .empty { margin-left: 12px; margin-right: 140px; text-align: left; padding: 0; }
+}
 
 .prompt { display: flex; align-items: center; gap: 10px; margin: 0 8px 8px; padding: 8px 12px; border-radius: 10px; background: rgba(120, 120, 128, .16); font: 400 13px/18px var(--f-mono); }
 .hint { position: absolute; bottom: 52px; left: 140px; min-width: 360px; max-width: calc(100% - 160px); max-height: 240px; overflow-y: auto; border-radius: 12px; background: #141414; border: 1px solid #262626; box-shadow: 0 14px 34px -18px rgba(0, 0, 0, .9); padding: 4px; font: 400 12px/16px var(--f-mono); z-index: 3; }

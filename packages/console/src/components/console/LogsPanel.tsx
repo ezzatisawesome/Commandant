@@ -5,10 +5,11 @@ import { useStore } from "@nanostores/react";
 
 import { $logLines, $warning, dismissWarning } from "@/stores/console.store";
 import { $commander, $gsReachable, $linkState } from "@/stores/link.store";
-import { $tokenRequired } from "@/stores/token.store";
+import { $commandToken, $tokenRequired, setCommandToken } from "@/stores/token.store";
 import { takeCommand } from "@/services/consoleSession";
+import { telemetryClient } from "@/services/telemetry";
 import { LOG_FILTERS, clock, passesFilter, type LogFilter } from "@/lib/console/lines";
-import envs from "@/lib/envs";
+import envs, { IS_VIEW } from "@/lib/envs";
 import { AttitudeGlass } from "./AttitudeGlass";
 import { Line } from "./Line";
 import { useStickToBottom } from "./stick";
@@ -16,8 +17,9 @@ import styles from "./console.module.css";
 
 const LINK_DOT: Record<string, string> = { alive: "#22b573", stale: "#f5a524", connecting: "#8a8a8a", lost: "#ff6b6f" };
 
-// The middle panel: PX4 text, practice faults and their grades, gs's notices. A warning shows as a row under
-// the title, never over the controls.
+// The middle panel: PX4 text, practice faults and their grades, gs's notices. A warning, and the hub-token
+// field when gs asks for one, show as rows under the title, never over the controls. Each row the attitude
+// glass must stay below carries data-glass-avoid.
 export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 	const lines = useStore($logLines);
 	const warning = useStore($warning);
@@ -30,6 +32,7 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 	const [taking, setTaking] = useState(false);
 	const pane = useRef<HTMLElement>(null);
 	const list = useRef<HTMLDivElement>(null);
+	const showToken = tokenRequired && !IS_VIEW;
 	const shown = useMemo(() => lines.filter((l) => passesFilter(l, filter)), [lines, filter]);
 	// Keyed on the newest line, not the count: once the list is capped the count stops changing.
 	useStickToBottom(list, shown[shown.length - 1]?.key ?? null);
@@ -39,7 +42,7 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 
 	return (
 		<section ref={pane} aria-label="Logs" className={`${styles.pane} ${styles.logsPane}`}>
-			<div className={`${styles.bar} ${styles.barWrap}`}>
+			<div className={`${styles.bar} ${styles.barWrap}`} data-glass-avoid="">
 				<span className={styles.title}>Logs</span>
 				<div className={styles.seg} role="group" aria-label="Filter">
 					{LOG_FILTERS.map(([k, label]) => (
@@ -50,8 +53,8 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 				<div style={{ flex: "1 1 auto" }} />
 				<div className={styles.caption} style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", padding: "4px 0" }}>
 					<span><span style={{ color: reachable ? (LINK_DOT[link] ?? "#8a8a8a") : "#ff6b6f" }}>●</span> {linkText}{endpoint ? <> · <span className={styles.mono}>{endpoint}</span></> : null}</span>
-					<span>Command: <span style={{ color: "#f2f2f2" }}>{commander === true ? "this console" : commander === false ? (tokenRequired ? "needs the hub token" : "another console") : "unknown"}</span></span>
-					{reachable && commander === false ? (
+					<span>Command: <span style={{ color: "#f2f2f2" }}>{IS_VIEW ? "read-only view" : commander === true ? "this console" : commander === false ? (tokenRequired ? "needs the hub token" : "another console") : "unknown"}</span></span>
+					{!IS_VIEW && !showToken && reachable && commander === false ? (
 						<button type="button" className={`${styles.btn} ${styles.btnSmall}`} disabled={taking}
 							onClick={() => { setTaking(true); void takeCommand().finally(() => setTaking(false)); }}>
 							{taking ? "Taking…" : "Take command"}
@@ -59,8 +62,9 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 					) : null}
 				</div>
 			</div>
+			{showToken ? <TokenRow /> : null}
 			{warning ? (
-				<div role="alert" className={`${styles.warn} ${(warning.sev ?? 4) <= 3 || warning.kind === "fail" ? styles.warnFail : ""}`}>
+				<div role="alert" data-glass-avoid="" className={`${styles.warn} ${(warning.sev ?? 4) <= 3 || warning.kind === "fail" ? styles.warnFail : ""}`}>
 					<span className={styles.dot} style={(warning.sev ?? 4) <= 3 || warning.kind === "fail" ? { background: "#ff6b6f" } : undefined} />
 					<span style={{ fontWeight: 600, color: (warning.sev ?? 4) <= 3 || warning.kind === "fail" ? "#ff6b6f" : "#f5a524" }}>
 						{(warning.sev ?? 4) <= 3 || warning.kind === "fail" ? "Failure" : "Warning"}
@@ -69,7 +73,7 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 					<button type="button" className={`${styles.btn} ${styles.btnSmall}`} onClick={dismissWarning}>Dismiss</button>
 				</div>
 			) : null}
-			<AttitudeGlass container={pane} />
+			<AttitudeGlass container={pane} avoidKey={`${warning?.key ?? ""}|${showToken}`} />
 			<div ref={list} className={styles.list} style={{ minHeight: 200 }}>
 				{!reachable && lines.length === 0 ? (
 					<div className={styles.empty} role="status">
@@ -81,5 +85,40 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 				) : shown.map((l) => <Line key={l.key} line={l} open={open === l.key} onToggle={toggle} />)}
 			</div>
 		</section>
+	);
+}
+
+/** gs refused the claim for want of the hub's token: type it here (kept on this device) and take command.
+ *  The same store and claim as the flight page's token prompt, inline instead of an overlay. */
+function TokenRow() {
+	const current = useStore($commandToken);
+	const [draft, setDraft] = useState("");
+	const [status, setStatus] = useState<string | null>(null);
+	const id = "console-hub-token";
+
+	async function submit() {
+		setCommandToken(draft);
+		setStatus("trying…");
+		try {
+			const ok = await telemetryClient.takeCommand();
+			setStatus(ok ? null : "the hub refused that token");
+		} catch (err) {
+			setStatus(err instanceof Error ? err.message : "failed");
+		}
+	}
+
+	return (
+		<div className={styles.warn} data-glass-avoid="" role="group" aria-label="Hub command token">
+			<span className={styles.dot} />
+			<label htmlFor={id} style={{ fontWeight: 600, color: "#f5a524" }}>Hub token</label>
+			<input id={id} type="password" autoComplete="off" className={styles.smallInput} value={draft}
+				placeholder={current ? "the saved token was refused" : "command token"}
+				onChange={(e) => setDraft(e.target.value)}
+				onKeyDown={(e) => { if (e.key === "Enter") void submit(); }} />
+			<button type="button" className={`${styles.btn} ${styles.btnSmall}`} disabled={status === "trying…"} onClick={() => void submit()}>Take command</button>
+			<span className={styles.caption} style={{ flex: "1 1 100%", color: status && status !== "trying…" ? "#ff6b6f" : undefined }}>
+				{status ?? "This hub needs a command token for commands; telemetry keeps updating. Remembered on this device only."}
+			</span>
+		</div>
 	);
 }

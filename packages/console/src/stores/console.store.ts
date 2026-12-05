@@ -35,15 +35,29 @@ function capped<T>(list: T[], max: number): T[] {
 	return list.length > max ? list.slice(list.length - max) : list;
 }
 
+/** Keys of the cmd_logs heard live on the current socket: cmd_history may not hold them yet. */
+let heardLive = new Set<string>();
+
+/** The socket (re)opened: what was heard on the old one is now only as good as gs's cmd_history says. */
+export function cmdSocketOpened() {
+	heardLive = new Set();
+}
+
 export function addCmdLog(m: CmdLog) {
+	heardLive.add(cmdLogKey(m));
 	$cmdLogs.set(capped([...$cmdLogs.get(), m], MAX_LOGS));
 }
 
-/** gs's ring on connect, MERGED with what is already here: a live cmd_log can reach the socket just before
- *  cmd_history, and replacing the list would drop it. Union by (cmd, phase, t), sorted by t, capped. */
+/** gs's ring on connect. It is authoritative for everything up to its newest item: a line held here that it
+ *  does not carry (gs restarted, or its ring rolled past it) is dropped, so a `sent` whose final this console
+ *  never heard cannot hold its MAV_CMD. Kept from here: lines newer than the history's newest `t`, and lines
+ *  heard live on this socket (a live cmd_log can reach the socket just before cmd_history). Union by
+ *  (cmd, phase, t), sorted by t, capped. */
 export function setCmdHistory(items: CmdLog[]) {
+	const newest = items.reduce<number | null>((n, m) => (m.t !== undefined && (n === null || m.t > n) ? m.t : n), null);
+	const keep = $cmdLogs.get().filter((m) => heardLive.has(cmdLogKey(m)) || (newest !== null && m.t !== undefined && m.t > newest));
 	const byKey = new Map<string, CmdLog>();
-	for (const m of [...$cmdLogs.get(), ...items]) if (!byKey.has(cmdLogKey(m))) byKey.set(cmdLogKey(m), m);
+	for (const m of [...keep, ...items]) if (!byKey.has(cmdLogKey(m))) byKey.set(cmdLogKey(m), m);
 	const merged = [...byKey.values()].map((m, i) => ({ m, i }))
 		.sort((a, b) => (a.m.t ?? 0) - (b.m.t ?? 0) || a.i - b.i)   // stable: same-time lines keep their order
 		.map((x) => x.m);

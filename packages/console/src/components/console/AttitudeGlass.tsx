@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useStore } from "@nanostores/react";
 
 import { $hudFrame } from "@/stores/aircraft.store";
@@ -18,16 +18,30 @@ const PX_PER_DEG = 1.2;          // the flight HUD's ball scale
 const POS_KEY = "cmdt:console:ball";
 const DEFAULT_POS = { right: 16, top: 92 };
 const NUDGE_PX = 8;              // an arrow key moves it this far; with Shift, five times
+const AVOID_GAP_PX = 8;          // clear space under the Logs bar and its rows
+/** Below this panel width there is no room beside the rows: the glass starts right under them. */
+const NARROW_PX = 640;
 
 
 type Pos = { right: number; top: number };
 
-function readPos(): Pos {
+function readPos(): Pos | null {
 	try {
 		const v = JSON.parse(globalThis.localStorage?.getItem(POS_KEY) ?? "null");
 		if (v && isNum(v.right) && isNum(v.top)) return { right: v.right, top: v.top };
 	} catch { /* default */ }
-	return DEFAULT_POS;
+	return null;
+}
+
+/** The lowest bottom edge, relative to the panel, of everything marked data-glass-avoid (the Logs title bar,
+ *  its filters, the warning and token rows): the glass never sits above it. */
+export function avoidTop(box: HTMLElement): number {
+	const top = box.getBoundingClientRect().top;
+	let bottom = 0;
+	box.querySelectorAll<HTMLElement>("[data-glass-avoid]").forEach((el) => {
+		bottom = Math.max(bottom, el.getBoundingClientRect().bottom - top);
+	});
+	return bottom > 0 ? Math.ceil(bottom + AVOID_GAP_PX) : 0;
 }
 
 function savePos(p: Pos) {
@@ -36,7 +50,8 @@ function savePos(p: Pos) {
 
 const minus = (s: string) => s.replace("-", "−");
 
-export function AttitudeGlass({ container }: { container: RefObject<HTMLElement | null> }) {
+/** `avoidKey` changes whenever a row it must stay below comes or goes (a warning, the token field). */
+export function AttitudeGlass({ container, avoidKey = "" }: { container: RefObject<HTMLElement | null>; avoidKey?: string }) {
 	const f = useStore($hudFrame);
 	const linkState = useStore($linkState);
 	const [pos, setPos] = useState<Pos>(DEFAULT_POS);
@@ -49,15 +64,24 @@ export function AttitudeGlass({ container }: { container: RefObject<HTMLElement 
 	const pitch = quantize(isNum(f?.pitch) ? (f!.pitch * 180) / Math.PI : null, HUD_STEP.attitudeDeg);
 	const known = roll !== null && pitch !== null && !attitudeDead;
 
-	// Kept inside the Logs panel whatever its size.
+	// Kept inside the Logs panel whatever its size, and below its title bar, filters and rows.
 	const clamp = useCallback((p: Pos): Pos => {
-		const box = container.current?.getBoundingClientRect();
+		const el = container.current;
+		const box = el?.getBoundingClientRect();
 		const me = self.current?.getBoundingClientRect();
-		if (!box || !me) return { right: Math.max(0, p.right), top: Math.max(0, p.top) };
+		if (!el || !box || !me) return { right: Math.max(0, p.right), top: Math.max(0, p.top) };
+		const minTop = avoidTop(el);
 		return {
 			right: Math.min(Math.max(0, p.right), Math.max(0, box.width - me.width)),
-			top: Math.min(Math.max(0, p.top), Math.max(0, box.height - me.height)),
+			top: Math.max(minTop, Math.min(p.top, box.height - me.height)),
 		};
+	}, [container]);
+
+	/** Where it starts with nothing saved: on a narrow panel right under the rows, else the usual corner. */
+	const initial = useCallback((): Pos => {
+		const el = container.current;
+		if (el && el.getBoundingClientRect().width < NARROW_PX) return { right: DEFAULT_POS.right, top: avoidTop(el) };
+		return DEFAULT_POS;
 	}, [container]);
 
 	// The saved position was for another window size: clamp it once the panel is
@@ -69,17 +93,27 @@ export function AttitudeGlass({ container }: { container: RefObject<HTMLElement 
 		const attach = () => {
 			const el = container.current;
 			if (!el) { raf = requestAnimationFrame(attach); return; }
-			setPos(clamp(readPos()));
+			setPos(clamp(readPos() ?? initial()));
 			if (typeof ResizeObserver === "undefined") return;
 			ro = new ResizeObserver(() => setPos((p) => {
 				const c = clamp(p);
 				return c.right === p.right && c.top === p.top ? p : c;
 			}));
 			ro.observe(el);
+			// The title bar wraps (and so grows) with the width: watch it and the rows as well.
+			el.querySelectorAll("[data-glass-avoid]").forEach((a) => ro?.observe(a));
 		};
 		attach();
 		return () => { cancelAnimationFrame(raf); ro?.disconnect(); };
-	}, [clamp, container]);
+	}, [clamp, container, initial]);
+
+	// A warning or the token row came or went: move below it (the panel's own size did not change).
+	useEffect(() => {
+		setPos((p) => {
+			const c = clamp(p);
+			return c.right === p.right && c.top === p.top ? p : c;
+		});
+	}, [avoidKey, clamp]);
 
 	const r = known ? Math.round(roll!) : 0;
 	const label = known

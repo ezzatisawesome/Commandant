@@ -4,6 +4,7 @@
 import { v4 as uuidv4 } from "uuid";
 
 import { telemetryClient } from "@/services/telemetry";
+import { IS_VIEW } from "@/lib/envs";
 import { $aircraftStore } from "@/stores/aircraft.store";
 import { $commander, $commandLost, $clientName, $gsReachable } from "@/stores/link.store";
 import { $tokenRequired } from "@/stores/token.store";
@@ -11,21 +12,22 @@ import { $params, $paramProgress } from "@/stores/params.store";
 import { $opsDraft, $opsShared, $practice } from "@/stores/ops.store";
 import type { PracticeState } from "@/lib/ops";
 import {
-	dangerOf, describeAction, helpLines, mavCmdOf, parseCommand, toWire, tracksCmdLog,
+	dangerOf, describeAction, helpLines, isConfirmWord, mavCmdOf, parseCommand, toWire, tracksCmdLog,
 	type Action, type ParseContext,
 } from "@/lib/console/parse";
 import { inFlight, practiceLines, readCmdLog, statusLine, type CmdLog, type WhoTone } from "@/lib/console/lines";
-import { FINAL_TIMEOUT_MS, ScriptRunner, type RunSnapshot, type RunnerTransport } from "@/lib/console/runner";
+import { CONFIRM_TTL_MS, FINAL_TIMEOUT_MS, ScriptRunner, type RunSnapshot, type RunnerTransport } from "@/lib/console/runner";
 import {
 	$cmdLogs, $promptConfirm, $run, type PromptConfirm, $scripts, $scriptsError, addCmdLog, addLocal, addLog, addSessionLine,
-	loadPastRuns, markMine, nextRunNo, pushHistory, recordRun, setCmdHistory,
+	cmdSocketOpened, loadPastRuns, markMine, nextRunNo, pushHistory, recordRun, setCmdHistory,
 } from "@/stores/console.store";
 
 type Outcome = { ok: boolean; text: string };
 
 const MISSION_PULL_TIMEOUT_MS = 30000;
-/** How long a prompt confirmation waits for its word before it lapses (the vehicle may have changed). */
-export const CONFIRM_TTL_MS = 30000;
+/** How long a prompt confirmation waits for its word before it lapses (the vehicle may have changed); a
+ *  script line's confirmation lapses after the same time (runner.ts). */
+export { CONFIRM_TTL_MS };
 const PARAM_REFRESH_TIMEOUT_MS = 120000;
 
 // --- the vehicle, as the parser and the runner need it ---------------------------
@@ -34,7 +36,8 @@ export function vehicleContext(): ParseContext {
 	const f = $aircraftStore.get();
 	const params: Record<string, { value: number; ptype: number }> = {};
 	for (const [k, p] of Object.entries($params.get())) params[k] = { value: p.value, ptype: p.ptype };
-	return { armed: f?.armed === true, landedState: f?.landedState ?? null, alt: f?.alt ?? null, params };
+	// Unknown stays undefined (not false): dangerOf asks for DISARM unless a frame says disarmed.
+	return { armed: typeof f?.armed === "boolean" ? f.armed : undefined, landedState: f?.landedState ?? null, alt: f?.alt ?? null, params };
 }
 
 // --- this console's name ----------------------------------------------------------
@@ -250,14 +253,28 @@ export function submit(typed: string) {
 		return;
 	}
 	const run = $run.get();
-	if (run?.state === "confirm" && run.confirm) {
-		if (text === run.confirm.word) { runner().confirmWord(text); return; }
-		if (text) addLocal({ who: "console", tone: "gs", kind: "fail", text: `Script run ${run.run} still waits at line ${run.confirm.line}: type ${run.confirm.word} or Abort`, meta: "", detail: "" });
-		return;
+	const scriptWaits = run?.state === "confirm" && run.confirm ? run.confirm : null;
+	if (scriptWaits && run) {
+		if (text === scriptWaits.word) {
+			// The runner re-checks the question's age and the vehicle; a lapse or a changed question it says itself.
+			runner().confirmWord(text);
+			return;
+		}
+		if (!text) return;
 	}
 	if (!text) return;
-	pushHistory(text);
 	const p = parseCommand(text, vehicleContext());
+	if (p.ok && !isConfirmWord(text)) pushHistory(text);
+	if (scriptWaits && run) {
+		if (!p.ok || p.dry || isConfirmWord(text)) {
+			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Script run ${run.run} still waits at line ${scriptWaits.line}: type ${scriptWaits.word}, Abort, or type another command to abort it${p.ok ? "" : ` (${p.error})`}`, meta: "not sent", detail: "" });
+			return;
+		}
+		// A real command typed instead of the word (rtl, disarm, mode loiter): the person is taking over.
+		// The waiting script aborts (its runner line says so in Commands), then the command is handled as usual.
+		addLocal({ who: "console", tone: "gs", kind: "fail", text: `"${p.text}" typed while script run ${run.run} waited at line ${scriptWaits.line}: the script is aborted`, meta: "script aborted", detail: `line ${scriptWaits.line} (${scriptWaits.code}) was never sent` });
+		runner().abort(`"${p.text}" typed at the prompt instead of ${scriptWaits.word}`);
+	}
 	if (!p.ok) {
 		addLocal({ who: "console", tone: "gs", kind: "fail", text: p.error, meta: "not sent", detail: `"${text}" was parsed in the console; nothing went to the aircraft.` });
 		return;
@@ -269,6 +286,10 @@ export function submit(typed: string) {
 		return;
 	}
 	const local = p.action.kind === "help" || p.action.kind === "param_get";
+	if (!local && IS_VIEW) {
+		addLocal({ who: "console", tone: "gs", kind: "fail", text: `read-only view: "${p.text}" not sent; commanding happens on the hub`, meta: "not sent", detail: "This build only watches." });
+		return;
+	}
 	if (!local && $commander.get() === false) {
 		addLocal({ who: "console", tone: "gs", kind: "fail", text: `read-only: another console has command; Take command to send "${p.text}"`, meta: "not sent", detail: "gs takes commands only from the console holding command." });
 		return;
@@ -327,6 +348,7 @@ const transport: RunnerTransport = {
 	newId: () => uuidv4(),
 	setTimer: (fn, ms) => setTimeout(fn, ms),
 	clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+	clock: () => Date.now(),
 };
 
 /** The script line a `via` names, for the local line's text. */
@@ -462,9 +484,10 @@ export function startConsoleSession(): () => void {
 	});
 	const offFrame = $aircraftStore.listen(() => runner().onTelemetry());
 	const offUp = $gsReachable.listen((up) => {
-		if (up) void refreshScripts();
+		if (up) { cmdSocketOpened(); void refreshScripts(); }
 		else runner().abort("lost the link to gs");
 	});
+	cmdSocketOpened();
 	telemetryClient.connect();
 	return () => {
 		offMsg(); offCmd(); offFrame(); offUp();

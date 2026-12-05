@@ -143,6 +143,8 @@ describe("dangerous commands need a typed word", () => {
 		// A fixed-wing can read "on_ground" in the air (false landing): armed always asks.
 		expect(danger("disarm", { armed: true, landedState: "on_ground" })).toBe("DISARM");
 		expect(danger("disarm", { armed: false, landedState: "on_ground" })).toBeNull();
+		expect(danger("disarm", {})).toBe("DISARM");                       // armed unknown: not disarmed
+		expect(danger("disarm", { landedState: "on_ground" })).toBe("DISARM");
 		expect(danger("disarm force", { armed: true, landedState: "on_ground" })).toBe("FORCE");
 		expect(danger("mode manual")).toBe("MANUAL");
 		expect(danger("mode altctl")).toBe("ALTCTL");

@@ -7,6 +7,8 @@
 //  - it aborts when this console loses command (`commander` held:false);
 //  - it never sends a command while one with the same MAV_CMD number is still in flight;
 //  - a dangerous line (arm, force, a stick mode, pack off, cmd, disarm while armed) waits for a person to type its word;
+//    the question lapses after CONFIRM_TTL_MS (the run stops), and every send re-decides the danger against the
+//    vehicle as it is then: a word typed for a different question does not cover it;
 //  - every send is tagged `via: "script <name> run <n> line <k>"`.
 
 import { dangerOf, mavCmdOf, parseCommand, tracksCmdLog, type Action, type Confirm, type ParseContext } from "./parse";
@@ -34,6 +36,8 @@ export interface RunnerTransport {
 	newId(): string;
 	setTimer(fn: () => void, ms: number): unknown;
 	clearTimer(h: unknown): void;
+	/** Wall clock, ms (a backgrounded tab delays timers: a confirmation's age is checked against this too). */
+	clock?(): number;
 }
 
 export type LineState = "pending" | "running" | "done" | "failed" | "confirm";
@@ -58,6 +62,8 @@ export const FINAL_TIMEOUT_MS = 30000;
 export const ACK_FALLBACK_MS = 3000;
 /** How long a line waits for another command with its MAV_CMD to finish. */
 export const BUSY_TIMEOUT_MS = 30000;
+/** How long a confirmation (the prompt's or a script line's) waits for its word before it lapses. */
+export const CONFIRM_TTL_MS = 30000;
 
 export class ScriptRunner {
 	private name = "";
@@ -67,13 +73,15 @@ export class ScriptRunner {
 	private state: RunState = "idle";
 	private idx = 0;               // index into lines of the next / current line
 	private stepping = false;
-	private confirmed = -1;        // line number whose confirmation was typed
+	/** The line whose word was typed, and the question it answered: it covers that question only. */
+	private confirmed: { line: number; word: string; title: string } | null = null;
 	private confirm: RunSnapshot["confirm"] = null;
+	private confirmAt: number | null = null;
 	private note: string | null = null;
 	private timers: unknown[] = [];
 	private awaiting: { id: string; line: number } | null = null;
 	private waitCheck: (() => boolean) | null = null;
-	private busyFor: { action: Action; line: ScriptLine; mav: number } | null = null;
+	private busyFor: { line: ScriptLine; mav: number } | null = null;
 	private token = 0;             // bumps on every line, so a late callback from an old line does nothing
 
 	constructor(private t: RunnerTransport, private onChange: (s: RunSnapshot) => void = () => {}) {}
@@ -121,12 +129,20 @@ export class ScriptRunner {
 
 	/** The word typed at the prompt for a waiting dangerous line: true if it matched and the line went. */
 	confirmWord(word: string): boolean {
-		if (this.state !== "confirm" || !this.confirm || word.trim() !== this.confirm.word) return false;
-		this.confirmed = this.confirm.line;
+		if (this.state !== "confirm" || !this.confirm) return false;
+		if (this.confirmAt !== null && this.t.clock && this.t.clock() - this.confirmAt >= CONFIRM_TTL_MS) {
+			this.lapse();
+			return false;
+		}
+		if (word.trim() !== this.confirm.word) return false;
+		const c = this.confirm;
+		this.confirmed = { line: c.line, word: c.word, title: c.title };
 		this.confirm = null;
+		this.confirmAt = null;
+		this.clearTimers();
 		this.state = "running";
 		this.emit();
-		this.advance();
+		this.advance();     // re-parses the line and re-decides its danger against the vehicle now
 		return true;
 	}
 
@@ -191,11 +207,11 @@ export class ScriptRunner {
 		if (!p.ok) { this.lineStates[line.n] = "running"; this.finishLine(false, p.error); return; }
 		if (p.dry) { this.lineStates[line.n] = "running"; this.finishLine(false, "a script line cannot be a dry run (?)"); return; }
 		const danger = dangerOf(p.action, ctx);
-		if (danger && this.confirmed !== line.n) {
-			this.state = "confirm";
-			this.lineStates[line.n] = "confirm";
-			this.confirm = { ...danger, line: line.n, code: line.code };
-			this.emit();
+		const ok = this.confirmed;
+		if (danger && !(ok && ok.line === line.n && ok.word === danger.word && ok.title === danger.title)) {
+			const changed = ok !== null && ok.line === line.n;
+			this.confirmed = null;
+			this.ask(line, danger, changed ? `the vehicle changed: line ${line.n} now needs ${danger.word} (${danger.title})` : null);
 			return;
 		}
 		this.lineStates[line.n] = "running";
@@ -203,11 +219,30 @@ export class ScriptRunner {
 		this.dispatch(p.action, line);
 	}
 
+	/** Wait for a person to type the line's word; the question lapses after CONFIRM_TTL_MS. */
+	private ask(line: ScriptLine, danger: Confirm, note: string | null) {
+		const token = ++this.token;
+		this.clearTimers();
+		this.state = "confirm";
+		this.lineStates[line.n] = "confirm";
+		this.confirm = { ...danger, line: line.n, code: line.code };
+		this.confirmAt = this.t.clock ? this.t.clock() : null;
+		this.note = note;
+		this.later(token, () => this.lapse(), CONFIRM_TTL_MS);
+		this.emit();
+	}
+
+	private lapse() {
+		const c = this.confirm;
+		if (this.state !== "confirm" || !c) return;
+		this.end("stopped", `line ${c.line} (${c.code}): confirmation (${c.word}) expired after ${CONFIRM_TTL_MS / 1000} s; nothing sent`);
+	}
+
 	private dispatch(action: Action, line: ScriptLine) {
 		const token = ++this.token;
 		const mav = mavCmdOf(action);
 		if (mav !== null && this.t.inFlightMavCmds().has(mav)) {
-			this.busyFor = { action, line, mav };
+			this.busyFor = { line, mav };
 			this.note = `line ${line.n} waits: MAV_CMD ${mav} is still in flight`;
 			this.emit();
 			this.later(token, () => {
@@ -269,7 +304,11 @@ export class ScriptRunner {
 		if (this.t.inFlightMavCmds().has(b.mav)) return;
 		this.busyFor = null;
 		this.clearTimers();
-		this.dispatch(b.action, b.line);
+		this.token++;
+		// Re-run the line from the top: re-parsed and its danger re-decided against the vehicle NOW (a `disarm`
+		// parsed while disarmed must ask for DISARM if an arm completed meanwhile).
+		this.note = null;
+		this.advance();
 	}
 
 	private later(token: number, fn: () => void, ms: number) {
@@ -289,6 +328,7 @@ export class ScriptRunner {
 		this.awaiting = null;
 		this.waitCheck = null;
 		this.busyFor = null;
+		this.confirmed = null;
 		this.lineStates[line.n] = ok ? "done" : "failed";
 		if (!ok) { this.end("stopped", `line ${line.n} (${line.code}): ${text}`); return; }
 		this.idx++;
@@ -314,6 +354,7 @@ export class ScriptRunner {
 			if (this.lineStates[this.confirm.line] === "confirm") this.lineStates[this.confirm.line] = "pending";
 			this.confirm = null;
 		}
+		this.confirmAt = null;
 		const cur = this.lines[this.idx];
 		if (state === "aborted" && cur && this.lineStates[cur.n] === "running") this.lineStates[cur.n] = "failed";
 		this.state = state;
@@ -326,8 +367,9 @@ export class ScriptRunner {
 		this.clearTimers();
 		this.idx = 0;
 		this.stepping = false;
-		this.confirmed = -1;
+		this.confirmed = null;
 		this.confirm = null;
+		this.confirmAt = null;
 		this.note = null;
 		this.awaiting = null;
 		this.waitCheck = null;
