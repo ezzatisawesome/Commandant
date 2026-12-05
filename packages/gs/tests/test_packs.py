@@ -428,10 +428,14 @@ def test_the_event_log_keeps_pack_events_status_texts_and_refusals(tmp_path):
     # Read while gs is still running, with nothing closed: each line was flushed.
     b.flight_log.flush_events()
     lines = [json.loads(l) for l in path.read_text().splitlines()]
-    assert [l["kind"] for l in lines] == ["pack", "pack", "statustext", "refusal", "refusal"]
+    # Each console write is a "command" line too (docs/ws-contract.md, cmd_log).
+    assert [l["kind"] for l in lines] == ["pack", "pack", "statustext", "command", "refusal",
+                                          "command", "refusal"]
     for l in lines:
         assert l["t"] > 1_600_000_000_000 and l["time"].endswith("Z") and l["tUs"] > 0
-    lockout, sc, text, denied, not_commander = lines
+    lockout, sc, text, arm_sent, denied, set_refused, not_commander = lines
+    assert (arm_sent["phase"], arm_sent["cmd"], arm_sent["mavCmd"]) == ("sent", "a1", 400)
+    assert (set_refused["phase"], set_refused["cmd"], set_refused["text"]) == ("refused", "p1", "not commander")
     assert (sc["event"], sc["pack"], sc["codes"]["fault"]) == ("fault_raised", 2, "SC")
     assert sc["what"] and sc["now"] and sc["do"] and sc["severity"] == packs.CRITICAL
     assert lockout["event"] == "state" and "type" not in lockout
@@ -439,10 +443,10 @@ def test_the_event_log_keeps_pack_events_status_texts_and_refusals(tmp_path):
     assert (denied["asked"], denied["text"], denied["result"], denied["reply"]) == ("command arm", "denied", 4, "ack")
     assert (not_commander["asked"], not_commander["text"]) == ("param_set FW_AIRSPD_TRIM", "not commander")
     st = b.flight_log.status()
-    assert st["eventsPath"] == str(path) and st["eventRecords"] == 5
+    assert st["eventsPath"] == str(path) and st["eventRecords"] == 7
     b.flight_log.stop()
     b.flight_log.write_event("statustext", text="after the log closed")     # dropped, not raised
-    assert len(path.read_text().splitlines()) == 5
+    assert len(path.read_text().splitlines()) == 7
 
 
 # --- commanding a pack -----------------------------------------------------------

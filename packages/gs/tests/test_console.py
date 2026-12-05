@@ -1,0 +1,167 @@
+"""The /console page's protocol (docs/ws-contract.md, "The console"): every
+write's journey told to every console, the raw allowlist, and the scripts folder."""
+
+from __future__ import annotations
+
+import pytest
+import websockets
+from _helpers import (
+    ack_for,
+    claim,
+    m,
+    recv_until,
+    run_served,
+    send,
+    start_px4,
+    ws_bridge,
+    ws_url,
+)
+
+from gs import bridge as bridgemod
+from gs import console
+
+
+def _ack_commands(px4, got):
+    if got.get_type() == "COMMAND_LONG":
+        px4.mav.command_ack_send(got.command, m.MAV_RESULT_ACCEPTED)
+
+
+def _log(ws, rid, phase):
+    return recv_until(ws, lambda x: x.get("type") == "cmd_log" and x.get("cmd") == rid
+                      and x.get("phase") == phase, tries=200)
+
+
+def test_a_command_is_told_to_every_console_with_who_and_why(ports):
+    """The commander's arm reaches a second console as sent then final, with
+    the commander's name and the script line it came from."""
+    bridge = ws_bridge(ports)
+    stop = start_px4(ports["mav"], _ack_commands)
+
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as pilot, websockets.connect(ws_url(ports)) as watcher:
+            assert (await claim(pilot, name="you@laptop"))["ok"] is True
+            await send(pilot, type="command", id="a1", name="arm", args={},
+                       via="script preflight.cmd run 1 line 3")
+            sent = await _log(watcher, "a1", "sent")
+            assert sent is not None, "the other console never heard the command"
+            assert sent["by"] == "you@laptop"
+            assert sent["via"] == "script preflight.cmd run 1 line 3"
+            assert sent["mavCmd"] == 400 and sent["params"][0] == 1
+            final = await _log(watcher, "a1", "final")
+            assert final is not None and final["ok"] is True and "by" not in final
+            assert (await ack_for(pilot, "a1", "ack"))["ok"] is True     # the asker's own ack still comes
+
+    run_served(bridge, scenario, stop=stop)
+
+
+def test_a_refused_write_is_told_and_a_late_console_gets_the_history(ports):
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as ws:
+            await send(ws, type="command", id="x1", name="arm", args={})      # never claimed
+            refused = await _log(ws, "x1", "refused")
+            assert refused is not None and refused["ok"] is False and refused["text"] == "not commander"
+        async with websockets.connect(ws_url(ports)) as late:
+            hist = await recv_until(late, lambda x: x.get("type") == "cmd_history")
+            assert hist is not None and [e["cmd"] for e in hist["items"]] == ["x1"]
+
+    run_served(ws_bridge(ports), scenario)
+
+
+def test_a_retry_is_told(monkeypatch, ports):
+    monkeypatch.setattr(bridgemod, "CMD_RETRY_MS", 50)     # nobody answers: it resends, then times out
+
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as ws:
+            assert (await claim(ws))["ok"] is True
+            await send(ws, type="command", id="t1", name="takeoff", args={"alt": 30})
+            resent = await _log(ws, "t1", "resent")
+            assert resent is not None and resent["try"] == 2
+            final = await _log(ws, "t1", "final")
+            assert final is not None and final["ok"] is False and final["text"] == "timeout"
+
+    run_served(ws_bridge(ports), scenario)
+
+
+def test_raw_commands_are_off_without_an_allowlist(ports):
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as ws:
+            assert (await claim(ws))["ok"] is True
+            await send(ws, type="command_raw", id="r1", command=192, params=[0] * 7)
+            ack = await ack_for(ws, "r1", "ack")
+            assert ack["ok"] is False and "raw commands are off" in ack["text"]
+
+    run_served(ws_bridge(ports), scenario)
+
+
+def test_raw_command_only_from_the_allowlist(tmp_path, ports):
+    allow = tmp_path / "raw.toml"
+    allow.write_text('[[allow]]\ncommand = 192\nname = "MAV_CMD_DO_REPOSITION"\nreason = "fly to a point"\n')
+    bridge = ws_bridge(ports, raw_allow=str(allow))
+    stop = start_px4(ports["mav"], _ack_commands)
+
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as ws:
+            assert (await claim(ws))["ok"] is True
+            await send(ws, type="command_raw", id="r1", command=31000, params=[0] * 7)
+            no = await ack_for(ws, "r1", "ack")
+            assert no["ok"] is False and str(allow) in no["text"]
+            await send(ws, type="command_raw", id="r2", command=192, params=[-1, 1, 0, 0])
+            bad = await ack_for(ws, "r2", "ack")
+            assert bad["ok"] is False and "7" in bad["text"]
+            await send(ws, type="command_raw", id="r3", command=192, params=[-1, 1, 0, 0, 37.4, -122.2, 80])
+            ok = await ack_for(ws, "r3", "ack")
+            assert ok["ok"] is True
+
+    run_served(bridge, scenario, stop=stop)
+
+
+@pytest.mark.parametrize("text, why", [
+    ("", "one or more"),
+    ('[[allow]]\ncommand = 192\nname = "x"\n', "exactly"),
+    ('[[allow]]\ncommand = 192\nname = "x"\nreason = "y"\nextra = 1\n', "exactly"),
+    ('[[allow]]\ncommand = 192\nname = "x"\nreason = "y"\n[[allow]]\ncommand = 192\nname = "x"\nreason = "y"\n', "twice"),
+    ('[[allow]]\ncommand = true\nname = "x"\nreason = "y"\n', "0..65535"),
+])
+def test_a_bad_allowlist_is_refused(tmp_path, text, why):
+    f = tmp_path / "raw.toml"
+    f.write_text(text)
+    with pytest.raises(console.ConsoleError, match=why):
+        console.load_raw_allow(str(f))
+
+
+def test_scripts_list_read_and_save(tmp_path, ports):
+    (tmp_path / "preflight.cmd").write_text("arm\nmode mission\n")
+    (tmp_path / "notes.txt").write_text("not a script")
+    bridge = ws_bridge(ports, scripts_dir=str(tmp_path))
+
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as pilot, websockets.connect(ws_url(ports)) as watcher:
+            await send(watcher, type="scripts_list", id="l1")
+            listed = await ack_for(watcher, "l1", "scripts")
+            assert [(i["name"], i["lines"]) for i in listed["items"]] == [("preflight.cmd", 2)]
+            await send(watcher, type="script_get", id="g1", name="preflight.cmd")
+            assert (await ack_for(watcher, "g1", "script"))["text"] == "arm\nmode mission\n"
+            await send(watcher, type="script_save", id="s0", name="x.cmd", text="arm\n")
+            assert (await ack_for(watcher, "s0", "script_ack"))["text"] == "not commander"
+            for bad in ("../escape.cmd", "x.txt", ".hidden.cmd", 7):
+                await send(watcher, type="script_get", id="gb", name=bad)
+                assert (await ack_for(watcher, "gb", "script"))["ok"] is False, bad
+            assert (await claim(pilot))["ok"] is True
+            await send(pilot, type="script_save", id="s1", name="loiter.cmd", text="mode loiter\n")
+            assert (await ack_for(pilot, "s1", "script_ack"))["ok"] is True
+            fresh = await recv_until(watcher, lambda x: x.get("type") == "scripts" and x.get("id") is None)
+            assert sorted(i["name"] for i in fresh["items"]) == ["loiter.cmd", "preflight.cmd"]
+
+    run_served(bridge, scenario)
+    assert (tmp_path / "loiter.cmd").read_text() == "mode loiter\n"
+    assert not (tmp_path / "escape.cmd").exists()
+
+
+def test_scripts_are_refused_without_a_folder(ports):
+    async def scenario():
+        async with websockets.connect(ws_url(ports)) as ws:
+            await send(ws, type="scripts_list", id="l1")
+            got = await ack_for(ws, "l1", "scripts")
+            assert got["ok"] is False and "--scripts" in got["text"]
+
+    run_served(ws_bridge(ports), scenario)

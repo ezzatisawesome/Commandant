@@ -852,19 +852,21 @@ it in `cmd_log` and the event log. It labels; it grants nothing.
 ### `cmd_log` (gs → every console)
 Every `command`, `command_raw` and `param_set`, from any console, as it moves:
 ```json
-{ "type": "cmd_log", "id": "<uuid>", "phase": "sent", "by": "you@laptop",
+{ "type": "cmd_log", "cmd": "<uuid>", "phase": "sent", "by": "you@laptop",
   "via": null, "asked": "command arm", "mavCmd": 400, "params": [1,0,0,0,0,0,0], "t": 1764950000000 }
-{ "type": "cmd_log", "id": "<uuid>", "phase": "resent", "try": 2, "t": ... }
-{ "type": "cmd_log", "id": "<uuid>", "phase": "interim", "ok": true, "result": 0,
+{ "type": "cmd_log", "cmd": "<uuid>", "phase": "resent", "try": 2, "t": ... }
+{ "type": "cmd_log", "cmd": "<uuid>", "phase": "interim", "ok": true, "result": 0,
   "text": "accepted; waiting for AUTO.LOITER", "t": ... }
-{ "type": "cmd_log", "id": "<uuid>", "phase": "final", "ok": false, "result": -1, "text": "timeout", "t": ... }
+{ "type": "cmd_log", "cmd": "<uuid>", "phase": "final", "ok": false, "result": -1, "text": "timeout", "t": ... }
 ```
 `phase` is `sent` (gs accepted it for the link), `resent` (no answer yet,
 sent again), `interim` (PX4 answered but it is not done: IN_PROGRESS, or a
 mode PX4 accepted and has not yet reported), `final` (the verdict), or
 `refused` (gs turned it down before sending: not commander, bad arguments,
 not on the raw allowlist; nothing reached the aircraft). Only `sent` and
-`refused` carry `by`, `via` and `asked`; later phases carry the same `id`.
+`refused` carry `by`, `via` and `asked`. `cmd` is the request's `id`; it is not
+called `id` so that a client matching replies by `id` never takes a log line
+for its answer.
 `mavCmd`/`params` are absent for `param_set`, which carries `name` and
 `value` instead. The requesting console still gets its own `ack` /
 `param_ack` as before. Every `sent`, `refused` and `final` is also an event-log

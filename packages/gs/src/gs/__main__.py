@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from . import __version__
+from . import console as _console
 from . import endpoint as _endpoint
 from .bridge import VEHICLE_SOURCES, Bridge, parse_mppts
 from .replay import recorded_session, replay_owner as _replay_owner
@@ -319,6 +320,11 @@ def main() -> int:
                              "vehicle: gs cannot tell a simulator from an airframe")
     parser.add_argument("--sim-api", default="http://127.0.0.1:8765", metavar="URL",
                         help="AircraftSim's API, where --practice sends disturbances")
+    parser.add_argument("--scripts", default=None, metavar="DIR",
+                        help="the folder of .cmd scripts the /console page lists, runs and saves")
+    parser.add_argument("--raw-allow", default=None, metavar="FILE.toml",
+                        help="the MAV_CMD numbers the console's raw `cmd` may send, each with its "
+                             "reason ([[allow]] command/name/reason); without it raw commands are off")
     parser.add_argument("--flight-id", default="",
                         help="label for this flight on the relay (default: a UTC timestamp)")
     args = parser.parse_args()
@@ -333,6 +339,11 @@ def main() -> int:
         if args.replay and not mppts:
             # ...and so are its MPPT slots.
             mppts = parse_mppts(",".join(map(str, recorded_session(args.replay).get("mppts") or ())))
+        # The console's declared files, read now so a bad one stops gs before it opens a link.
+        if args.scripts:
+            _console.Scripts(args.scripts)
+        if args.raw_allow:
+            _console.load_raw_allow(args.raw_allow)
     except ValueError as exc:
         print(f"[gs] {exc}", file=sys.stderr)
         return 2
@@ -418,6 +429,8 @@ def main() -> int:
         log_full_rate=args.log_full_rate,
         practice=args.practice,
         sim_api=args.sim_api,
+        scripts_dir=args.scripts,
+        raw_allow=args.raw_allow,
     ).run()
     return 0
 

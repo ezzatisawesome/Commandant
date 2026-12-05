@@ -21,6 +21,7 @@ import struct
 import threading
 import time
 import traceback
+from collections import deque
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +34,7 @@ os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil  # noqa: E402
 
 from . import __version__  # noqa: E402
+from . import console as _console
 from . import endpoint as _endpoint
 from . import host as _host
 from . import packs as _bms
@@ -63,6 +65,8 @@ REBOOT_STORM_WINDOW_MS = 10_000
 REBOOT_STORM_MAX = 3
 ASKED_MAX = 256                  # request ids remembered, to name a refusal in the event log
 ASKED_TEXT_MAX = 80
+CMD_HISTORY_MAX = 200             # cmd_log messages a console is sent on connect
+CONSOLE_WRITES = ("command", "command_raw", "param_set")
 TARGET_STALE_MS = 3000           # re-request POSITION_TARGET once the setpoint stream goes quiet
 # The age group of each message: fields that arrive together go stale together.
 _AGE_GROUPS = {
@@ -880,6 +884,8 @@ class Bridge:
         sim_api: str = "http://127.0.0.1:8765",
         vehicle: str = "mavlink",
         mppts: tuple[int, ...] = (),
+        scripts_dir: str | None = None,
+        raw_allow: str | None = None,
     ) -> None:
         # What the vehicle is. The command line has no default; this one is for
         # code that builds a Bridge directly.
@@ -944,6 +950,14 @@ class Bridge:
         self._prev_sysid: int | None = None  # the vehicle before a reopen
         self._events_error_told = False
         self._asked: dict[Any, str] = {}     # asyncio only: request id -> what was asked
+        # The console page (console.py): scripts and raw commands as declared,
+        # and every write's journey, told to every console (cmd_log).
+        self.scripts = _console.Scripts(scripts_dir) if scripts_dir else None
+        self.raw_allow_path = raw_allow
+        self.raw_allow = _console.load_raw_allow(raw_allow) if raw_allow else None
+        self._names: dict[Any, str] = {}     # asyncio only: ws -> the name its claim gave
+        self._cmd_meta: dict[str, dict[str, Any]] = {}     # asyncio only: id -> who asked, until final
+        self._cmd_ring: deque[dict[str, Any]] = deque(maxlen=CMD_HISTORY_MAX)
         self._last_target_at = 0
         self._last_req_at: dict[int, int] = {}   # stream requests: when, and how often (backoff)
         self._req_tries: dict[int, int] = {}
@@ -1293,6 +1307,8 @@ class Bridge:
                 continue
             e["tries"] += 1
             e["last_send_ms"] = now
+            if e["tries"] > 1 and e.get("told"):
+                self._post(self._cmd_log, cid, "resent", {"try": e["tries"]})
 
     # --- mav thread -> asyncio loop ---------------------------------------------
     def _post(self, fn: Any, *args: Any) -> None:
@@ -2769,6 +2785,8 @@ class Bridge:
     async def _refuse(self, ws: Any, reply: str, rid: Any, text: str, result: int | None = -1,
                       **more: Any) -> None:
         """Turn a request down, in the shape of the reply it would have had."""
+        if isinstance(rid, str) and rid in self._cmd_meta:
+            self._cmd_log(rid, "refused", {"ok": False, "text": text})
         await self._send(ws, {"type": reply, "id": rid, **more, "ok": False,
                               **({} if result is None else {"result": result}), "text": text})
 
@@ -2808,8 +2826,16 @@ class Bridge:
             if len(self._asked) > ASKED_MAX:
                 del self._asked[next(iter(self._asked))]
         commander = ws is self._commander
+        if mtype in CONSOLE_WRITES and isinstance(rid, str) and rid and rid not in self._cmd_meta:
+            self._cmd_meta[rid] = {"by": self._by(ws), "via": _console.label(msg.get("via"), "via"),
+                                   "asked": self._asked.get(rid)}
+            if len(self._cmd_meta) > ASKED_MAX:     # a write that never resolved must not pile up
+                del self._cmd_meta[next(iter(self._cmd_meta))]
 
         if mtype == "claim":
+            name = _console.label(msg.get("name"), "name")
+            if name is not None:
+                self._names[ws] = name
             # A plain claim takes authority only if it is free (a page merely
             # loading must never take command from someone flying); `force` is
             # an operator pressing "Take command", and the displaced console is
@@ -2873,7 +2899,34 @@ class Bridge:
                     return
                 self._pack_cmd = (rid, _mono_ms() + 2 * _bms.ACK_WAIT_MS)
             self._pending_clients[rid] = ws     # where the eventual ack goes
-            self._cmd_queue.put({"id": rid, "mav_cmd": mav_cmd, "params": params})
+            self._cmd_log(rid, "sent", {"mavCmd": mav_cmd, "params": params})
+            self._cmd_queue.put({"id": rid, "mav_cmd": mav_cmd, "params": params, "told": True})
+
+        elif mtype == "command_raw":
+            if not isinstance(rid, str) or not rid:
+                await self._refuse(ws, "ack", rid, "command_raw needs a string id")
+                return
+            if not commander:
+                await self._refuse(ws, "ack", rid, "not commander")
+                return
+            if self.raw_allow is None:
+                await self._refuse(ws, "ack", rid, "raw commands are off: gs was not started with --raw-allow")
+                return
+            mav_cmd = msg.get("command")
+            if isinstance(mav_cmd, bool) or not isinstance(mav_cmd, int) or mav_cmd not in self.raw_allow:
+                await self._refuse(ws, "ack", rid, f"command {mav_cmd!r} is not in {self.raw_allow_path}")
+                return
+            try:
+                params = _console.raw_params(msg.get("params"))
+            except _console.ConsoleError as exc:
+                await self._refuse(ws, "ack", rid, str(exc))
+                return
+            self._pending_clients[rid] = ws
+            self._cmd_log(rid, "sent", {"mavCmd": mav_cmd, "params": params})
+            self._cmd_queue.put({"id": rid, "mav_cmd": mav_cmd, "params": params, "told": True})
+
+        elif mtype in ("scripts_list", "script_get", "script_save"):
+            await self._on_script_message(ws, mtype, rid, msg, commander)
 
         elif mtype == "status":         # read-only, open to any client: what did gs decide?
             await self._send(ws, self.status())
@@ -2910,6 +2963,8 @@ class Bridge:
                 return
             if rid is not None:     # never filed under None: two id-less sets would cross-deliver
                 self._pending_clients[rid] = ws
+                if isinstance(rid, str):
+                    self._cmd_log(rid, "sent", {"name": msg.get("name"), "value": msg.get("value")})
             self._param_queue.put({"kind": "set", "id": rid, "name": msg.get("name"),
                                    "value": msg.get("value"), "ptype": msg.get("ptype")})
 
@@ -2980,6 +3035,9 @@ class Bridge:
         task.add_done_callback(self._tasks.discard)
 
     def _emit_ack(self, event: dict[str, Any]) -> None:
+        final = event.get("final", True)
+        self._cmd_log(event["id"], "final" if final else "interim",
+                      {k: event[k] for k in ("ok", "result", "text")})
         if self._pack_cmd is not None and self._pack_cmd[0] == event["id"] and event.get("final", True):
             self._pack_cmd = None
         practice = self._practice_cmds.get(event["id"])
@@ -2998,6 +3056,8 @@ class Bridge:
                                   "result": event["result"], "text": event["text"], "final": final})
 
     def _emit_param_ack(self, event: dict[str, Any]) -> None:
+        if event.get("id") is not None:
+            self._cmd_log(event["id"], "final", {"ok": event["ok"], "text": event["text"]})
         self._spawn(self._deliver_routed({"type": "param_ack", **event}, broadcast=False))
 
     def _emit_mission_ack(self, event: dict[str, Any]) -> None:
@@ -3128,6 +3188,54 @@ class Bridge:
 
             threading.Thread(target=run, daemon=True, name=f"practice-{fid}").start()
 
+    def _by(self, ws: Any) -> str:
+        """Who a console is, in the command log: its claim's name, else its address."""
+        return self._names.get(ws) or _peer(ws)
+
+    def _cmd_log(self, rid: Any, phase: str, fields: dict[str, Any]) -> None:
+        """One step of a console write, told to every console and kept for late
+        ones; sent, refused and final are event-log lines too. Asyncio only.
+        Writes gs makes itself (a practice drill's) have no entry and are not told."""
+        meta = self._cmd_meta.get(rid) if isinstance(rid, str) else None
+        if meta is None:
+            return
+        entry = {"type": "cmd_log", "cmd": rid, "phase": phase,
+                 **(meta if phase in ("sent", "refused") else {}), **fields, "t": _now_ms()}
+        entry = _json_safe(entry)
+        self._cmd_ring.append(entry)
+        if phase in ("sent", "refused", "final"):
+            self._record("command", **{k: v for k, v in entry.items() if k not in ("type", "t")})
+        if phase in ("refused", "final"):
+            del self._cmd_meta[rid]
+        self._broadcast(entry)
+
+    async def _on_script_message(self, ws: Any, mtype: str, rid: Any, msg: dict[str, Any],
+                                 commander: bool) -> None:
+        """The scripts folder (--scripts): listing and reading are open to any
+        console; saving is the commander's, and every console hears the new list."""
+        reply = {"scripts_list": "scripts", "script_get": "script", "script_save": "script_ack"}[mtype]
+        if self.scripts is None:
+            await self._refuse(ws, reply, rid, "no scripts folder: gs was not started with --scripts",
+                               result=None)
+            return
+        try:
+            if mtype == "scripts_list":
+                await self._send(ws, {"type": "scripts", "id": rid, "items": self.scripts.list()})
+            elif mtype == "script_get":
+                name = msg.get("name")
+                await self._send(ws, {"type": "script", "id": rid, "name": name,
+                                      "text": self.scripts.read(name)})
+            else:
+                if not commander:
+                    raise _console.ConsoleError("not commander")
+                name = msg.get("name")
+                self.scripts.save(name, msg.get("text"))
+                self._record("script", text=f"saved {name}", name=name, by=self._by(ws))
+                await self._send(ws, {"type": "script_ack", "id": rid, "ok": True, "text": f"saved {name}"})
+                self._broadcast({"type": "scripts", "items": self.scripts.list()})
+        except _console.ConsoleError as exc:
+            await self._refuse(ws, reply, rid, str(exc), result=None)
+
     def _history_message(self) -> dict[str, Any]:
         """The run so far, for a console that has just connected. It is crew
         until it claims, so in a drill its frames are the crew's."""
@@ -3150,6 +3258,7 @@ class Bridge:
                 for msg in first:
                     if msg is not None:
                         await self._send(ws, msg)
+            await self._send(ws, {"type": "cmd_history", "items": list(self._cmd_ring)})
             await self._send_drill_to(ws)       # a console that has just connected is crew until it claims
             self._clients.add(ws)
             peer = _peer(ws)
@@ -3168,6 +3277,7 @@ class Bridge:
                 pass  # connection dropped; cleaned up below
             finally:
                 self._clients.discard(ws)
+                self._names.pop(ws, None)
                 self._record("console", text=f"console disconnected ({peer})", peer=peer,
                              clients=len(self._clients))
                 if self._commander is ws:
