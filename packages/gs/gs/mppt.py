@@ -97,9 +97,15 @@ def command(args: dict[str, Any]) -> tuple[int, list[float]]:
     return P.MAV_CMD_MPPT, [float(node), float(P.MPPT_FIELDS[field]), float(value), 0, 0, 0, 0]
 
 
+#: The MPPT changes that cannot lower the charge: switching the output or the converter back on. Every other
+#: change (the output or the converter off, a new vout_set or cvt_set, another algorithm) can cut or cap what the
+#: array gives the bus, so gs sends it only while the vehicle is known disarmed (bridge.armed_refusal).
+SAFE_ARMED = (("output", 1), ("dcdc_en", 1))
+
+
 def cuts_power(args: dict[str, Any]) -> bool:
-    """Switching an MPPT's output off removes its charge from the bus."""
-    return args.get("field") == "output" and args.get("value") == 0
+    """Can this MPPT change cut or cap the charge it gives the bus?"""
+    return (args.get("field"), args.get("value")) not in SAFE_ARMED
 
 
 def _asked(params: list[float]) -> str:

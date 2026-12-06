@@ -803,15 +803,20 @@ def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
 
 
 def armed_refusal(name: str, args: dict[str, Any], armed: bool | None) -> str | None:
-    """Why gs will not send this command now that the vehicle is armed (or might be), or None. A calibration
-    or an actuator test moves or disturbs what flies the aircraft; an MPPT output off cuts charge."""
+    """Why gs will not send this command now that the vehicle is armed (or might be), or None: the one statement
+    of what waits for the ground. A calibration or an actuator test moves or disturbs what flies the aircraft; a
+    pack switched off takes its energy off the bus; an MPPT change that can cut or cap the charge (mppt.cuts_power)
+    takes the array's. Not known to be disarmed counts as armed."""
     if armed is False:
         return None
     state = "armed" if armed else "not known to be disarmed"
     if name in P.DISARMED_ONLY:
         return f"refused: the vehicle is {state}; {name.replace('_', ' ')} only while disarmed"
+    if name == "pack" and args.get("action") == "off":
+        return f"refused: the vehicle is {state}; a pack goes off only while disarmed"
     if name == "mppt" and _mppt.cuts_power(args):
-        return f"refused: the vehicle is {state}; an MPPT output goes off only while disarmed"
+        return (f"refused: the vehicle is {state}; an MPPT change that can cut its charge (anything but switching "
+                "it on) only while disarmed")
     return None
 
 

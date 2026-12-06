@@ -561,8 +561,9 @@ contract is mojave-fsw `docs/mppt-px4-integration.md` sections 2-3). console →
   armed), `algorithm` (0, 2 or 3; applies at the next output-on). gs refuses what cannot be a request at all;
   ranges are PX4's (it DENIES above `UAVCAN_MPPT_VMAX`, an output on before a `vout_set` at or below it, the
   constant-voltage algorithm before a `cvt_set` at or below it).
-- Sent once, one MPPT request at a time (as packs), 6 s for the answer. `output` 0 is refused unless the vehicle
-  is known disarmed.
+- Sent once, one MPPT request at a time (as packs), 6 s for the answer. Every change that can cut or cap the
+  charge (`output` 0, `dcdc_en` 0, a `vout_set` or `cvt_set`, another `algorithm`; `mppt.cuts_power`) is refused
+  unless the vehicle is known disarmed; only switching the output or the converter on goes while armed.
 - `ok` only when PX4 ACCEPTED it **and** `result_param2` (the MPPT's value x 1000) equals the value sent: `MPPT
   124 vout_set = 25 V: confirmed, the MPPT reports 25`. A different readback is `ok:false` with both numbers; a
   DENIED carries PX4's own STATUSTEXT about the MPPT when one came within 2 s.
@@ -599,9 +600,10 @@ PX4's relay to the pack (mojave-px4 `bms_control.hpp`). console → gs:
   first. For the same reason one pack command is out at a time; a second sent
   while the first waits is refused (`"a pack command is still waiting for its
   answer ..."`).
-- gs adds no refusal of its own for the vehicle's state. PX4 refuses `off`
-  while armed, flying or under load; `on` and `clear` are relayed while armed,
-  since turning a pack back on after a lockout is a recovery.
+- gs refuses `off` unless the vehicle is known disarmed (`bridge.armed_refusal`,
+  the one statement of what waits for the ground); PX4 also refuses it while
+  armed, flying or under load. `on` and `clear` are relayed while armed, since
+  turning a pack back on after a lockout is a recovery.
 
 The reply is the usual `ack`, with `result` the MAV_RESULT and `text` the
 answer in words, always naming the pack:

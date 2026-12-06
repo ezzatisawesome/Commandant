@@ -53,6 +53,11 @@ def test_an_actuator_test_gs_can_prove_wrong_is_refused(args, why):
     ("calibrate", {"what": "accel"}), ("calibrate_cancel", {}),
     ("actuator_test", {"kind": "servo", "n": 1, "value": 0}),
     ("mppt", {"node": 124, "field": "output", "value": 0}),
+    ("mppt", {"node": 124, "field": "vout_set", "value": 25.0}),
+    ("mppt", {"node": 124, "field": "cvt_set", "value": 20.0}),
+    ("mppt", {"node": 124, "field": "algorithm", "value": 2}),
+    ("mppt", {"node": 124, "field": "dcdc_en", "value": 0}),
+    ("pack", {"node": 41, "action": "off"}),
 ])
 def test_what_moves_or_cuts_power_is_refused_unless_known_disarmed(name, args):
     assert B.armed_refusal(name, args, False) is None
@@ -60,10 +65,12 @@ def test_what_moves_or_cuts_power_is_refused_unless_known_disarmed(name, args):
     assert "not known to be disarmed" in B.armed_refusal(name, args, None)
 
 
-def test_flying_commands_and_mppt_setpoints_are_not_held_to_disarmed():
+def test_flying_commands_and_switching_power_back_on_are_not_held_to_disarmed():
     assert B.armed_refusal("rtl", {}, True) is None
-    assert B.armed_refusal("mppt", {"node": 124, "field": "vout_set", "value": 25.0}, True) is None
     assert B.armed_refusal("mppt", {"node": 124, "field": "output", "value": 1}, True) is None
+    assert B.armed_refusal("mppt", {"node": 124, "field": "dcdc_en", "value": 1}, True) is None
+    assert B.armed_refusal("pack", {"node": 41, "action": "on"}, True) is None       # a recovery
+    assert B.armed_refusal("pack", {"node": 41, "action": "clear"}, True) is None
 
 
 # --- the MPPTs ---------------------------------------------------------------------------------------------
