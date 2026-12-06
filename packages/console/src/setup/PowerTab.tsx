@@ -7,6 +7,7 @@ import { $hudFrame } from "@/link/aircraft.store";
 import { $commander, $linkState } from "@/link/link.store";
 import { useTypedCommand } from "@/commands/outcome";
 import { MPPT_ALGORITHMS, MPPT_VMAX_PARAM } from "@/link/protocol.gen";
+import { $presence, heldBy } from "@/link/presence.store";
 import { Button } from "@/shell/button";
 import { IS_VIEW } from "@/shell/envs";
 import { CAPTION, SMALL_BTN } from "@/shell/ui";
@@ -30,9 +31,10 @@ export function PowerTab() {
 	const link = useStore($linkState);
 	const commander = useStore($commander);
 	const board = useBoard();
+	const presence = useStore($presence);
 	const vmax = board[MPPT_VMAX_PARAM];
 	const present = SLOTS.filter((s) => val(f, s, "Node") !== undefined);
-	const blocked = IS_VIEW ? "the read-only view" : link !== "alive" ? "no link to the vehicle" : commander === false ? "another console holds command" : null;
+	const blocked = IS_VIEW ? "the read-only view" : link !== "alive" ? "no link to the vehicle" : commander === false ? heldBy(presence) : null;
 
 	return (
 		<div className="flex flex-col gap-3 text-[12px]">

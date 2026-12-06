@@ -7,6 +7,7 @@ import { telemetryClient } from "@/link/telemetry";
 import { IS_VIEW } from "@/shell/envs";
 import { $aircraftStore } from "@/link/aircraft.store";
 import { $commander, $commandLost, $clientName, $gsReachable } from "@/link/link.store";
+import { defaultDeviceName } from "@/link/presence.store";
 import { $tokenRequired } from "@/link/token.store";
 import { $params, $paramProgress } from "@/params/params.store";
 import { $opsDraft, $opsShared, $practice } from "@/ops/ops.store";
@@ -44,15 +45,25 @@ export function vehicleContext(): ParseContext {
 // --- this console's name ----------------------------------------------------------
 
 const NAME_KEY = "cmdt:console:name";
+/** This console's name: the one stored, or a default made once from the device and browser and kept. */
 export function readName(): string {
-	try { return globalThis.localStorage?.getItem(NAME_KEY) ?? ""; } catch { return ""; }
+	try {
+		const stored = globalThis.localStorage?.getItem(NAME_KEY);
+		if (stored) return stored;
+		const made = defaultDeviceName(globalThis.navigator?.userAgent ?? "", uuidv4());
+		globalThis.localStorage?.setItem(NAME_KEY, made);
+		return made;
+	} catch {
+		return "";
+	}
 }
 /** Rename this console: stored, and re-claimed (plain) so gs labels its next commands with it. */
 export function setName(name: string) {
 	const n = name.trim().slice(0, 40);
 	$clientName.set(n);
 	try { globalThis.localStorage?.setItem(NAME_KEY, n); } catch { /* this session only */ }
-	if ($gsReachable.get()) void telemetryClient.claimIfFree().catch(() => {});
+	telemetryClient.hello();
+	if ($gsReachable.get() && $commander.get() === true) void telemetryClient.claimIfFree().catch(() => {});
 }
 
 // --- doing an action ----------------------------------------------------------------

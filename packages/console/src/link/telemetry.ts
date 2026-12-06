@@ -28,6 +28,7 @@ import { $viewerStore } from "@/scene/cesium.store";
 import { applyDaylight } from "@/scene/renderQuality";
 import { $linkState, $commander, $gsReachable, $clientName, loseCommand } from "@/link/link.store";
 import { $commandToken, $tokenRequired } from "@/link/token.store";
+import { $presence, type PresenceMessage } from "@/link/presence.store";
 import { $replay } from "@/link/replay.store";
 import { addLog, logKey } from "@/log/log.store";
 import { statusLine } from "@/commands/lines";
@@ -166,9 +167,14 @@ export class TelemetryClient {
 				$practice.set(null);
 			}
 			this.hadSession = true;
+			this.hello();
 			// Bid, never take: a page merely loading must not pull authority from
 			// whoever is flying. No reply (older gs) leaves authority unknown.
-			void this.bid(false).catch(() => { /* authority stays unknown */ });
+			// A page driven by automation (a screenshot, a test) or opened in a
+			// background tab never bids: those are the consoles nobody remembers
+			// holding command.
+			if (autoClaimAllowed()) void this.bid(false).catch(() => { /* authority stays unknown */ });
+			else if (!IS_VIEW) $commander.set(false);
 		};
 
 		ws.onmessage = (event) => {
@@ -248,6 +254,8 @@ export class TelemetryClient {
 				this.settlePlan(this.pendingRally, msg as RallyAckMessage);
 			} else if (type === "status") {
 				this.settle(this.pendingStatus, STATUS_ID, msg as StatusMessage);
+			} else if (type === "presence") {
+				$presence.set(msg as unknown as PresenceMessage);
 			} else if (type === "commander") {
 				// Another console took command: said, so this one greys out instead
 				// of the operator finding out from every action being rejected.
@@ -305,6 +313,7 @@ export class TelemetryClient {
 
 		ws.onclose = () => {
 			if (this.ws !== ws) return; // a stale socket from before a reconnect
+			$presence.set(null);
 			// Only the console<->gs leg is down. The last frame, trail and history
 			// stay on screen (wiping them on every WiFi blip was disorienting), but
 			// the paths and sparklines must BREAK here, since no `connected:false`
@@ -472,6 +481,13 @@ export class TelemetryClient {
 	/** A plain claim: authority only if it is free. The /console page re-sends it when its name changes. */
 	claimIfFree(): Promise<boolean> {
 		return this.bid(false).then((a) => a.ok);
+	}
+
+	/** Tell gs this console's name, for every console's list of who is connected. Grants nothing. */
+	hello() {
+		if (IS_VIEW || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+		const name = $clientName.get().trim().slice(0, 40);
+		if (name) this.send({ type: "hello", name });
 	}
 
 	/** Ask for command authority; without `force`, gs grants only if it is free. */
@@ -717,3 +733,10 @@ export class TelemetryClient {
 // reuses the live socket instead of leaving the panels with an unconnected client.
 const g = globalThis as { __telemetryClient?: TelemetryClient };
 export const telemetryClient: TelemetryClient = g.__telemetryClient ?? (g.__telemetryClient = new TelemetryClient());
+
+/** Whether a page loading may bid for command: not under automation, not opened in a background tab. */
+export function autoClaimAllowed(nav: { webdriver?: boolean } | undefined = globalThis.navigator,
+	doc: { visibilityState?: string } | undefined = globalThis.document): boolean {
+	if (nav?.webdriver) return false;
+	return doc?.visibilityState !== "hidden";
+}

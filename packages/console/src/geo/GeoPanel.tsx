@@ -23,6 +23,7 @@ import {
 } from "@/geo/geo.store";
 import { $linkState, $commander } from "@/link/link.store";
 import { telemetryClient } from "@/link/telemetry";
+import { $presence, heldBy } from "@/link/presence.store";
 import { Button } from "@/shell/button";
 import { uploadBlockedReason } from "@/mission/MissionPanel";
 import type { FenceKind } from "@/types/app";
@@ -45,6 +46,7 @@ export default function GeoPanel() {
 	const placeKind = useStore($geoPlaceKind);
 	const linkState = useStore($linkState);
 	const commander = useStore($commander);
+	const presence = useStore($presence);
 	const live = linkState === "alive";
 
 	const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -120,7 +122,7 @@ export default function GeoPanel() {
 			{/* One shared explanation for a greyed-out Upload: authority is the usual cause. */}
 			{commander === false ? (
 				<div className="flex items-center justify-between gap-2 pt-2 text-[10px] text-amber-300/80">
-					<span>another console holds command</span>
+					<span>{heldBy(presence)}</span>
 					<Button size="sm" variant="outline" onClick={takeCommand}
 						className="h-5 shrink-0 px-2 text-[9px]">
 						Take command

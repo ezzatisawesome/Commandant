@@ -5,6 +5,7 @@ import { useStore } from "@nanostores/react";
 
 import { $commandLines, $promptConfirm, $run, readHistory } from "@/commands/console.store";
 import { $commander, $clientName, $gsReachable } from "@/link/link.store";
+import { $presence, heldBy } from "@/link/presence.store";
 import { $params } from "@/params/params.store";
 import { CONFIRM_TTL_MS, cancelConfirm, setName, submit } from "@/commands/consoleSession";
 import { complete, describeAction } from "@/commands/parse";
@@ -22,6 +23,7 @@ export function ConsoleCommands() {
 	const confirm = useStore($promptConfirm);
 	const run = useStore($run);
 	const commander = useStore($commander);
+	const presence = useStore($presence);
 	const reachable = useStore($gsReachable);
 	const name = useStore($clientName);
 	const params = useStore($params);
@@ -88,7 +90,7 @@ export function ConsoleCommands() {
 	const placeholder = naming ? "what other consoles call this one (Enter saves, Esc cancels)"
 		: confirming ? `type ${confirming.word} and press Enter · Esc cancels`
 		: IS_VIEW ? "read-only view: commanding happens on the hub · help, ? dry runs and param get still work"
-		: readOnly ? "read-only: another console has command · help, ? dry runs and param get still work"
+		: readOnly ? `read-only: ${heldBy(presence)} · help, ? dry runs and param get still work`
 		: "type a command · run <script> · fault <…> · ↑ history · Tab completes";
 	const scriptWaiting = run?.state === "running" || run?.state === "confirm";
 

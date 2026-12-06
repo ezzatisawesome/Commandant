@@ -10,8 +10,11 @@ import { Saira_Condensed } from "next/font/google";
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { IS_VIEW } from "@/shell/envs";
 import { telemetryClient } from "@/link/telemetry";
-import { startConsoleSession, takeCommand } from "@/commands/consoleSession";
-import { $commander, $gsReachable, $linkState } from "@/link/link.store";
+import { setName, startConsoleSession, takeCommand } from "@/commands/consoleSession";
+import { $clientName, $commander, $gsReachable, $linkState } from "@/link/link.store";
+import { $presence, ago, holderLine, holderOf, who } from "@/link/presence.store";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shell/popover";
+import { Button } from "@/shell/button";
 import { TelemetryStrip } from "@/shell/TelemetryStrip";
 import Alerts from "@/log/Alerts";
 import TokenPrompt from "@/link/TokenPrompt";
@@ -37,31 +40,112 @@ const LINK: Record<LinkState, { dot: string; word: string }> = {
 	lost: { dot: "bg-red-500", word: "link lost" },
 };
 
+/** Re-render every `ms`: "12 min" must move on its own. */
+function useNow(ms: number): number {
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => { const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t); }, [ms]);
+	return now;
+}
+
+const POP = "w-80 border-white/15 bg-black/90 p-3 text-[11px] text-white backdrop-blur";
+
+// Who holds command, named as gs records it (link/presence.store.ts), and the one way to take it: a click, then a
+// confirmation that names who it is taken from. The holder's name opens the list of who is connected.
 function Claim() {
 	const commander = useStore($commander);
 	const reachable = useStore($gsReachable);
+	const presence = useStore($presence);
+	const now = useNow(15_000);
 	const [asking, setAsking] = useState(false);
+	const [confirm, setConfirm] = useState(false);
 	if (IS_VIEW) {
 		return (
 			<span className="rounded border border-sky-400/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-sky-300"
 				title="Read-only view of a live flight. Commanding happens only on the ground-station hub.">watching</span>
 		);
 	}
-	if (commander === true) {
-		return <span className="text-[10px] font-semibold text-emerald-400" title="This console holds command authority">● in command</span>;
-	}
+	const holder = holderOf(presence, now);
+	const mine = commander === true || holder?.you === true;
+	const take = () => { setConfirm(false); setAsking(true); void takeCommand().finally(() => setAsking(false)); };
+	const from = holder && !holder.you ? who({ name: holder.name, addr: holder.addr }) : null;
+
 	return (
-		<span className="flex items-center gap-1.5">
-			{commander === false ? <span className="text-[10px] font-semibold text-amber-300">another console commands</span> : null}
-		<button
-			disabled={!reachable || asking}
-			onClick={() => { setAsking(true); void takeCommand().finally(() => setAsking(false)); }}
-			className="rounded border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-400/10 disabled:opacity-40"
-			title={commander === false ? "Another console holds command: ask gs to hand it to this one" : "Ask gs for command authority"}
-		>
-			{asking ? "…" : "Take command"}
-		</button>
+		<span className="flex items-center gap-2 text-[10px]">
+			<Popover>
+				<PopoverTrigger asChild>
+					<button type="button" className="flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-white/10" title="Who is connected">
+						<span className={`h-1.5 w-1.5 rounded-full ${mine ? "bg-emerald-400" : holder ? "bg-amber-400" : "bg-white/30"}`} />
+						<span className="text-white/50">Command:</span>
+						<span className={`font-semibold ${mine ? "text-emerald-400" : holder ? "text-amber-300" : "text-white/60"}`}>
+							{mine ? "You" : holder ? holderLine(holder) : presence ? "nobody" : commander === false ? "another console" : "…"}
+						</span>
+					</button>
+				</PopoverTrigger>
+				<PopoverContent align="start" className={POP}>
+					<Connected now={now} />
+				</PopoverContent>
+			</Popover>
+			{mine ? null : (
+				<Popover open={confirm} onOpenChange={setConfirm}>
+					<PopoverTrigger asChild>
+						<button type="button" disabled={!reachable || asking}
+							onClick={(e) => { if (!from) { e.preventDefault(); take(); } }}
+							className="rounded border border-amber-400/40 px-1.5 py-0.5 font-semibold text-amber-300 hover:bg-amber-400/10 disabled:opacity-40">
+							{asking ? "…" : "Take command"}
+						</button>
+					</PopoverTrigger>
+					<PopoverContent align="start" className={POP}>
+						<div className="text-[12px] text-white">Take command from <b>{from}</b>?</div>
+						<div className="mt-0.5 text-white/45">They are told you took it.</div>
+						<div className="mt-2 flex justify-end gap-2">
+							<Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => setConfirm(false)}>Cancel</Button>
+							<Button size="sm" className="h-6 px-2 text-[10px]" onClick={take}>Take command</Button>
+						</div>
+					</PopoverContent>
+				</Popover>
+			)}
 		</span>
+	);
+}
+
+/** Everyone connected to gs: name, address, commanding or watching; this console's own name can be changed. */
+function Connected({ now }: { now: number }) {
+	const presence = useStore($presence);
+	const name = useStore($clientName);
+	const [draft, setDraft] = useState<string | null>(null);
+	if (!presence) return <div className="text-white/45">gs has not said who is connected.</div>;
+	return (
+		<div>
+			<div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/50">Connected · {presence.clients.length}</div>
+			<ul className="flex flex-col gap-1">
+				{presence.clients.map((c) => {
+					const me = c.id === presence.you;
+					return (
+						<li key={c.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+							<span className="truncate">
+								{me && draft !== null ? (
+									<input autoFocus value={draft} maxLength={40} onChange={(e) => setDraft(e.target.value)}
+										onKeyDown={(e) => {
+											if (e.key === "Enter" && draft.trim()) { setName(draft); setDraft(null); }
+											if (e.key === "Escape") setDraft(null);
+										}}
+										className="h-5 w-40 rounded border border-white/20 bg-transparent px-1 text-white" />
+								) : (
+									<>
+										<span className="text-white">{c.name ?? "unnamed"}</span>
+										{me ? <button type="button" className="ml-1 text-white/40 hover:text-white" onClick={() => setDraft(name)} title="Rename this console">(you · rename)</button> : null}
+										<span className="ml-1.5 font-mono text-white/40">{c.addr}</span>
+									</>
+								)}
+							</span>
+							<span className={c.commanding ? "text-emerald-400" : "text-white/40"}>
+								{c.commanding ? `commanding · ${presence.commander?.since ? ago(now - presence.commander.since) : ""}` : "watching"}
+							</span>
+						</li>
+					);
+				})}
+			</ul>
+		</div>
 	);
 }
 

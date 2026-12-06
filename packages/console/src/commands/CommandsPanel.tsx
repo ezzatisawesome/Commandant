@@ -9,6 +9,7 @@ import { pushStatus } from "@/log/log.store";
 import { IS_VIEW } from "@/shell/envs";
 import { CommandBar } from "@/commands/CommandBar";
 import { MESSAGE_IDS, STREAM_CHOICES } from "@/link/protocol.gen";
+import { $presence, heldBy } from "@/link/presence.store";
 
 // The command surface: arm/disarm, mode changes, takeoff and RTL, plus stream rates.
 
@@ -18,6 +19,7 @@ const STREAMS = STREAM_CHOICES.map((label) => ({ id: MESSAGE_IDS[label], label }
 export default function CommandsPanel() {
 	const linkState = useStore($linkState);
 	const commander = useStore($commander);
+	const presence = useStore($presence);
 	const [streamId, setStreamId] = useState(STREAMS[0].id);
 	const [streamHz, setStreamHz] = useState(10);
 	const [streamBusy, setStreamBusy] = useState(false);
@@ -26,7 +28,7 @@ export default function CommandsPanel() {
 	// A rate change is a command and can be refused, so the reason the button is dead is named. `null` (an
 	// older gs that never answered) is treated optimistically.
 	const streamBlocked = linkState !== "alive" ? "no link to the vehicle"
-		: commander === false ? "another console holds command"
+		: commander === false ? heldBy(presence)
 		: null;
 
 	async function applyStream() {

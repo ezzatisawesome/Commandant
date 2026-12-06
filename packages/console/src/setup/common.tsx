@@ -7,6 +7,7 @@ import { $hudFrame } from "@/link/aircraft.store";
 import { $commander, $linkState } from "@/link/link.store";
 import { telemetryClient } from "@/link/telemetry";
 import { BOARD_OWNED_PATTERN } from "@/link/protocol.gen";
+import { $presence, heldBy } from "@/link/presence.store";
 import { $params } from "@/params/params.store";
 import { px4TomlParams } from "@/params/airframePath";
 import { IS_VIEW } from "@/shell/envs";
@@ -23,9 +24,10 @@ export function useWriteBlocked(): string | null {
 	const link = useStore($linkState);
 	const commander = useStore($commander);
 	const armed = useStore($hudFrame)?.armed;
+	const presence = useStore($presence);
 	if (IS_VIEW) return "the read-only view: setup happens on the hub";
 	if (link !== "alive") return "no link to the vehicle";
-	if (commander === false) return "another console holds command";
+	if (commander === false) return heldBy(presence);
 	if (armed !== false) return armed ? "the vehicle is armed: setup only while disarmed" : "the vehicle has not said it is disarmed";
 	return null;
 }

@@ -5,6 +5,7 @@ import { useStore } from "@nanostores/react";
 
 import { $practiceMode } from "@/ops/ops.store";
 import { $commander } from "@/link/link.store";
+import { $presence, heldBy } from "@/link/presence.store";
 import { matchCommands, parseSlash } from "@/ops/faultScript";
 import { runCommand, type CommandResult } from "@/ops/faultInject";
 import { IS_VIEW } from "@/shell/envs";
@@ -13,6 +14,7 @@ import { IS_VIEW } from "@/shell/envs";
 export default function FaultPalette() {
 	const practice = useStore($practiceMode);
 	const commander = useStore($commander);
+	const presence = useStore($presence);
 	const [open, setOpen] = useState(false);
 	const [text, setText] = useState("/");
 	const [pick, setPick] = useState(0);
@@ -125,7 +127,7 @@ export default function FaultPalette() {
 							<span className="flex-1" />
 							<span className="text-white/30">↑↓ · Tab fills in · Esc</span>
 							{!practice ? <span className="text-amber-300" title="Start gs with --practice">gs not in practice mode</span>
-								: commander === false ? <span className="text-amber-300">another console has command: /take</span> : null}
+								: commander === false ? <span className="text-amber-300">{heldBy(presence)}: /take</span> : null}
 							{busy ? <span className="text-white/50">sending…</span> : null}
 						</div>
 					</div>
