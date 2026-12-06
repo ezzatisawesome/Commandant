@@ -64,7 +64,7 @@ interface CellView {
 const Cell = memo(function Cell({
 	view, editing, onEdit, spark,
 }: {
-	view: CellView; editing: boolean; onEdit: () => void;
+	view: CellView; editing: boolean; onEdit: (el: HTMLElement) => void;
 	spark?: Array<number | undefined>;
 }) {
 	// Clipping is measured on hover, not on render: measuring every cell every frame costs more than the redraw.
@@ -87,7 +87,7 @@ const Cell = memo(function Cell({
 		<button
 			ref={selfRef}
 			type="button"
-			onClick={editing ? onEdit : undefined}
+			onClick={editing ? (e) => onEdit(e.currentTarget) : undefined}
 			// Not `disabled` when idle: a disabled button fires no hover, so the title and reveal would never show.
 			tabIndex={editing ? 0 : -1}
 			onMouseEnter={editing ? undefined : measure}
@@ -100,7 +100,7 @@ const Cell = memo(function Cell({
 			style={{ minWidth: `${view.minRem ?? cellMinRem("")}rem` }}
 			className={`relative flex flex-1 basis-0 flex-col items-start justify-start
 				px-2 text-left
-				${editing ? "cursor-pointer rounded ring-1 ring-sky-400/40 hover:bg-sky-400/10" : "cursor-default"}`}
+				${editing ? "cursor-pointer rounded ring-1 ring-inset ring-sky-400/40 hover:bg-sky-400/10" : "cursor-default"}`}
 		>
 			{/* The reveal: only when something is actually clipped, since this row is hovered constantly. */}
 			{reveal ? (
@@ -154,6 +154,21 @@ const Divider = () => <div className="mx-0.5 mt-0.5 h-7 w-px shrink-0 bg-white/1
 /** The link column, reserved on every row so the channels line up under it. */
 const LINK_GUTTER = "w-[5.5rem] px-2 sm:w-[7.5rem] sm:px-3";
 
+/** The edit column at the right end, reserved on every row in and out of edit mode, so entering it moves nothing. */
+const EDIT_GUTTER = "w-14";
+
+/** The floating channel picker's width, px, and its gap from the cell it was opened on. */
+const PICKER_W = 384;
+const PICKER_GAP = 8;
+
+/** Where the picker floats: above the cell it was opened on, centred on it, kept on screen. */
+function pickerPlace(at: DOMRect): { left: number; bottom: number; width: number; maxHeight: number } {
+	const vw = window.innerWidth, vh = window.innerHeight;
+	const width = Math.min(PICKER_W, vw - 24);
+	const left = Math.min(Math.max(at.left + at.width / 2 - width / 2, 12), vw - width - 12);
+	return { left, width, bottom: vh - at.top + PICKER_GAP, maxHeight: Math.min(vh * 0.6, at.top - 2 * PICKER_GAP) };
+}
+
 export function TelemetryStrip() {
 	const f = useStore($hudFrame);
 	const history = useStore($historyStore);
@@ -166,7 +181,12 @@ export function TelemetryStrip() {
 	const [editing, setEditing] = useState(false);
 	// Which cell the picker is open for: [row, index], or index -1 to append.
 	const [picking, setPicking] = useState<[number, number] | null>(null);
+	// The element the picker was opened on: it floats above it.
+	const [anchor, setAnchor] = useState<DOMRect | null>(null);
 	const [query, setQuery] = useState("");
+	function openPicker(r: number, i: number, el: HTMLElement) {
+		setQuery(""); setAnchor(el.getBoundingClientRect()); setPicking([r, i]);
+	}
 
 	const rows = useMemo(() => [row0, ...extra], [row0, extra]);
 	const chartedSet = useMemo(() => new Set(charted), [charted]);
@@ -370,11 +390,16 @@ export function TelemetryStrip() {
 		// Below the dock (z-50) except while the picker is open: on a phone it ran under the dock rail and taps opened panels.
 		<div data-telemetry-strip className={`pointer-events-none fixed inset-x-0 bottom-0 flex flex-col items-stretch
 			${picking ? "z-[60]" : "z-40"}`}>
-			{/* Field picker, opened by clicking a cell in edit mode. */}
-			{picking ? (
-				<div className="pointer-events-auto mb-1 flex max-h-[60dvh] w-[min(24rem,calc(100vw-1.5rem))]
-					self-center flex-col overflow-hidden rounded-md border border-white/15
-					bg-black/90 text-[11px] backdrop-blur">
+			{/* Field picker, opened by clicking a cell in edit mode: it floats above that cell, over the globe. */}
+			{picking && anchor ? (
+				<div className="pointer-events-auto fixed inset-0 z-[59]" aria-hidden
+					onClick={() => setPicking(null)} />
+			) : null}
+			{picking && anchor ? (
+				<div style={pickerPlace(anchor)}
+					onKeyDown={(e) => { if (e.key === "Escape") setPicking(null); }}
+					className="pointer-events-auto fixed z-[61] flex flex-col overflow-hidden rounded-md
+					border border-white/15 bg-black/90 text-[11px] shadow-xl shadow-black/60 backdrop-blur">
 					<div className="flex items-center justify-between px-2 pt-2">
 						<span className="uppercase tracking-wide text-white/50">
 							{picking[1] < 0 ? "Add channel" : "Change channel"}
@@ -487,18 +512,18 @@ export function TelemetryStrip() {
 				<div className="flex items-center gap-2 px-3 py-1">
 					<HealthStrip />
 					<span className="flex-1" />
-					{editing ? (
-						<button
-							onClick={() => addRow()}
-							className="rounded border border-white/15 px-1.5 py-1 text-[10px] text-white/70 hover:bg-white/10"
-							title="Add a row"
-						>
-							<Rows3 className="h-3.5 w-3.5" />
-						</button>
-					) : null}
+					<button
+						onClick={() => addRow()}
+						tabIndex={editing ? 0 : -1} aria-hidden={!editing}
+						className={`rounded border border-white/15 px-1.5 py-1 text-[10px] text-white/70 hover:bg-white/10
+							${editing ? "" : "invisible"}`}
+						title="Add a row"
+					>
+						<Rows3 className="h-3.5 w-3.5" />
+					</button>
 					<button
 						onClick={() => { setEditing((e) => !e); setPicking(null); }}
-						className={`rounded border px-1.5 py-1 text-[10px]
+						className={`flex h-[24px] w-12 items-center justify-center rounded border text-[10px]
 							${editing ? "border-sky-400/50 bg-sky-400/10 text-sky-300"
 								: "border-white/15 text-white/50 hover:bg-white/10"}`}
 						title={editing ? "Done editing" : "Edit the strip: click any field to change it"}
@@ -509,9 +534,8 @@ export function TelemetryStrip() {
 
 				{rows.map((row, r) => (
 					<div key={r}
-						// Gaps only while editing (touching rings read as one block); a crowded row scrolls sideways, bar hidden.
-						className={`cmd-scroll-x flex items-start overflow-x-auto border-t border-white/10
-							py-1.5 ${editing ? "gap-1.5 px-1" : ""}`}>
+						// The same layout in and out of edit mode: the rings are inset so they add no width. A crowded row scrolls sideways.
+						className="cmd-scroll-x flex items-start overflow-x-auto border-t border-white/10 py-1.5">
 						{/* Link status leads row 0 in a fixed-width gutter every row reserves, so the channels line up. */}
 						{/* `sticky` so it cannot be scrolled away. No fill: a second bg-black/70 stacked into a black block. */}
 						<div className={`sticky left-0 z-10 flex shrink-0 self-stretch items-start gap-2
@@ -547,37 +571,39 @@ export function TelemetryStrip() {
 									key={`${r}:${i}:${key}`}
 									view={view}
 									editing={editing}
-									onEdit={() => { setQuery(""); setPicking([r, i]); }}
+									onEdit={(el) => openPicker(r, i, el)}
 									spark={def?.kind === "num" && chartedSet.has(key)
 										? seriesByKey[def.key] : undefined}
 								/>
 							);
 						})}
 
-						{editing ? (
-							<button
-								onClick={() => { setQuery(""); setPicking([r, -1]); }}
-								className="mx-1 shrink-0 self-center rounded border border-dashed border-white/25
-									px-2 py-1 text-white/50 hover:bg-white/10"
-								title="Add a field to this row"
-							>
-								<Plus className="h-3.5 w-3.5" />
-							</button>
-						) : null}
-
-						{editing && r > 0 ? (
-							<button
-								onClick={() => removeRow(r)}
-								className="mr-1 shrink-0 self-center rounded border border-red-500/30 px-1.5 py-1
-									text-red-400 hover:bg-red-500/10"
-								title="Remove this row"
-							>
-								<X className="h-3 w-3" />
-							</button>
-						) : null}
-
 						{/* An empty row would collapse to nothing and become unclickable. */}
-						{row.length === 0 && !editing ? <span className="h-7 flex-1" /> : null}
+						{row.length === 0 ? <span className="h-7 flex-1" /> : null}
+
+						<div className={`sticky right-0 z-10 flex shrink-0 items-center justify-end gap-1 self-stretch pr-2
+							${EDIT_GUTTER}`}>
+							{editing ? (
+								<>
+									<button
+										onClick={(e) => openPicker(r, -1, e.currentTarget)}
+										className="rounded border border-dashed border-white/25 bg-black/60 p-1 text-white/60 hover:bg-white/10"
+										title="Add a field to this row"
+									>
+										<Plus className="h-3.5 w-3.5" />
+									</button>
+									{r > 0 ? (
+										<button
+											onClick={() => removeRow(r)}
+											className="rounded border border-red-500/30 bg-black/60 p-1 text-red-400 hover:bg-red-500/10"
+											title="Remove this row"
+										>
+											<X className="h-3.5 w-3.5" />
+										</button>
+									) : null}
+								</>
+							) : null}
+						</div>
 					</div>
 				))}
 
@@ -594,6 +620,8 @@ export function TelemetryStrip() {
 								<Cell view={p} editing={false} onEdit={NO_EDIT} />
 							</PackControl>
 						))}
+						<span className="flex-1" />
+						<div className={`shrink-0 ${EDIT_GUTTER}`} aria-hidden />
 					</div>
 				) : null}
 			</div>
