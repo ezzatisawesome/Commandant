@@ -255,6 +255,7 @@ from typing import Any
 
 import websockets
 
+from gs.calstore import CAL_SET, CalStore, board_uid, calibrated_any
 from gs.presence import Presence
 
 # MAVLink 2, and rebound explicitly: the flag alone does nothing once anything
@@ -303,6 +304,9 @@ BROADCAST_HZ = 25
 # The websocket ping cycle: a console whose socket stops answering (a closed laptop, a dropped WiFi, a frozen
 # tab) is closed after WS_PING_S + WS_PING_S and leaves the presence record, releasing command if it held it.
 WS_PING_S = 5.0
+# The board's uid (AUTOPILOT_VERSION) is asked for this often after a vehicle locks, at most UID_ASK_MAX times.
+UID_ASK_MS = 2000
+UID_ASK_MAX = 10
 STALE_MS = 2000          # no vehicle traffic for this long: the link is "stale"
 LOST_MS = 5000           # ...and for this long: "lost"
 # The vehicle's uptime clock going backward is a reorder, a 49.7-day wrap or a reboot.
@@ -373,7 +377,7 @@ ASKED_MAX = 256                  # request ids remembered, to name a refusal in 
 ASKED_TEXT_MAX = 80
 CMD_HISTORY_MAX = 200             # cmd_log messages a console is sent on connect
 CONSOLE_WRITES = ("command", "command_raw", "param_set")
-NOT_RELAYED = frozenset({"scripts"})      # broadcasts the public viewer is never sent
+NOT_RELAYED = frozenset({"scripts", "calibration"})      # broadcasts the public viewer is never sent
 # The commanded-path overlay (targetLat/Lon/Alt) is PX4's POSITION_TARGET_GLOBAL_INT
 # and nothing else (see FEED_KEYS). The sim's feed carried a target too, and the
 # two took turns on a 2 s timer: the feed projects the setpoint about ITS OWN
@@ -1355,6 +1359,15 @@ class Bridge:
         self.raw_allow = _console.load_raw_allow(raw_allow) if raw_allow else None
         self._names: dict[Any, str] = {}     # asyncio only: ws -> the name its claim gave
         self._presence = Presence()          # asyncio only: who is connected, who holds command (presence.py)
+        # The board's calibration, kept per board uid (calstore.py): read from AUTOPILOT_VERSION, compared by
+        # the console, written back only on the operator's click.
+        self._cal_store = CalStore(os.path.join(log_dir, "calibration")) if log_dir else None
+        self._board_uid: str | None = None
+        self._uid_asked_at = -UID_ASK_MS
+        self._uid_tries = 0
+        self._cal_values: dict[str, float] = {}     # the board's CALIBRATION_SET values, as last read
+        self._cal_saved: dict[str, Any] | None = None
+        self._cal_snapshot_due = False
         self.ws_ping_s = WS_PING_S
         self._cmd_meta: dict[str, dict[str, Any]] = {}     # asyncio only: id -> who asked, until final
         self._cmd_ring: deque[dict[str, Any]] = deque(maxlen=CMD_HISTORY_MAX)
@@ -1529,6 +1542,10 @@ class Bridge:
         for table in (self._last_req_at, self._req_tries, self._param_types, self._trim_at, self._trim_tries):
             table.clear()
         self._forget_output_map()
+        # A reopened link may be another board: its uid, and the copy compared with it, are asked again.
+        self._board_uid, self._cal_saved, self._uid_tries = None, None, 0
+        self._cal_values.clear()
+        self._cal_snapshot_due = False
         with self._lock:
             self._vehicle = None
             # The packs and their ages are kept: a reopen is usually the same
@@ -2021,6 +2038,64 @@ class Bridge:
                 self._send_command_long(conn, mav_cmd, params, 0)
             except Exception as exc:
                 print(f"[gs] stream request failed: {exc}")
+        self._ask_board_uid(conn)
+
+    def _ask_board_uid(self, conn: Any) -> None:
+        """AUTOPILOT_VERSION once per vehicle: its uid names the board whose calibration gs keeps."""
+        if self._vehicle is None or self._board_uid is not None or self._uid_tries >= UID_ASK_MAX:
+            return
+        now = _mono_ms()
+        if now - self._uid_asked_at < UID_ASK_MS:
+            return
+        self._uid_asked_at = now
+        self._uid_tries += 1
+        try:
+            self._send_command_long(conn, M.MAV_CMD_REQUEST_MESSAGE,
+                                    [M.MAVLINK_MSG_ID_AUTOPILOT_VERSION, 0, 0, 0, 0, 0, 0], 0)
+        except Exception as exc:
+            print(f"[gs] AUTOPILOT_VERSION request failed: {exc}")
+
+    def _on_autopilot_version(self, conn: Any, now: int, msg: Any) -> None:
+        uid = board_uid(msg)
+        if uid is None or uid == self._board_uid:
+            return
+        self._board_uid = uid
+        self._cal_saved = self._cal_store.load(uid) if self._cal_store else None
+        print(f"[gs] board uid {uid}: " + (f"calibration copy from {self._cal_saved['at']}" if self._cal_saved
+                                          else "no calibration copy kept yet"))
+        self._broadcast(self._calibration_message())
+
+    def _calibration_message(self) -> dict[str, Any]:
+        """What the console compares the board with: the board's uid and the copy kept for it."""
+        return {"type": "calibration", "uid": self._board_uid, "stored": self._cal_store is not None,
+                "saved": self._cal_saved}
+
+    def _keep_calibration(self, how: str) -> bool:
+        """Keep the board's calibration as last read. False when there is nowhere or nothing to keep."""
+        if self._cal_store is None or self._board_uid is None or not calibrated_any(self._cal_values):
+            return False
+        try:
+            self._cal_saved = self._cal_store.save(self._board_uid, dict(self._cal_values), _now_ms(), how)
+        except OSError as exc:
+            self._say(4, f"the board's calibration could not be kept ({exc})")
+            return False
+        self._record("calibration", text=f"calibration kept for board {self._board_uid} ({how})",
+                     uid=self._board_uid, how=how, count=len(self._cal_saved["params"]))
+        return True
+
+    def _after_param_table(self) -> None:
+        """A full table has been read: keep the calibration a calibration just made, or adopt the one a board
+        arrived with when none is kept for it. A differing table is never kept by itself: the console asks."""
+        if self._board_uid is None:
+            return
+        kept = False
+        if self._cal_snapshot_due:
+            self._cal_snapshot_due = False
+            kept = self._keep_calibration("calibrated")
+        elif self._cal_saved is None:
+            kept = self._keep_calibration("adopted")
+        if kept:
+            self._broadcast(self._calibration_message())
 
     # --- the vehicle's output map ---------------------------------------------------
     def _forget_output_map(self) -> None:
@@ -2056,6 +2131,8 @@ class Bridge:
             self._flush_param_batch()
         self._broadcast({"type": "param_progress", "received": len(self._param_received),
                          "count": self._param_count, "done": True, **({"error": error} if error else {})})
+        if error is None:
+            self._after_param_table()
 
     def _param_list(self, conn: Any, now: int) -> None:
         try:
@@ -3115,6 +3192,10 @@ class Bridge:
         if self._mode_verify and severity <= M.MAV_SEVERITY_ERROR:
             for v in self._mode_verify.values():
                 v["reason"] = text
+        if text.startswith(P.CAL_PREFIX + "calibration done"):
+            # PX4 has written a new calibration: read the table back, then keep it (_after_param_table).
+            self._cal_snapshot_due = True
+            self._param_queue.put({"kind": "refresh"})
         if "MPPT" in text and self._relay_cmd.get(P.MAV_CMD_MPPT):
             self._mppt_said = (text, _mono_ms())     # why PX4 is about to deny the MPPT command in flight
         self._broadcast({"type": "statustext", "severity": severity, "text": text, **more, "t": _now_ms()})
@@ -3192,6 +3273,8 @@ class Bridge:
             # Age is the only honest gate: it is also what the console shows.
             with self._lock:
                 self._outmap[name] = value
+        if CAL_SET.match(name):
+            self._cal_values[name] = value
         # The TYPE is remembered (never the value: a reboot invalidates that).
         if name and len(self._param_types) < PARAM_TYPES_MAX:
             self._param_types[name] = int(msg.param_type)
@@ -3429,7 +3512,7 @@ class Bridge:
         "MISSION_ACK": _on_mission_ack, "MISSION_CURRENT": _on_mission_current,
         "MISSION_ITEM_REACHED": lambda self, conn, now, msg:
             self._broadcast({"type": "mission_reached", "seq": msg.seq}),
-        "HEARTBEAT": _on_heartbeat,
+        "HEARTBEAT": _on_heartbeat, "AUTOPILOT_VERSION": _on_autopilot_version,
     }
 
     # --- JSON ingest (the simulator's feed: FEED_KEYS) ----------------------------------
@@ -3726,6 +3809,19 @@ class Bridge:
             await self._send_drill_to(ws)
             if displaced is not None:
                 await self._send_drill_to(displaced)
+
+        elif mtype == "cal_keep":   # the operator: "keep the board's calibration as it is now"
+            if not commander:
+                await self._refuse(ws, "cal_ack", rid, "not commander", result=None)
+                return
+            if not self._keep_calibration("kept"):
+                await self._refuse(ws, "cal_ack", rid, result=None, text="nothing to keep: "
+                                   + ("gs keeps no files (--no-log)" if self._cal_store is None
+                                      else "the board's uid is not known yet" if self._board_uid is None
+                                      else "the board's calibration has not been read"))
+                return
+            await self._send(ws, {"type": "cal_ack", "id": rid, "ok": True, "text": "kept"})
+            self._broadcast(self._calibration_message())
 
         elif mtype == "hello":      # a console names itself for the presence list; it grants nothing
             if self._presence.name(ws, _console.label(msg.get("name"), "name")):
@@ -4179,6 +4275,8 @@ class Bridge:
                     if msg is not None:
                         await self._send(ws, msg)
             await self._send_drill_to(ws)       # a console that has just connected is crew until it claims
+            if self._board_uid is not None:
+                await self._send(ws, self._calibration_message())
             # The command log so far and every line after it: copied and
             # registered with no await between, so no cmd_log falls in a gap.
             cmd_history = {"type": "cmd_history", "items": list(self._cmd_ring)}

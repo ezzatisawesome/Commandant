@@ -393,6 +393,24 @@ action being rejected. A client should set its own authority state from `held`.
 `text` names the taker as gs knows it (`"Ezzat's iPad (192.168.1.31) took
 command"`), and `by` carries the same name and address.
 
+### `calibration` (the board's calibration, kept) and `cal_keep`
+```json
+{ "type": "calibration", "uid": "0102…12", "stored": true,
+  "saved": { "uid": "0102…12", "at": 1796356496789, "how": "calibrated", "params": { "CAL_GYRO0_ID": 2490378, "…": 0 } } }
+{ "type": "cal_keep", "id": "<uuid>" }   →   { "type": "cal_ack", "id": "<uuid>", "ok": true, "text": "kept" }
+```
+gs asks for AUTOPILOT_VERSION once a vehicle locks; its uid names the board.
+gs keeps one copy of the board's calibration per uid (`calstore.py`:
+`CALIBRATION_SET_PATTERN`, the sensor slots, the level and airspeed offsets) in
+`<log dir>/calibration/<uid>.json`: after PX4 says `[cal] calibration done` and
+the table is read back (`calibrated`), or from the first full table of a board
+that arrives calibrated with no copy kept (`adopted`). A table that merely
+differs is never kept by itself. The console compares the board with `saved`
+and offers Restore (written back through the Setup write path: diff, set,
+readback, disarmed and commander only) or Keep the board's (`cal_keep`,
+commander only). gs never writes the copy to the board on its own. Sent to a
+console as it connects and whenever it changes; never relayed.
+
 ### `hello` (a console names itself) and `presence` (who is connected)
 ```json
 { "type": "hello", "name": "Ezzat's MacBook" }

@@ -145,6 +145,9 @@ RC_IN_MODES = {0: "RC transmitter only", 1: "joystick (MAVLink) only", 2: "RC an
 #: Board-owned by AircraftSim's rule: the calibrations (each RC channel's, each sensor's, the level offsets).
 #: Every other param the Setup page writes is the aircraft's px4.toml's, and the page says so beside it.
 BOARD_OWNED_PATTERN = r"^(RC\d+_(MIN|MAX|TRIM|REV|DZ)|CAL_\w+|SENS_BOARD_[XYZ]_OFF)$"
+#: The calibration gs keeps a copy of per board (calstore.py): each sensor slot's values, the level offsets and
+#: the airspeed offset. CAL_MAG_SIDES and the like are settings, not a calibration, and stay out.
+CALIBRATION_SET_PATTERN = r"^(CAL_(ACC|GYRO|MAG|BARO)\d_\w+|SENS_BOARD_[XY]_OFF|SENS_DPRES_OFF)$"
 #: param_set with "setup": true is a Setup write, which gs refuses while armed.
 SETUP_WRITE_FLAG = "setup"
 
@@ -280,6 +283,7 @@ def typescript() -> str:
         f"export const RC_IN_MODES: Record<number, string> = {_js(RC_IN_MODES)};",
         f"export const SETUP_WRITE_FLAG = {_js(SETUP_WRITE_FLAG)};",
         f"export const BOARD_OWNED_PATTERN = new RegExp({_js(BOARD_OWNED_PATTERN)});",
+        f"export const CALIBRATION_SET_PATTERN = new RegExp({_js(CALIBRATION_SET_PATTERN)});",
         "",
         f"export const FENCE_POLYGON_MIN_VERTICES = {FENCE_POLYGON_MIN_VERTICES};",
         "",

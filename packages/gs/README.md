@@ -88,6 +88,7 @@ the frames. `kind` is one of:
 | `statustext` | every status text sent to consoles: PX4's STATUSTEXT and decoded events, and gs's own (`gs: ...`) | `severity`, `text` |
 | `pack` | a battery pack changed (see ws-contract, "Battery packs") | the whole event: `severity`, `text`, `event`, `pack`, `node`, `what`, `now`, `do`, `codes` |
 | `refusal` | a request gs or the vehicle turned down (`ok: false`) | `reply` (the ack's type), `asked` (e.g. `command arm`), `text`, `result`, `id` |
+| `calibration` | gs kept a copy of the board's calibration (`calstore.py`, `<log dir>/calibration/<uid>.json`) | `uid`, `how` (`calibrated`, `adopted`, `kept`), `count` |
 
 One file per session; it does not rotate with the tlog, and old ones are pruned
 with the logs they sit beside. `--no-log` turns it off with the tlog.
