@@ -30,7 +30,7 @@ from types import SimpleNamespace
 os.environ.setdefault("MAVLINK20", "1")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO_SRC = os.path.join(HERE, "..", "src")
+REPO_SRC = os.path.join(HERE, "..")   # the directory holding the gs package
 
 
 def _checkout(ref: str, into: str) -> str:
@@ -41,9 +41,16 @@ def _checkout(ref: str, into: str) -> str:
     # the old version could not be imported at all.
     shutil.copytree(os.path.join(REPO_SRC, "gs"), pkg,
                     ignore=shutil.ignore_patterns("__pycache__"))
-    blob = subprocess.run(
-        ["git", "show", f"{ref}:packages/gs/src/gs/bridge.py"],
-        capture_output=True, text=True, cwd=HERE, check=True).stdout
+    # gs moved from packages/gs/src/gs to packages/gs/gs; a ref from before
+    # the move has bridge.py at the old path.
+    for path in ("packages/gs/gs/bridge.py", "packages/gs/src/gs/bridge.py"):
+        got = subprocess.run(["git", "show", f"{ref}:{path}"],
+                             capture_output=True, text=True, cwd=HERE)
+        if got.returncode == 0:
+            blob = got.stdout
+            break
+    else:
+        raise SystemExit(f"no gs/bridge.py at {ref}")
     with open(os.path.join(pkg, "bridge.py"), "w") as fh:
         fh.write(blob)
     return into

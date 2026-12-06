@@ -8,7 +8,7 @@ recorded time.
     uv run python scripts/bench.py logs/x.tlog                  # msg/s, frames/s
     uv run python scripts/bench.py logs/x.tlog --profile        # cProfile, top 25
     uv run python scripts/bench.py logs/x.tlog --dump out.jsonl # every message sent
-    uv run python scripts/bench.py logs/x.tlog --src /path/to/another/src ...
+    uv run python scripts/bench.py logs/x.tlog --src /path/to/another/packages/gs ...
 
 --dump runs on the recording's own clock, so two trees fed the same log write
 the same file byte for byte unless what gs sends has changed: `cmp` them.
@@ -92,7 +92,7 @@ async def drive(mod, replay, recs, mppts, recorded_clock):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tlog")
-    ap.add_argument("--src", default=str(Path(__file__).resolve().parent.parent / "src"))
+    ap.add_argument("--src", default=str(Path(__file__).resolve().parent.parent))
     ap.add_argument("--limit", type=int, default=200_000, help="records replayed")
     ap.add_argument("--mppts", default="", help="as gs --mppts")
     ap.add_argument("--dump", help="write every payload sent, on the recorded clock")

@@ -474,7 +474,7 @@ UI paths are under `packages/console/`; the daemon lives in `packages/gs/`.
 
 | Concern | File |
 |---|---|
-| The daemon (replaced the RX-only bridge that lived in Next) | `packages/gs/src/gs/bridge.py` |
+| The daemon (replaced the RX-only bridge that lived in Next) | `packages/gs/gs/bridge.py` |
 | Reuse: existing pymavlink link (arm/mode/takeoff/battery) | `../AircraftSim/packages/sim/src/aircraftsim/px4/mavlink_io.py` |
 | WS client → store (repoint at the daemon) | `src/services/telemetry.ts` |
 | Telemetry state | `src/stores/aircraft.store.ts` |
