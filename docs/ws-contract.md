@@ -573,13 +573,14 @@ contract is mojave-fsw `docs/mppt-px4-integration.md` sections 2-3). console →
 { "type": "command", "id": "<uuid>", "name": "calibrate", "args": { "what": "accel" } }
 { "type": "command", "id": "<uuid>", "name": "calibrate_cancel", "args": {} }
 { "type": "command", "id": "<uuid>", "name": "actuator_test", "args": { "kind": "servo", "n": 3, "value": -0.5, "seconds": 3 } }
-{ "type": "param_set", "id": "<uuid>", "name": "RC1_MIN", "value": 1000, "ptype": 9, "setup": true }
+{ "type": "param_set", "id": "<uuid>", "name": "RC1_MIN", "value": 1000, "ptype": 9 }
 ```
 - `calibrate` is MAV_CMD_PREFLIGHT_CALIBRATION with PX4's params for `gyro`, `mag`, `accel`, `level`,
   `airspeed`; its progress is PX4's `[cal] ...` STATUSTEXT. `actuator_test` is MAV_CMD_ACTUATOR_TEST on
   Motor n / Servo n (1..8), a motor 0..1, a servo -1..1, at most 3 s.
-- gs refuses all three, and a `param_set` with `"setup": true`, unless the vehicle is known to be disarmed
-  (`refused: the vehicle is armed; ...`). Commander-only, like every command. The names and numbers are
+- gs refuses all three unless the vehicle is known to be disarmed (`refused: the vehicle is armed; ...`), and
+  so any `param_set` whose NAME is a calibration, radio, flight-mode or output param
+  (`DISARMED_PARAMS_PATTERN`), from whichever page or command line: gs decides from the name, never a flag. Commander-only, like every command. The names and numbers are
   `gs/protocol.py`'s.
 - The frame carries the radio and the outputs for the Setup page: `rc1`..`rc18` (µs, raw), `rcCount`, `rcRssi`
   (null = not reported), `rcReceiver` (`"ok"`, `"fail"`, null = no receiver), age group `rc`; `servo1`..`servo16`

@@ -181,7 +181,7 @@ function CalibrationKept({ board, blocked, busy }: { board: Record<string, numbe
 		if (!lost || uid === null) return;
 		setWriting(true);
 		setResult(await applySet(lost.changes, async (name, value) => {
-			const ack = await telemetryClient.setParam(name, value, $params.get()[name]?.ptype, { setup: true, calUid: uid });
+			const ack = await telemetryClient.setParam(name, value, $params.get()[name]?.ptype, { calUid: uid });
 			return ackOutcome(ack);
 		}));
 		setWriting(false);

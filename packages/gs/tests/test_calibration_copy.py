@@ -183,7 +183,7 @@ def test_a_restore_goes_only_onto_the_board_the_copy_was_kept_for(tmp_path):
 
         def restore(rid, uid, name="CAL_GYRO0_XOFF"):
             return b._on_ws_message(pilot, json.dumps({"type": "param_set", "id": rid, "name": name, "value": 0.0123,
-                                                       P.SETUP_WRITE_FLAG: True, P.CAL_RESTORE_FIELD: uid}))
+                                                       P.CAL_RESTORE_FIELD: uid}))
         await restore("r0", "00ff")
         assert pilot.sent[-1]["ok"] is False and "board 00ff's" in pilot.sent[-1]["text"]
         await restore("r1", UID2.hex(), name="FW_AIRSPD_TRIM")

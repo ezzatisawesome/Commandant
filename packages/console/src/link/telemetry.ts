@@ -1,6 +1,6 @@
 import { JulianDate, SkyBox } from "cesium";
 import { v4 as uuidv4 } from "uuid";
-import { CAL_RESTORE_FIELD, MPPT_ACK_WAIT_MS, PACK_ACK_WAIT_MS, SETUP_WRITE_FLAG } from "@/link/protocol.gen";
+import { CAL_RESTORE_FIELD, MPPT_ACK_WAIT_MS, PACK_ACK_WAIT_MS } from "@/link/protocol.gen";
 
 import type {
 	AckMessage,
@@ -568,11 +568,12 @@ export class TelemetryClient {
 	}
 
 	/** Write one parameter and resolve with its param_ack (ok:false when gs rejects). */
-	/** Write one param; gs answers only once the board's echo matches. `setup`: a Setup write, which gs
-	 *  refuses unless the vehicle is known to be disarmed. */
-	setParam(name: string, value: number, ptype?: number, opts: { setup?: boolean; calUid?: string } = {}): Promise<ParamAckMessage> {
+	/** Write one param; gs answers only once the board's echo matches. gs itself refuses a calibration, radio,
+	 *  flight-mode or output param unless the vehicle is known disarmed. `calUid`: a calibration restore, for the
+	 *  board the copy was kept for. */
+	setParam(name: string, value: number, ptype?: number, opts: { calUid?: string } = {}): Promise<ParamAckMessage> {
 		return this.ask(this.pendingParams, PARAM_TIMEOUT_MS,
-			(id) => ({ type: "param_set", id, name, value, ptype, ...(opts.setup ? { [SETUP_WRITE_FLAG]: true } : {}),
+			(id) => ({ type: "param_set", id, name, value, ptype,
 				...(opts.calUid !== undefined ? { [CAL_RESTORE_FIELD]: opts.calUid } : {}) }));
 	}
 

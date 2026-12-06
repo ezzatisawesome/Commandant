@@ -148,8 +148,14 @@ BOARD_OWNED_PATTERN = r"^(RC\d+_(MIN|MAX|TRIM|REV|DZ)|CAL_\w+|SENS_BOARD_[XYZ]_O
 #: The calibration gs keeps a copy of per board (calstore.py): each sensor slot's values, the level offsets and
 #: the airspeed offset. CAL_MAG_SIDES and the like are settings, not a calibration, and stay out.
 CALIBRATION_SET_PATTERN = r"^(CAL_(ACC|GYRO|MAG|BARO)\d_\w+|SENS_BOARD_[XY]_OFF|SENS_DPRES_OFF)$"
-#: param_set with "setup": true is a Setup write, which gs refuses while armed.
-SETUP_WRITE_FLAG = "setup"
+#: The params gs writes only while the vehicle is known disarmed, decided from the NAME alone (never a client
+#: flag): the calibration (each sensor's, the level and airspeed offsets), the radio (each channel's calibration,
+#: the RC_* maps and settings), the flight-mode table, and the outputs (each bank's function, limits and disarmed
+#: value, and the control allocation that maps the controls onto them). Each changes what flies the aircraft.
+DISARMED_PARAMS_PATTERN = (r"^(CAL_\w+|SENS_BOARD_[XYZ]_OFF|SENS_DPRES_OFF"
+                           r"|RC\d+_\w+|RC_\w+"
+                           r"|COM_FLTMODE\d+|COM_FLTMODE_\w+"
+                           r"|PWM_(MAIN|AUX)_\w+|HIL_ACT_\w+|CA_\w+)$")
 #: param_set carrying this field is a calibration restore: the board uid the copy was kept for. gs refuses it
 #: unless that is the uid the board confirmed (AUTOPILOT_VERSION) since its latest reboot.
 CAL_RESTORE_FIELD = "calUid"
@@ -311,7 +317,7 @@ def typescript() -> str:
         f"export const FLIGHT_MODE_GROUPS: Record<string, Record<number, string>> = {_js(FLIGHT_MODE_GROUPS)};",
         f"export const RC_IN_MODE_PARAM = {_js(RC_IN_MODE_PARAM)};",
         f"export const RC_IN_MODES: Record<number, string> = {_js(RC_IN_MODES)};",
-        f"export const SETUP_WRITE_FLAG = {_js(SETUP_WRITE_FLAG)};",
+        f"export const DISARMED_PARAMS_PATTERN = new RegExp({_js(DISARMED_PARAMS_PATTERN)});",
         f"export const CAL_RESTORE_FIELD = {_js(CAL_RESTORE_FIELD)};",
         f"export const BOARD_OWNED_PATTERN = new RegExp({_js(BOARD_OWNED_PATTERN)});",
         f"export const CALIBRATION_SET_PATTERN = new RegExp({_js(CALIBRATION_SET_PATTERN)});",

@@ -159,9 +159,9 @@ def test_a_calibration_is_refused_while_armed_and_never_reaches_px4(ports):
         await send(ws, type="command", id="c1", name="calibrate", args={"what": "accel"})
         ack = await ack_for(ws, "c1", "ack", tries=200)
         assert (ack["ok"], ack["text"]) == (False, "refused: the vehicle is armed; calibrate only while disarmed")
-        await send(ws, type="param_set", id="p1", name="RC1_MIN", value=1000, ptype=9, setup=True)
+        await send(ws, type="param_set", id="p1", name="RC1_MIN", value=1000, ptype=9)
         pa = await ack_for(ws, "p1", "param_ack", tries=200)
-        assert pa["ok"] is False and pa["text"].startswith("refused: the vehicle is armed; setup writes")
+        assert pa["ok"] is False and pa["text"] == "refused: the vehicle is armed; RC1_MIN is written only while disarmed"
 
     run_ws(bridge, ports, scenario, settle=0.4, stop=stop)
     assert seen == []
@@ -202,3 +202,44 @@ def test_the_rc_receiver_as_px4_sees_it():
         b._on_mav(conn, _msg("SYS_STATUS", onboard_control_sensors_present=present, onboard_control_sensors_enabled=0,
                              onboard_control_sensors_health=health, battery_remaining=-1))
         assert b.latest["rcReceiver"] == said
+
+
+@pytest.mark.parametrize("name", ["CAL_ACC0_XOFF", "SENS_BOARD_X_OFF", "SENS_DPRES_OFF", "RC1_MIN", "RC12_REV",
+                                  "RC_MAP_FLTMODE", "COM_FLTMODE3", "PWM_MAIN_FUNC1", "PWM_AUX_DIS2",
+                                  "HIL_ACT_FUNC4", "CA_SV_CS0_TYPE"])
+def test_a_param_that_changes_what_flies_is_refused_by_name_unless_known_disarmed(name):
+    assert B.param_armed_refusal(name, False) is None
+    assert "armed; " + name in B.param_armed_refusal(name, True)
+    assert "not known to be disarmed" in B.param_armed_refusal(name, None)
+
+
+@pytest.mark.parametrize("name", ["FW_AIRSPD_TRIM", "NAV_RCL_ACT", "COM_RC_LOSS_T", "MPC_XY_VEL_MAX"])
+def test_a_tuning_param_is_not_held_to_disarmed(name):
+    assert B.param_armed_refusal(name, True) is None
+
+
+def test_param_set_while_armed_is_refused_without_any_client_flag():
+    import json
+
+    class Sock:
+        remote_address = ("127.0.0.1", 1)
+
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+    async def scenario():
+        b = stub_bridge()
+        b._loop = asyncio.get_running_loop()
+        b.latest["armed"] = True
+        pilot = Sock()
+        await b._on_ws_message(pilot, json.dumps({"type": "claim", "id": "c1"}))
+        await b._on_ws_message(pilot, json.dumps({"type": "param_set", "id": "p1", "name": "RC_MAP_ROLL", "value": 2}))
+        assert pilot.sent[-1]["ok"] is False and "RC_MAP_ROLL is written only while disarmed" in pilot.sent[-1]["text"]
+        assert b._param_queue.empty()
+        await b._on_ws_message(pilot, json.dumps({"type": "param_set", "id": "p2", "name": "FW_AIRSPD_TRIM", "value": 12}))
+        assert b._param_queue.get_nowait()["name"] == "FW_AIRSPD_TRIM"
+
+    asyncio.run(scenario())

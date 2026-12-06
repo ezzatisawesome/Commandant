@@ -244,6 +244,7 @@ import json
 import math
 import os
 import queue
+import re
 import secrets
 import socket
 import threading
@@ -818,6 +819,19 @@ def armed_refusal(name: str, args: dict[str, Any], armed: bool | None) -> str | 
         return (f"refused: the vehicle is {state}; an MPPT change that can cut its charge (anything but switching "
                 "it on) only while disarmed")
     return None
+
+
+_DISARMED_PARAMS = re.compile(P.DISARMED_PARAMS_PATTERN)
+
+
+def param_armed_refusal(name: Any, armed: Any) -> str | None:
+    """Why gs will not write this param now, or None. A calibration, radio, flight-mode or output param
+    (P.DISARMED_PARAMS_PATTERN) changes what flies the aircraft from under the pilot: only while known disarmed,
+    whichever page or command line sent it."""
+    if armed is False or not isinstance(name, str) or not _DISARMED_PARAMS.match(name):
+        return None
+    state = "armed" if armed is True else "not known to be disarmed"
+    return f"refused: the vehicle is {state}; {name} is written only while disarmed"
 
 
 _RESULT_TEXT = {0: "accepted", 1: "temporarily rejected", 2: "denied", 3: "unsupported",
@@ -4166,16 +4180,13 @@ class Bridge:
                 await self._refuse(ws, "param_ack", rid, "not commander", result=None,
                                    name=msg.get("name"), value=msg.get("value"))
                 return
-            if msg.get(P.SETUP_WRITE_FLAG):
-                # A Setup write (a calibration's result, the radio map, the mode table) changes what flies
-                # the aircraft from under the pilot: only on the ground. Not known disarmed is armed here.
-                with self._lock:
-                    armed = self.latest.get("armed")
-                if armed is not False:
-                    await self._refuse(ws, "param_ack", rid, "refused: the vehicle is "
-                                       f"{'armed' if armed else 'not known to be disarmed'}; setup writes only while "
-                                       "disarmed", result=None, name=msg.get("name"), value=msg.get("value"))
-                    return
+            with self._lock:
+                armed = self.latest.get("armed")
+            why = param_armed_refusal(msg.get("name"), armed)
+            if why:
+                await self._refuse(ws, "param_ack", rid, why, result=None, name=msg.get("name"),
+                                   value=msg.get("value"))
+                return
             if P.CAL_RESTORE_FIELD in msg:
                 why = self._restore_refusal(msg.get(P.CAL_RESTORE_FIELD), msg.get("name"))
                 if why:

@@ -111,7 +111,7 @@ export function ChangeSet({ title, wanted, files, onWritten }: {
 		setBusy(true);
 		setCopied(false);
 		const r = await applySet(set, async (name, value) => {
-			const ack = await telemetryClient.setParam(name, value, ptypeOf(name), { setup: true });
+			const ack = await telemetryClient.setParam(name, value, ptypeOf(name));
 			return ackOutcome(ack);
 		});
 		setResult(r);
