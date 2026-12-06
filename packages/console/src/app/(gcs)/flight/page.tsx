@@ -1,11 +1,13 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
-import { Terminal, Eye, Route, Sliders, Users } from "lucide-react";
+import { ClipboardCheck, Terminal, Eye, Route, Sliders, Users } from "lucide-react";
 
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { IS_VIEW } from "@/shell/envs";
-import { Dock, type DockItem } from "@/shell/Dock";
+import { $dockOpen, Dock, type DockItem } from "@/shell/Dock";
+import { $preflight, PREFLIGHT_PANEL, preflightDock } from "@/link/preflight.store";
 import { PanelTabs } from "@/shell/PanelTabs";
 import { useStore } from "@nanostores/react";
 import { $missionItems, $vehicleMission, draftDiffersFromVehicle } from "@/mission/mission.store";
@@ -13,6 +15,7 @@ import { $missionItems, $vehicleMission, draftDiffersFromVehicle } from "@/missi
 // Cesium touches the DOM, so every island is client-only (no SSR).
 const Globe = dynamic(() => import("@/scene/Globe"), { ssr: false });
 const Aircraft = dynamic(() => import("@/scene/Aircraft"), { ssr: false });
+const PreflightPanel = dynamic(() => import("@/preflight/PreflightPanel"), { ssr: false });
 const CommandsPanel = dynamic(() => import("@/commands/CommandsPanel"), { ssr: false });
 const Hud = dynamic(() => import("@/scene/Hud"), { ssr: false });
 const MapStatus = dynamic(() => import("@/scene/MapStatus"), { ssr: false });
@@ -44,10 +47,21 @@ const ICON = "h-4 w-4";
 export default function FlightPage() {
 	// A draft that differs from the vehicle's plan is flagged on the dock, visible with the panel closed.
 	const planDiffers = draftDiffersFromVehicle(useStore($missionItems), useStore($vehicleMission));
+	// The Preflight panel opens while gs says the vehicle is disarmed and folds away once it arms
+	// (link/preflight.store.ts preflightDock); the strip's PRE-ARM chip opens it too.
+	const armed = useStore($preflight)?.armed ?? null;
+	const wasArmed = useRef<boolean | null>(null);
+	useEffect(() => {
+		if (IS_VIEW) return;
+		$dockOpen.set(preflightDock(wasArmed.current, armed, $dockOpen.get()));
+		wasArmed.current = armed;
+	}, [armed]);
 	// One dock for both builds (shell/envs.ts). The cockpit flies the aircraft; the hosted view
 	// (IS_VIEW) only watches: its Mission panel is the vehicle's plan and current step, read-only,
 	// and the cockpitOnly panels (parameters, the crew and practice plan) are not in it at all.
 	const all: (DockItem & { cockpitOnly?: true })[] = [
+		{ key: PREFLIGHT_PANEL, label: "Preflight", icon: <ClipboardCheck className={ICON} />, cockpitOnly: true,
+			panel: <ErrorBoundary name="Preflight"><PreflightPanel /></ErrorBoundary> },
 		{ key: "cmd", label: "Commands", icon: <Terminal className={ICON} />, panel: <ErrorBoundary name="Commands"><CommandsPanel /></ErrorBoundary> },
 		{
 			key: "mission", label: "Mission and geofence", icon: <Route className={ICON} />,

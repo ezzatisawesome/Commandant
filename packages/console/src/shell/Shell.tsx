@@ -29,7 +29,6 @@ const saira = Saira_Condensed({ subsets: ["latin"], weight: ["600"] });
 
 const PAGES: ReadonlyArray<{ href: string; label: string; cockpitOnly?: true }> = [
 	{ href: "/flight", label: "Flight" },
-	{ href: "/preflight", label: "Preflight", cockpitOnly: true },
 	{ href: "/console", label: "Console", cockpitOnly: true },
 	{ href: "/setup", label: "Setup", cockpitOnly: true },
 ];

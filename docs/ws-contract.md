@@ -509,7 +509,7 @@ does not broadcast that read); PX4's own pre-arm bit (`SYS_STATUS`, the frame's
 `prearmOk`) with what PX4 last listed failing; wind (never required).
 
 **The Arm gate.** `{"type":"command","name":"arm","args":{"preflight":true}}`
-(the Preflight page's button) is refused unless `blocking` is empty when gs
+(the Flight page's Preflight panel button) is refused unless `blocking` is empty when gs
 receives it: `refused: not ready to arm (Packs: Pack 2 is off)`. The page may
 send `"override": ["packs", …]` after the operator typed ANYWAY: accepted only
 if it covers every blocking check and names neither `link` nor `command`

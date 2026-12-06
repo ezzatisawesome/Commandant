@@ -53,10 +53,12 @@ from there, and a recording without one needs `--replay-owner mavlink|feed`.
 node id; an MPPT not listed is not shown, and gs says so once.
 `--packs 40,41` (`GS_PACKS`) declares the battery packs the aircraft flies on, by
 CAN node id, and `--aircraftsim-dir` + `--aircraft` (`AIRCRAFTSIM_DIR`,
-`AIRCRAFTSIM_AIRCRAFT`) its `px4.toml`: what the **Preflight** page checks
-against. Preflight lists every check as one line (✓ ✗ …) with the fix under each
-that fails, and one Arm button that gs holds to the same list
-(`docs/ws-contract.md`, `preflight`).
+`AIRCRAFTSIM_AIRCRAFT`) the aircraft whose `px4.toml` (as AircraftSim's `board
+params` states it) Preflight checks against. **Preflight** is a panel on the
+Flight page (open while disarmed, folded once armed, and opened from the strip's
+PRE-ARM chip): every check as one line (✓ ✗ …) with the fix under each that
+fails, and one Arm button that gs holds to the same list (`docs/ws-contract.md`,
+`preflight`).
 `--firmware-dir` and `--flash-script` (`GS_FIRMWARE_DIR`, `GS_FLASH_SCRIPT`:
 the folder of `.px4` images and `router/flash.sh`) turn on **Setup → Firmware**:
 pick an image, type FLASH, and gs runs the script with its output live on the page.

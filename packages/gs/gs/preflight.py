@@ -1,4 +1,4 @@
-"""Preflight go / no-go: each check one line, and the one gate the Preflight page's Arm button goes through.
+"""Preflight go / no-go: each check one line, and the one gate the Preflight panel's Arm button goes through.
 
 gs owns this so the gate it enforces is the list the operator sees: the console draws the lines and gs refuses an
 `arm` sent from the page (`args.preflight`) unless every required check is go, or the operator confirmed arming
@@ -327,7 +327,7 @@ def blocking(cs: list[dict[str, Any]]) -> list[str]:
 
 
 def gate(cs: list[dict[str, Any]], override: Any) -> str | None:
-    """Why an arm from the Preflight page is refused, or None to send it. `override` is the list of check keys the
+    """Why an arm from the Preflight panel is refused, or None to send it. `override` is the list of check keys the
     operator confirmed arming past: it must cover every blocking check, and may not include the link or command."""
     block = blocking(cs)
     if not block:

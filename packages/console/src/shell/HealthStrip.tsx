@@ -1,13 +1,15 @@
 "use client";
 
-import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { useStore } from "@nanostores/react";
 
 import { $hudFrame } from "@/link/aircraft.store";
 import { $linkState } from "@/link/link.store";
 import { GROUP_STALE_MS, distanceM, groupAgeMs, isNum } from "@/scene/flightGeometry";
 import { heartbeatStaleMs } from "@/shell/strip";
-import { $preflight, verdict } from "@/link/preflight.store";
+import { $preflight, PREFLIGHT_PANEL, verdict } from "@/link/preflight.store";
+import { $dockOpen } from "@/shell/Dock";
+import { IS_VIEW } from "@/shell/envs";
 import type { LandedState } from "@/types/app";
 
 export const LANDED_LABEL: Record<LandedState, string> = {
@@ -94,7 +96,7 @@ export function HealthStrip() {
 						? staleTitle(groupAgeMs(f?.ages, "health")! / 1000)
 						: undefined} />
 			) : null}
-			{f?.armed ? null : <PreArm />}
+			<PreArm />
 		</div>
 	);
 }
@@ -118,14 +120,19 @@ function HomeChip() {
 	);
 }
 
-// Pre-arm go/no-go, gs's own list (gs/preflight.py) in one word, shown only while disarmed; a click opens Preflight.
+// Pre-arm go/no-go, gs's own list (gs/preflight.py) in one word, armed or not; a click opens the Flight page's
+// Preflight panel.
 function PreArm() {
 	const p = useStore($preflight);
+	const router = useRouter();
+	const here = usePathname();
+	if (IS_VIEW) return null;
 	const v = verdict(p);
 	const blocking = p ? p.checks.filter((c) => p.blocking.includes(c.key)) : [];
 	return (
-		<Link href="/preflight" title={blocking.length ? blocking.map((c) => `✗ ${c.label}: ${c.text}`).join("\n") : "Preflight"}>
+		<button type="button" onClick={() => { $dockOpen.set(PREFLIGHT_PANEL); if (here !== "/flight") router.push("/flight"); }}
+			title={blocking.length ? blocking.map((c) => `✗ ${c.label}: ${c.text}`).join("\n") : "Preflight"}>
 			<Chip label="PRE-ARM" ok={v.state === "go"} warn={v.state === "wait"} text={v.text} />
-		</Link>
+		</button>
 	);
 }

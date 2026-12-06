@@ -3,7 +3,7 @@ import { atom } from "nanostores";
 import { PREFLIGHT_NOT_OVERRIDABLE } from "@/link/protocol.gen";
 
 // Preflight go / no-go as gs works it out (gs/preflight.py): one list per console (whether IT holds command is
-// its own line), sent when it changes. gs holds the Preflight page's Arm to this same list, so the console only
+// its own line), sent when it changes. gs holds the Preflight panel's Arm to this same list, so the console only
 // draws it and never decides a check itself.
 
 /** ✓ go, ✗ nogo, … wait (not known yet: blocks like a no-go), – off (does not apply here). */
@@ -58,4 +58,17 @@ export function verdict(p: PreflightMessage | null): { state: "go" | "nogo" | "w
 	if (p.blocking.length === 0) return { state: "go", text: "GO" };
 	const nogo = p.checks.filter((c) => p.blocking.includes(c.key) && c.state === "nogo").length;
 	return nogo ? { state: "nogo", text: `${p.blocking.length} NO-GO` } : { state: "wait", text: `${p.blocking.length} …` };
+}
+
+/** The Flight page's dock key for the Preflight panel. */
+export const PREFLIGHT_PANEL = "preflight";
+
+/** Which dock panel is open after the vehicle's armed state moved from `was` to `now`: the Preflight panel opens
+ *  as the vehicle is (or becomes) known disarmed, if nothing else is open, and folds away once it arms. Nothing
+ *  changes otherwise, so a panel the operator closed stays closed. */
+export function preflightDock(was: boolean | null, now: boolean | null, open: string | null): string | null {
+	if (now === was) return open;
+	if (now === true) return open === PREFLIGHT_PANEL ? null : open;
+	if (now === false) return open ?? PREFLIGHT_PANEL;
+	return open;
 }

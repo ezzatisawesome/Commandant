@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { atom } from "nanostores";
 import { useStore } from "@nanostores/react";
 
 import { $globeAuthoring, shouldDismissOnOutsideClick } from "@/mission/authoring.store";
@@ -17,13 +18,18 @@ export interface DockItem {
 	notice?: string | null;
 }
 
+/** The open panel's key: one store, so something outside the rail (the strip's PRE-ARM chip) can open one. */
+export const $dockOpen = atom<string | null>(null);
+
 /** Which panel is open after clicking `clicked`: a new icon replaces the open panel, the open one closes. */
 export function nextOpen(current: string | null, clicked: string): string | null {
 	return current === clicked ? null : clicked;
 }
 
 export function Dock({ items }: { items: DockItem[] }) {
-	const [open, setOpen] = useState<string | null>(null);
+	const open = useStore($dockOpen);
+	const setOpen = (next: string | null | ((o: string | null) => string | null)) =>
+		$dockOpen.set(typeof next === "function" ? next($dockOpen.get()) : next);
 	const wrap = useRef<HTMLDivElement>(null);
 	const authoring = useStore($globeAuthoring);
 
