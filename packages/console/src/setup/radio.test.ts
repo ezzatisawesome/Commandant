@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { CAL_IDLE, RC_CHAN_CNT, calReduce, calResult, channelCal, modeSlot, normalise, radioUncalibrated, receiverState, type CalState } from "@/setup/radio";
+import { CAL_IDLE, RC_CHAN_CNT, calReduce, calResult, channelCal, modeSlot, normalise, radioUncalibrated, rcLive, receiverState, type CalState } from "@/setup/radio";
 import type { TelemetryFrame } from "@/types/app";
 
 describe("a channel as PX4 reads it", () => {
@@ -105,18 +105,82 @@ describe("the radio calibration wizard", () => {
 describe("the receiver, said once", () => {
 	const frame = (over: Partial<TelemetryFrame>) => ({ connected: true, ages: { rc: 100 }, rcCount: 18, rcReceiver: null, ...over }) as TelemetryFrame;
 
-	it("channels arriving with no RC sensor in PX4 is a receiver heard, not none", () => {
-		expect(receiverState(frame({})).kind).toBe("heard");
+	it("says gs's word: heard, not none, while channels arrive and PX4 does not use them", () => {
+		expect(receiverState(frame({ rcState: "heard" })).text).toMatch(/^Receiver heard/);
+		expect(receiverState(frame({ rcState: "none" })).text).toBe("No receiver");
+		expect(receiverState(frame({ rcState: "ok" })).text).toBe("Receiver OK");
+		expect(receiverState(frame({ rcState: "fail" })).text).toBe("Receiver failing");
 	});
 
-	it("no receiver only when no channels arrive, or none in them", () => {
-		expect(receiverState(frame({ rcCount: 0 })).kind).toBe("none");
-		expect(receiverState(frame({ ages: { rc: 60_000 } })).kind).toBe("none");
-		expect(receiverState(frame({ ages: {}, rcCount: undefined })).kind).toBe("none");
+	it("a gs that does not say is no receiver, never a guess", () => {
+		expect(receiverState(frame({})).kind).toBe("none");
+		expect(receiverState(null).kind).toBe("none");
+	});
+});
+
+describe("the pilot's commands, live", () => {
+	// The bench: Q X7 -> X8R SBUS, throttle ch1 (trimmed at its bottom), roll 2, pitch 3, yaw 4, mode switch on 5.
+	const cal = (n: number, trim = 1494) => ({ [`RC${n}_MIN`]: 982, [`RC${n}_TRIM`]: trim, [`RC${n}_MAX`]: 2006, [`RC${n}_REV`]: 1 });
+	const board = {
+		RC_CHAN_CNT: 16, RC_MAP_THROTTLE: 1, RC_MAP_ROLL: 2, RC_MAP_PITCH: 3, RC_MAP_YAW: 4, RC_MAP_FLTMODE: 5,
+		...cal(1, 982), ...cal(2), ...cal(3), ...cal(4), ...cal(5), ...cal(6),
+		COM_FLTMODE1: 0, COM_FLTMODE2: -1, COM_FLTMODE3: -1, COM_FLTMODE4: 1, COM_FLTMODE5: -1, COM_FLTMODE6: 3,
+	};
+	const live = (over: Partial<TelemetryFrame> = {}) => ({
+		connected: true, ages: { rc: 80 }, rcCount: 16, rcRssi: 41, rcState: "ok", mode: "MANUAL",
+		rc1: 982, rc2: 2006, rc3: 1494, rc4: 982, rc5: 982, rc6: 2006, ...over,
+	}) as TelemetryFrame;
+	const view = (f: TelemetryFrame | null, b: Record<string, number> = board) => {
+		const v = rcLive(f, b);
+		if (v.state !== "live") throw new Error(`not live: ${v.text}`);
+		return v;
+	};
+
+	it("puts each stick where PX4 reads it, the throttle's whole travel on the gimbal", () => {
+		const v = view(live());
+		expect(v.sticks.throttle).toEqual({ ch: 1, us: 982, pos: -1 });
+		expect(v.sticks.roll?.pos).toBe(1);
+		expect(v.sticks.pitch?.pos).toBe(0);
+		expect(v.sticks.yaw?.pos).toBe(-1);
+		expect(view(live({ rc1: 2006 })).sticks.throttle?.pos).toBe(1);
+		expect(v.rssi).toBe(41);
 	});
 
-	it("PX4's own verdict stands when it gives one", () => {
-		expect(receiverState(frame({ rcReceiver: "ok" })).text).toBe("Receiver OK");
-		expect(receiverState(frame({ rcReceiver: "fail" })).text).toBe("Receiver failing");
+	it("a reversed channel moves the dot the other way", () => {
+		expect(view(live(), { ...board, RC2_REV: -1 }).sticks.roll?.pos).toBe(-1);
+	});
+
+	it("an unmapped function has no axis, and a channel with no calibration read has no position", () => {
+		const v = view(live(), { ...board, RC_MAP_YAW: 0, RC3_TRIM: undefined as unknown as number });
+		expect(v.sticks.yaw).toBeNull();
+		expect(v.sticks.pitch).toEqual({ ch: 3, us: 1494, pos: null });
+	});
+
+	it("the mode switch: its assigned positions, the one it is in, and the mode PX4 reports", () => {
+		const m = view(live()).mode!;
+		expect(m.positions.map((p) => p.mode)).toEqual(["Manual", "Altitude", "Mission"]);
+		expect([m.slot, m.px4, m.expected]).toEqual([1, "Manual", "Manual"]);
+		const mid = view(live({ rc5: 1494, mode: "ALTCTL" })).mode!;
+		expect([mid.slot, mid.px4]).toEqual([4, "Altitude"]);
+		const up = view(live({ rc5: 2006, mode: "AUTO.LOITER" })).mode!;
+		expect([up.slot, up.expected, up.px4]).toEqual([6, "Mission", "Hold"]);    // differs: said plainly
+	});
+
+	it("other mapped channels are aux bars; unmapped ones are not shown", () => {
+		expect(view(live()).aux).toEqual([]);
+		const v = view(live(), { ...board, RC_MAP_KILL_SW: 6, RC_MAP_AUX1: 0 });
+		expect(v.aux).toEqual([{ name: "kill", ch: 6, us: 2006, pos: 1 }]);
+	});
+
+	it("no RC is one plain line, and so is RC lost", () => {
+		expect(rcLive(null, board)).toMatchObject({ state: "none", text: "No RC" });
+		expect(rcLive(live({ ages: {}, rcCount: undefined }), board)).toMatchObject({ state: "none", text: "No RC" });
+		expect(rcLive(live({ ages: { rc: 9000 } }), board)).toMatchObject({ state: "none", tone: "lost", text: "RC lost · nothing from PX4 for 9 s" });
+		expect(rcLive(live({ rcCount: 0 }), board)).toMatchObject({ state: "none", tone: "lost" });
+		expect(rcLive(live({ rcState: "fail" }), board)).toMatchObject({ state: "none", text: "RC lost · PX4 reports the receiver failing" });
+	});
+
+	it("says when PX4 ignores the radio", () => {
+		expect(view(live({ rcState: "heard" }), { ...board, RC_CHAN_CNT: 0 }).uncalibrated).toBe(true);
 	});
 });

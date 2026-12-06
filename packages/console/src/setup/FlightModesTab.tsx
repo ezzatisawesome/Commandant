@@ -5,7 +5,7 @@ import { useStore } from "@nanostores/react";
 
 import { $hudFrame } from "@/link/aircraft.store";
 import { FLIGHT_MODE_GROUPS, FLTMODE_PARAM, FLTMODE_SLOTS, RC_IN_MODE_PARAM, RC_IN_MODES, RC_MAP } from "@/link/protocol.gen";
-import { channelCal, modeSlot, normalise } from "./radio";
+import { channelCal, modeName, modeSlot, normalise } from "./radio";
 import { ChannelSelect, frameChannels } from "./RadioTab";
 import { ChangeSet, Heading, Owner, useBoard, type AircraftFiles } from "./common";
 
@@ -13,13 +13,6 @@ const SWITCHES = [["mode", "Mode switch"], ["return", "Return"], ["kill", "Kill"
 const SELECT = "h-6 rounded border border-white/15 bg-black px-1 text-[11px]";
 const slotParam = (i: number) => `${FLTMODE_PARAM}${i}`;
 
-/** A COM_FLTMODE value's name, from the fixed list; -1 is unassigned. */
-export function modeName(v: number | undefined): string {
-	if (v === undefined) return "not read";
-	if (v === -1) return "unassigned";
-	for (const group of Object.values(FLIGHT_MODE_GROUPS)) if (group[v]) return group[v];
-	return `mode ${v} (not in this page's list)`;
-}
 
 // What each position of the mode switch flies (COM_FLTMODE1..6 on RC_MAP_FLTMODE), the other switches' channels,
 // and where PX4 takes stick input from. Staged here, written as one set by ChangeSet, compared with px4.toml.

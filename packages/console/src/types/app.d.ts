@@ -27,6 +27,7 @@ type RadioFrame =
         rcCount?: number,                    // RC_CHANNELS.chancount: 0 = no receiver signal
         rcRssi?: number | null,              // 0..254; null = the receiver does not say
         rcReceiver?: "ok" | "fail" | null,   // SYS_STATUS: null = PX4 has no RC receiver
+        rcState?: "ok" | "fail" | "heard" | "none",   // gs protocol.rc_state: the receiver, one word
     };
 
 // One telemetry frame from gs (docs/ws-contract.md): the latest-known value of

@@ -9,13 +9,15 @@ import { $linkState } from "@/link/link.store";
 import { groupAgeMs } from "@/scene/flightGeometry";
 import { ballAttitude, BALL_LABEL_DROP } from "@/scene/hudGeometry";
 import { AttitudeBall, BALL_R } from "@/scene/Hud";
+import { RcMini, RC_MINI_W } from "@/setup/RcLive";
 
 // The attitude ball, floating over the pages that have no HUD (Setup, Console): the Flight page's own instrument
 // and its one rule for when attitude can be trusted (hudGeometry ballAttitude). Dragged by its body; where it was
 // left is kept per browser.
 
 const PAD = 8;
-const W = 2 * (BALL_R + PAD);
+const BALL_W = 2 * (BALL_R + PAD);
+const W = BALL_W + RC_MINI_W + PAD;     // the pilot's controls to the ball's left, dragged as one
 const H = 2 * BALL_R + BALL_LABEL_DROP + 2 * PAD;
 const POS_KEY = "cmdt:horizon:pos";
 
@@ -68,9 +70,10 @@ export function FloatingHorizon() {
 			style={{ left: pos.x, top: pos.y, width: W, height: H }}
 			onPointerDown={down} onPointerMove={move} onPointerUp={up}
 			title="Attitude · drag to move"
-			className="fixed z-[55] cursor-grab touch-none select-none rounded-full active:cursor-grabbing">
-			<svg width={W} height={H} className="block overflow-visible">
-				<AttitudeBall cx={W / 2} cy={BALL_R + PAD} rollDeg={rollDeg} pitchDeg={pitchDeg} />
+			className="fixed z-[55] flex cursor-grab touch-none select-none items-start gap-2 active:cursor-grabbing">
+			<div style={{ paddingTop: PAD }}><RcMini /></div>
+			<svg width={BALL_W} height={H} className="block overflow-visible">
+				<AttitudeBall cx={BALL_W / 2} cy={BALL_R + PAD} rollDeg={rollDeg} pitchDeg={pitchDeg} />
 			</svg>
 		</div>
 	);

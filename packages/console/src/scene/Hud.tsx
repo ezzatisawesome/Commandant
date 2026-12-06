@@ -6,6 +6,7 @@ import { useStore } from "@nanostores/react";
 import { $hudFrame } from "@/link/aircraft.store";
 import { $derived } from "@/shell/derived.store";
 import { $linkState } from "@/link/link.store";
+import { RcMini, RC_MINI_W } from "@/setup/RcLive";
 import { isNum, GROUP_STALE_MS, groupAgeMs } from "@/scene/flightGeometry";
 import {
 	headingTicks, tapeTicks, wrap360, ballPitchMarks, BALL_BANK_TICKS,
@@ -123,6 +124,10 @@ export default function Hud() {
 					pitchDeg={ball.pitchDeg}
 				/>
 			</svg>
+			{/* ---- the pilot's controls, beside the ball ---- */}
+			<div className="absolute" style={{ left: ballCentre(w, h, BALL_R).cx - BALL_R - RC_MINI_W - 10, top: ballCentre(w, h, BALL_R).cy - BALL_R }}>
+				<RcMini />
+			</div>
 		</div>
 	);
 }

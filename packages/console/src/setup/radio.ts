@@ -3,7 +3,7 @@
 // the sticks actually did. Pure: no store, no socket. The formulas are PX4's own (src/modules/rc_update), so the
 // live preview is what PX4 will read, not an approximation of it.
 
-import { RC_CHANNELS_MAX, RC_MAP, FLTMODE_SLOTS } from "@/link/protocol.gen";
+import { RC_STATES, FLIGHT_MODE_GROUPS, FLTMODE_PARAM, FLTMODE_REPORTS, RC_CHAN_CNT_PARAM, RC_CHANNELS_MAX, RC_MAP, RC_MAX_RANGE, RC_MIN_RANGE, FLTMODE_SLOTS } from "@/link/protocol.gen";
 import { GROUP_STALE_MS, groupAgeMs } from "@/scene/flightGeometry";
 import type { TelemetryFrame } from "@/types/app";
 
@@ -68,8 +68,7 @@ export const CAL_IDLE: CalState = { step: "idle", count: 0, trim: [], min: [], m
 /** A channel moved less than this (µs) did not move: its old calibration is kept. */
 export const MIN_TRAVEL_US = 200;
 /** PX4's bounds on RC<n>_MIN and RC<n>_MAX. */
-export const RC_MIN_RANGE: [number, number] = [800, 1500];
-export const RC_MAX_RANGE: [number, number] = [1500, 2200];
+export { RC_MIN_RANGE, RC_MAX_RANGE };
 
 export type CalEvent =
 	| { type: "start" }
@@ -131,7 +130,7 @@ export function calResult(s: CalState): { values: Record<string, number>; refuse
 
 /** How many channels PX4 reads. PX4 ignores the radio entirely while it is 0 (rc_update: `_rc_calibrated =
  *  RC_CHAN_CNT > 0`, and manual_control_input.valid follows it): the sticks and the mode switch do nothing. */
-export const RC_CHAN_CNT = "RC_CHAN_CNT";
+export const RC_CHAN_CNT = RC_CHAN_CNT_PARAM;
 
 /** The board says its radio was never calibrated, so PX4 ignores the sticks and switches. Unread is not "no". */
 export function radioUncalibrated(params: Params): boolean {
@@ -149,14 +148,134 @@ export function rcArriving(f: TelemetryFrame | null | undefined): boolean {
 	return !!f && (f.rcCount ?? 0) > 0 && age !== null && age <= GROUP_STALE_MS;
 }
 
-export interface ReceiverState { kind: "ok" | "fail" | "heard" | "none"; text: string }
+export interface ReceiverState { kind: (typeof RC_STATES)[number]; text: string }
 
-/** The receiver in words. PX4 sets its RC receiver sensor (SYS_STATUS, gs rcReceiver) present only once RC is
- *  valid, i.e. after calibration (RC_CHAN_CNT > 0): channels arriving with no such sensor is a receiver PX4 hears
- *  and does not use, never "no receiver". */
+const RECEIVER_WORDS: Record<ReceiverState["kind"], string> = {
+	ok: "Receiver OK", fail: "Receiver failing",
+	heard: "Receiver heard — PX4 isn't using it until the radio is calibrated", none: "No receiver",
+};
+
+/** The receiver in words. The rule is gs's (protocol.py rc_state, the frame's `rcState`): PX4 sets its RC receiver
+ *  sensor present only once RC is valid (after calibration), so channels arriving with no such sensor is a
+ *  receiver PX4 hears and does not use, never "no receiver". */
 export function receiverState(f: TelemetryFrame | null | undefined): ReceiverState {
-	if (f?.rcReceiver === "ok") return { kind: "ok", text: "Receiver OK" };
-	if (f?.rcReceiver === "fail") return { kind: "fail", text: "Receiver failing" };
-	if (rcArriving(f)) return { kind: "heard", text: "Receiver heard — PX4 isn't using it until the radio is calibrated" };
-	return { kind: "none", text: "No receiver" };
+	const kind = f?.rcState ?? "none";
+	return { kind, text: RECEIVER_WORDS[kind] };
+}
+
+/** A COM_FLTMODE value's name, from the fixed list; -1 is unassigned. */
+export function modeName(v: number | undefined): string {
+	if (v === undefined) return "not read";
+	if (v === -1) return "unassigned";
+	for (const group of Object.values(FLIGHT_MODE_GROUPS)) if (group[v]) return group[v];
+	return `mode ${v} (not in this page's list)`;
+}
+
+// --- the pilot's commands, live ------------------------------------------------------------------------------
+// What the pilot is commanding, drawn from gs's raw RC_CHANNELS (the frame's rc<n>) and the BOARD's own map and
+// calibration (RC_MAP_*, RC<n>_*, COM_FLTMODE<n>). Nothing here is assumed about the radio: an unmapped function
+// or a channel whose calibration is unread has no position, and none is drawn.
+
+/** Where a stick sits, -1..1 (up/right positive), as PX4 reads it. A throttle trimmed at its bottom reads 0..1 in
+ *  PX4; on a gimbal its travel is the whole square. */
+export function stickPos(us: number, c: ChannelCal): number {
+	const n = normalise(us, c);
+	if (c.trim - c.min > c.dz) return n;
+	return c.rev ? 1 + 2 * n : 2 * n - 1;
+}
+
+export interface RcAxis {
+	ch: number;
+	us: number;
+	/** -1..1, or null while the board's calibration of the channel is unread. */
+	pos: number | null;
+}
+
+export interface RcAux { name: string; ch: number; us: number; pos: number | null }
+
+export interface RcModeSwitch {
+	ch: number;
+	/** The assigned slots, in order: what each position of the switch selects. */
+	positions: { slot: number; mode: string }[];
+	/** The slot the switch is in now, or null while its calibration is unread. */
+	slot: number | null;
+	/** The mode PX4 reports (HEARTBEAT), by name; null if PX4 has not said. */
+	px4: string | null;
+	/** What PX4 reports for the switch's mode; differs from `px4` when PX4 flies something else. */
+	expected: string | null;
+}
+
+export type RcLive =
+	| { state: "none"; text: string; tone: "off" | "lost" }
+	| {
+		state: "live";
+		receiver: ReceiverState;
+		rssi: number | null;
+		count: number;
+		uncalibrated: boolean;
+		sticks: Record<"roll" | "pitch" | "yaw" | "throttle", RcAxis | null>;
+		mode: RcModeSwitch | null;
+		aux: RcAux[];
+	};
+
+const STICK_FNS = ["roll", "pitch", "yaw", "throttle"] as const;
+
+/** The name a reported mode string reads as: the COM_FLTMODE name that PX4 reports it for, else PX4's own word. */
+export function reportedName(mode: string): string {
+	const v = Object.entries(FLTMODE_REPORTS).find(([, m]) => m === mode)?.[0];
+	return v === undefined ? mode : modeName(Number(v));
+}
+
+function axis(f: TelemetryFrame, params: Params, ch: number): RcAxis | null {
+	if (!ch) return null;
+	const us = f[`rc${ch as 1}`];
+	if (typeof us !== "number") return null;
+	const c = channelCal(params, ch);
+	return { ch, us, pos: c ? stickPos(us, c) : null };
+}
+
+/** The pilot's commands in one frame: one plain line when there is no RC, else every mapped function. */
+export function rcLive(f: TelemetryFrame | null | undefined, params: Params): RcLive {
+	const receiver = receiverState(f);
+	if (!f || !rcArriving(f)) {
+		const age = groupAgeMs(f?.ages, "rc");
+		if (receiver.kind === "fail") return { state: "none", tone: "lost", text: "RC lost · PX4 reports the receiver failing" };
+		if (age === null || f?.rcCount === undefined) return { state: "none", tone: "off", text: "No RC" };
+		if (age > GROUP_STALE_MS) return { state: "none", tone: "lost", text: `RC lost · nothing from PX4 for ${Math.round(age / 1000)} s` };
+		return { state: "none", tone: "lost", text: "RC lost · the receiver gives no signal" };
+	}
+	if (receiver.kind === "fail") return { state: "none", tone: "lost", text: "RC lost · PX4 reports the receiver failing" };
+
+	const sticks = Object.fromEntries(STICK_FNS.map((fn) => [fn, axis(f, params, params[RC_MAP[fn]] ?? 0)])) as Record<(typeof STICK_FNS)[number], RcAxis | null>;
+
+	let mode: RcModeSwitch | null = null;
+	const modeCh = params[RC_MAP.mode] ?? 0;
+	if (modeCh) {
+		const positions: RcModeSwitch["positions"] = [];
+		for (let i = 1; i <= FLTMODE_SLOTS; i++) {
+			const v = params[`${FLTMODE_PARAM}${i}`];
+			if (v !== undefined && v !== -1) positions.push({ slot: i, mode: modeName(v) });
+		}
+		const a = axis(f, params, modeCh);
+		const c = channelCal(params, modeCh);
+		const slot = a && c ? modeSlot(normalise(a.us, c)) : null;
+		const v = slot === null ? undefined : params[`${FLTMODE_PARAM}${slot}`];
+		mode = {
+			ch: modeCh, positions, slot,
+			px4: f.mode ? reportedName(f.mode) : null,
+			expected: v === undefined || v === -1 ? null : FLTMODE_REPORTS[v] ? reportedName(FLTMODE_REPORTS[v]) : null,
+		};
+	}
+
+	const shown = new Set([...STICK_FNS.map((fn) => RC_MAP[fn]), RC_MAP.mode]);
+	const aux: RcAux[] = [];
+	for (const [name, ch] of Object.entries(params)) {
+		const m = /^RC_MAP_(\w+)$/.exec(name);
+		if (!m || shown.has(name as never) || !ch || ch < 1 || ch > RC_CHANNELS_MAX) continue;
+		const a = axis(f, params, ch);
+		if (a) aux.push({ name: m[1].replace(/_SW$/, "").replace(/_/g, " ").toLowerCase(), ...a });
+	}
+	aux.sort((x, y) => x.ch - y.ch || x.name.localeCompare(y.name));
+
+	return { state: "live", receiver, rssi: f.rcRssi ?? null, count: f.rcCount ?? 0, uncalibrated: radioUncalibrated(params), sticks, mode, aux };
 }

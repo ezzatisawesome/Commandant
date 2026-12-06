@@ -9,7 +9,8 @@ import { RC_CHANNELS_MAX, RC_MAP } from "@/link/protocol.gen";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 import type { TelemetryFrame } from "@/types/app";
-import { CAL_IDLE, calReduce, calResult, channelCal, normalise, radioUncalibrated, receiverState, reverseValue } from "./radio";
+import { CAL_IDLE, calReduce, calResult, channelCal, normalise, radioUncalibrated, reverseValue } from "./radio";
+import { RcLive } from "./RcLive";
 import { ChangeSet, Heading, Owner, useBoard, type AircraftFiles } from "./common";
 
 const STICKS = ["roll", "pitch", "yaw", "throttle"] as const;
@@ -64,20 +65,12 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 		if (v !== undefined) mapWanted[RC_MAP[s]] = v;
 	}
 	const fnOf = (ch: number) => (Object.entries(RC_MAP) as [string, string][]).filter(([, p]) => board[p] === ch).map(([fn]) => fn);
-	const rx = receiverState(f);
-	const receiver = [{ ok: "text-emerald-400", fail: "text-red-400", heard: "text-amber-300", none: "text-white/45" }[rx.kind], rx.text];
 
 	return (
 		<div className="text-[12px]">
-			<div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-				<span className={receiver[0]}>● {receiver[1]}</span>
-				<span className="text-white/55">{channels.length ? `${channels.length} channels` : "no channels"}</span>
-				{f?.rcRssi !== undefined && f?.rcRssi !== null ? <span className="text-white/55">RSSI {f.rcRssi}</span> : null}
+			<div className="flex flex-wrap items-start gap-x-6 gap-y-2">
+				<RcLive />
 				{f?.failsafe ? <span className="text-red-400">PX4 in failsafe</span> : null}
-				{f?.rcCount === undefined ? (
-					<Button size="sm" variant="outline" className={SMALL_BTN} title="PX4 is not sending RC_CHANNELS on this link" onClick={() => send("stream RC_CHANNELS 5")}>Show channels</Button>
-				) : null}
-				{status ? <span className="text-white/45">{status.text}</span> : null}
 			</div>
 
 			{cal.step === "idle" && radioUncalibrated(board) ? (
