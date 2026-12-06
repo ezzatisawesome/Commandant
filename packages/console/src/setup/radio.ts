@@ -168,7 +168,15 @@ export function calLoad(text: string | null): CalState {
 
 /** The RC<n>_MIN/MAX/TRIM the wizard measured, for the channels that moved. A channel whose stick sits at one
  *  end at rest (the throttle) has its trim at that end, as PX4 expects. Out-of-range values are refused, not clamped. */
-export function calResult(s: CalState): { values: Record<string, number>; refused: string[] } {
+/** The channels whose trim is the stick's rest position, captured at "sticks centred": the four sticks. Every other
+ *  channel (the mode switch, aux switches and knobs) has no rest position, so its trim is the middle of its travel,
+ *  as QGroundControl sets it: a switch trimmed at one end shifts PX4's mode slots by half a step (bench, 2026-12-06:
+ *  up gave Altitude, middle gave nothing). */
+export function stickChannels(params: Params): Set<number> {
+	return new Set((["roll", "pitch", "yaw", "throttle"] as const).map((fn) => params[RC_MAP[fn]] ?? 0).filter((ch) => ch > 0));
+}
+
+export function calResult(s: CalState, sticks: Set<number>): { values: Record<string, number>; refused: string[] } {
 	const values: Record<string, number> = {};
 	const refused: string[] = [];
 	for (let i = 0; i < s.count; i++) {
@@ -179,7 +187,7 @@ export function calResult(s: CalState): { values: Record<string, number>; refuse
 		if (max < RC_MAX_RANGE[0] || max > RC_MAX_RANGE[1]) { refused.push(`channel ${ch}: max ${max} µs is outside PX4's ${RC_MAX_RANGE.join("..")}`); continue; }
 		values[`RC${ch}_MIN`] = min;
 		values[`RC${ch}_MAX`] = max;
-		values[`RC${ch}_TRIM`] = Math.max(min, Math.min(max, trim));
+		values[`RC${ch}_TRIM`] = sticks.has(ch) ? Math.max(min, Math.min(max, trim)) : Math.round((min + max) / 2);
 	}
 	// The receiver's channel count (RC_CHANNELS.chancount) goes with the calibration: without it PX4 reads none of it.
 	if (Object.keys(values).length) values[RC_CHAN_CNT] = s.count;

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { CAL_IDLE, RC_CHAN_CNT, calChecklist, calLoad, calReduce, calResult, calSave, channelCal, modeSlot, normalise, radioUncalibrated, rcLive, receiverState, type CalState } from "@/setup/radio";
+import { CAL_IDLE, RC_CHAN_CNT, calChecklist, stickChannels, calLoad, calReduce, calResult, calSave, channelCal, modeSlot, normalise, radioUncalibrated, rcLive, receiverState, type CalState } from "@/setup/radio";
 import type { TelemetryFrame } from "@/types/app";
 
 describe("a channel as PX4 reads it", () => {
@@ -52,7 +52,7 @@ describe("the radio calibration wizard", () => {
 			{ type: "finish" },
 		]);
 		expect(s.step).toBe("write");
-		const r = calResult(s);
+		const r = calResult(s, new Set([1, 2, 3, 4]));
 		expect(r.values).toEqual({
 			RC1_MIN: 1000, RC1_MAX: 2000, RC1_TRIM: 1500,
 			RC2_MIN: 1100, RC2_MAX: 1900, RC2_TRIM: 1502,
@@ -67,8 +67,8 @@ describe("the radio calibration wizard", () => {
 		const at = (v: number) => Array.from({ length: 16 }, () => v);
 		const s: CalState = { step: "write", count: 16, trim: at(1500), min: at(1500), max: [2000, ...at(1500).slice(1)], levels: [], problem: null };
 		s.min[0] = 1000;
-		expect(calResult(s).values[RC_CHAN_CNT]).toBe(16);
-		expect(calResult({ ...s, max: at(1500), min: at(1500) }).values).toEqual({});     // nothing calibrated: no count either
+		expect(calResult(s, new Set([1, 2, 3, 4])).values[RC_CHAN_CNT]).toBe(16);
+		expect(calResult({ ...s, max: at(1500), min: at(1500) }, new Set([1, 2, 3, 4])).values).toEqual({});     // nothing calibrated: no count either
 	});
 
 	it("calls the radio uncalibrated only when the board says RC_CHAN_CNT is 0", () => {
@@ -91,7 +91,7 @@ describe("the radio calibration wizard", () => {
 
 	it("refuses a range outside PX4's bounds rather than clamping it", () => {
 		const s: CalState = { step: "write", count: 1, trim: [1500], min: [700], max: [2000], levels: [], problem: null };
-		const r = calResult(s);
+		const r = calResult(s, new Set([1, 2, 3, 4]));
 		expect(r.values).toEqual({});
 		expect(r.refused[0]).toMatch(/channel 1: min 700/);
 	});
@@ -214,5 +214,20 @@ describe("the pilot's commands, live", () => {
 
 	it("says when PX4 ignores the radio", () => {
 		expect(view(live({ rcState: "heard" }), { ...board, RC_CHAN_CNT: 0 }).uncalibrated).toBe(true);
+	});
+});
+
+describe("a switch's trim", () => {
+	it("is the middle of its travel, not where it sat when the sticks were centred", () => {
+		const n = 6;
+		const fill = (v: number) => Array(n).fill(v);
+		const s = { ...CAL_IDLE, step: "write", count: n, min: fill(982), max: fill(2006), trim: fill(1494) } as unknown as CalState;
+		s.trim[0] = 982;    // throttle down
+		s.trim[4] = 982;    // the mode switch was up at "sticks centred"
+		const sticks = stickChannels({ RC_MAP_THROTTLE: 1, RC_MAP_ROLL: 2, RC_MAP_PITCH: 3, RC_MAP_YAW: 4, RC_MAP_FLTMODE: 5 });
+		const r = calResult(s, sticks);
+		expect(r.values.RC1_TRIM).toBe(982);     // a stick keeps its rest position
+		expect(r.values.RC5_TRIM).toBe(1494);    // the switch: the middle
+		expect(r.values.RC6_TRIM).toBe(1494);
 	});
 });

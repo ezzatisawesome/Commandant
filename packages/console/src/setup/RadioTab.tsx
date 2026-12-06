@@ -7,7 +7,7 @@ import { $hudFrame } from "@/link/aircraft.store";
 import { RC_CHANNELS_MAX, RC_MAP } from "@/link/protocol.gen";
 import { Button } from "@/shell/button";
 import type { TelemetryFrame } from "@/types/app";
-import { calChecklist, calLoad, calReduce, calResult, calSave, channelCal, normalise, radioUncalibrated, reverseValue, type CalState } from "./radio";
+import { calChecklist, calLoad, calReduce, calResult, calSave, channelCal, stickChannels, normalise, radioUncalibrated, reverseValue, type CalState } from "./radio";
 import { diff, summary } from "./paramSet";
 import { RcLive } from "./RcLive";
 import { Heading, Owner, useBoard, useWriteBlock, writeSet, type AircraftFiles } from "./common";
@@ -72,7 +72,7 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 		dispatch({ type: "finish" });
 		if (next.step !== "write") return;
 		setOutcome({ busy: true });
-		const r = calResult(next);
+		const r = calResult(next, stickChannels(board));
 		const fail = (text: string) => setOutcome({ busy: false, ok: false, text: `✗ Not written: ${text}` });
 		if (r.refused.length) return fail(r.refused.join("; "));
 		if (block) return fail(block.why);
