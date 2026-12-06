@@ -10,7 +10,7 @@ export const DIR_ENV = "AIRCRAFTSIM_DIR";
 export const AIRCRAFT_ENV = "AIRCRAFTSIM_AIRCRAFT";
 
 export type AircraftConfigPath =
-	| { ok: true; name: string; path: string; airframePath: string }
+	| { ok: true; name: string; path: string }
 	| { ok: false; reason: string };
 
 export function aircraftConfigPath(
@@ -30,5 +30,5 @@ export function aircraftConfigPath(
 		return { ok: false, reason: `${AIRCRAFT_ENV} must be an aircraft folder name, got "${aircraft}"` };
 	}
 	const folder = `${dir!.replace(/\/+$/, "")}/config/aircraft/${aircraft}`;
-	return { ok: true, name: aircraft!, path: `${folder}/px4.toml`, airframePath: `${folder}/airframe.toml` };
+	return { ok: true, name: aircraft!, path: `${folder}/px4.toml` };
 }

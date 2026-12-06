@@ -13,7 +13,6 @@ import { IS_VIEW } from "@/shell/envs";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 import { ackOutcome, applySet, diff, restoreOf, sameValue, summary, tomlLines, type ParamChange, type SetResult } from "./paramSet";
-import { surfaceModels, type SurfaceModel } from "./outputs";
 
 // What every Setup tab shares: whether a write may go now, the board's values, the aircraft's own files, who owns
 // each param, and the change set every write goes through.
@@ -47,24 +46,15 @@ export interface AircraftFiles {
 	px4: Record<string, number> | null;
 	/** AircraftSim's rule for the board's own params; null until gs has it. */
 	boardOwned: BoardOwnedRule | null;
-	surfaces: SurfaceModel[];
-	problems: string[];
 	reason: string | null;
 	name: string | null;
 }
 
-/** The aircraft's flight settings from AircraftSim through gs (`aircraft_params`), and airframe.toml's surfaces
- *  through /api/airframe. */
+/** The aircraft's flight settings from AircraftSim through gs (`aircraft_params`). */
 export function useAircraftFiles(): AircraftFiles {
 	const set = useStore($aircraftParams);
-	const [kin, setKin] = useState<{ surfaces: SurfaceModel[]; problems: string[] }>({ surfaces: [], problems: [] });
-	useEffect(() => {
-		fetch("/api/airframe").then((r) => r.json()).then((j) => {
-			setKin(j?.airframe?.content ? surfaceModels(j.airframe.content as string) : { surfaces: [], problems: [`airframe.toml: ${j?.airframe?.reason ?? j?.reason ?? "not read"}`] });
-		}).catch((e) => setKin({ surfaces: [], problems: [`airframe.toml could not be read: ${e instanceof Error ? e.message : "failed"}`] }));
-	}, []);
 	return {
-		px4: set?.params ?? null, boardOwned: set?.boardOwned ?? null, surfaces: kin.surfaces, problems: kin.problems,
+		px4: set?.params ?? null, boardOwned: set?.boardOwned ?? null,
 		reason: set ? (set.params ? null : `px4.toml: ${set.reason ?? "not read"}`) : "gs has not said the aircraft's px4.toml yet",
 		name: set?.name ?? null,
 	};

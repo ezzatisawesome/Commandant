@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 
-import { deflectionAt, framePwm, outputRows, surfaceModels, testPwm } from "@/setup/outputs";
+import { outputRows, testPwm } from "@/setup/outputs";
+import { readSrc } from "@/test/source";
 import { mpptPrecheck } from "@/setup/mppt";
 
 describe("the board's outputs, from its params", () => {
@@ -28,50 +29,12 @@ describe("the board's outputs, from its params", () => {
 	});
 });
 
-describe("the airframe's surface kinematics", () => {
-	const toml = `
-[controls]
-rudder_throw_deg = 20.0
-[[controls.surface]]
-name = "elevator"          # the h-stab
-output = "AUX6"
-pwm_us = [1000, 1250, 1500, 1750, 2000]
-deflection_deg = [-15, -7, 0, 7.5, 15]
-rate_deg_s = 60
-lag_s = 0.05
-[[controls.surface]]
-name = "rudder"
-output = "AUX5"
-pwm_us = [1000, 2000]
-deflection_deg = [-20]
-[other]
-x = 1
-`;
-
-	it("reads [[controls.surface]], and reports a table it cannot use", () => {
-		const { surfaces, problems } = surfaceModels(toml);
-		expect(surfaces).toEqual([{ name: "elevator", output: "AUX6", pwmUs: [1000, 1250, 1500, 1750, 2000],
-			deflectionDeg: [-15, -7, 0, 7.5, 15], rateDegS: 60, lagS: 0.05 }]);
-		expect(problems[0]).toMatch(/#2 \(rudder\)/);
-	});
-
-	it("deflection is linear between the measured points and held at the ends", () => {
-		const [elev] = surfaceModels(toml).surfaces;
-		expect(deflectionAt(elev, 1500)).toBe(0);
-		expect(deflectionAt(elev, 1625)).toBeCloseTo(3.75);
-		expect(deflectionAt(elev, 1125)).toBe(-11);
-		expect(deflectionAt(elev, 900)).toBe(-15);
-		expect(deflectionAt(elev, 2100)).toBe(15);
-	});
-
-	it("no table is no angles, never a guess", () => {
-		expect(surfaceModels("[controls]\nelevator_throw_deg = 15.0\n").surfaces).toEqual([]);
-	});
-
-	it("in flight the PWM is gs's surface percentage undone", () => {
-		expect(framePwm(0)).toBe(1500);
-		expect(framePwm(-100)).toBe(1000);
-		expect(framePwm(undefined)).toBeNull();
+describe("the Actuators view parses no airframe file", () => {
+	it("has no surface parser: the view draws surfaces neutral until AircraftSim states the kinematics", async () => {
+		const mod = await import("@/setup/outputs");
+		expect(Object.keys(mod)).not.toContain("surfaceModels");
+		expect(readSrc("setup/ActuatorsTab.tsx")).toContain("No surface model yet");
+		expect(readSrc("setup/ActuatorsTab.tsx")).not.toMatch(/controls\.surface|rateDegS|lagS/);
 	});
 });
 

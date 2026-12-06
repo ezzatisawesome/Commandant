@@ -14,10 +14,7 @@ export async function GET() {
 	if (!where.ok) return NextResponse.json({ available: false, reason: where.reason });
 	try {
 		const content = await readFile(where.path, "utf8");
-		const airframe = await readFile(where.airframePath, "utf8").then(
-			(text) => ({ path: where.airframePath, content: text }),
-			(e: NodeJS.ErrnoException) => ({ path: where.airframePath, reason: e.code ?? "unreadable" }));
-		return NextResponse.json({ available: true, name: where.name, path: where.path, content, airframe });
+		return NextResponse.json({ available: true, name: where.name, path: where.path, content });
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException).code ?? "unreadable";
 		return NextResponse.json({ available: false, reason: `${where.path}: ${code}` });

@@ -1,29 +1,25 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useStore } from "@nanostores/react";
 
-import { $hudFrame } from "@/link/aircraft.store";
 import { useTypedCommand } from "@/commands/outcome";
 import { ACTUATOR_TEST_MAX_S } from "@/link/protocol.gen";
 import { Button } from "@/shell/button";
 import { CAPTION, SMALL_BTN } from "@/shell/ui";
-import { deflectionAt, framePwm, funcName, outputRows, testPwm, type OutputRow, type SurfaceModel } from "./outputs";
+import { funcName, outputRows, testPwm, type OutputRow } from "./outputs";
 import { useBoard, useWriteBlocked, type AircraftFiles } from "./common";
 import { SurfaceViewer } from "./SurfaceViewer";
 
-/** The glb's surface channel a model surface or an output's surface drives. */
-function channelOf(name: string): "aileron" | "elevator" | "rudder" | null {
-	return name.includes("aileron") ? "aileron" : name.includes("elevator") ? "elevator" : name.includes("rudder") ? "rudder" : null;
-}
+/** No surface is drawn at an angle until AircraftSim states the servo kinematics (PWM to deflection): a guess
+ *  would show a deflection the aircraft may not make. */
+const NEUTRAL: Record<string, number | null> = { aileron: null, elevator: null, rudder: null };
 
 // The board's outputs, read from its params, each testable (MAV_CMD_ACTUATOR_TEST through the one command path:
-// disarmed only, a motor only after PROPOFF is typed), and the aircraft drawn with each surface where the
-// airframe's measured kinematics put it: at the tested output's commanded PWM, otherwise at the PWM gs reports in
-// flight. The mapping itself is shown, not edited: it is AircraftSim's px4.toml's.
+// disarmed only, a motor only after PROPOFF is typed), and the aircraft drawn with its surfaces neutral: no surface
+// model yet (AircraftSim will own the servo kinematics). The mapping itself is shown, not edited: it is
+// AircraftSim's px4.toml's.
 export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 	const board = useBoard();
-	const f = useStore($hudFrame);
 	const blocked = useWriteBlocked();
 	const rows = outputRows(board);
 	const { send, status } = useTypedCommand();
@@ -42,28 +38,14 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 		if (sent) setTesting({ row, pwm: testPwm(row, v), until: Date.now() + ACTUATOR_TEST_MAX_S * 1000 });
 	}
 
-	// Each surface's angle: the model the airframe states, at the PWM being tested or flown; never a guess.
-	const byOutput = new Map(files.surfaces.map((s) => [s.output, s]));
-	const deg: Record<string, number | null> = { aileron: null, elevator: null, rudder: null };
-	const pwmNow: Record<string, number | null> = {};
-	for (const s of files.surfaces) {
-		const ch = channelOf(s.name);
-		if (!ch) continue;
-		const pwm = testing?.row.output === s.output ? testing.pwm : framePwm(f?.[ch]);
-		pwmNow[s.output] = pwm;
-		deg[ch] = pwm === null ? null : deflectionAt(s, pwm);
-	}
-	const noModel = files.surfaces.length === 0;
-
 	return (
 		<div className="flex flex-col gap-3 text-[12px]">
 			<section>
-				<SurfaceViewer deg={deg} />
+				<SurfaceViewer deg={NEUTRAL} />
 				<div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
 					<span className="rounded bg-white/5 px-1 py-px text-[9px] text-white/45"
 						title={`Which output drives what is ${files.name ?? "the aircraft"}'s px4.toml ([[actuators]], "@wiring"): change it there`}>wiring from px4.toml</span>
-					{noModel ? <span className="text-amber-300" title={`No [[controls.surface]] in airframe.toml${files.reason ? ` (${files.reason})` : ""}: surfaces drawn neutral, PWM shown instead of an angle`}>no surface model</span> : null}
-					{files.problems.map((p) => <span key={p} className="text-amber-300">{p}</span>)}
+					<span className="text-white/50">No surface model yet: surfaces drawn neutral.</span>
 					{testing ? <span className="text-sky-300">Testing {testing.row.output}: {testing.pwm ?? "?"} µs</span> : null}
 				</div>
 			</section>
@@ -73,14 +55,11 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 					<span className="text-white/40">output</span><span className="text-white/40">function</span><span className="text-white/40">surface</span>
 					<span className="text-white/40" title="PWM min / disarmed / max">PWM</span><span className="text-white/40">test</span>
 					{rows.map((r) => {
-						const model: SurfaceModel | undefined = byOutput.get(r.output);
 						const v = value[r.output] ?? 0;
-						const pwm = pwmNow[r.output];
 						return [
 							<span key={`a${r.output}`} className="font-mono">{r.output}</span>,
 							<span key={`b${r.output}`}>{funcName(r)}</span>,
-							<span key={`c${r.output}`} className="truncate">{r.surface ?? (r.kind === "motor" ? "motor" : "—")}
-								{model && pwm !== null && pwm !== undefined ? <span className="text-sky-300"> {deflectionAt(model, pwm).toFixed(1)}°</span> : null}</span>,
+							<span key={`c${r.output}`} className="truncate">{r.surface ?? (r.kind === "motor" ? "motor" : "—")}</span>,
 							<span key={`d${r.output}`} className="font-mono text-white/60">{r.min ?? "?"}/{r.disarmed ?? "?"}/{r.max ?? "?"}</span>,
 							r.kind === "other" || r.n === null ? <span key={`e${r.output}`} className={CAPTION}>—</span> : (
 								<span key={`e${r.output}`} className="flex items-center gap-1.5">
