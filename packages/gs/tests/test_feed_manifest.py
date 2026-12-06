@@ -108,3 +108,19 @@ def test_the_manifest_round_trips_from_the_feed_to_a_console(ports):
         assert "genW" not in got
 
     run_ws(bridge, ports, scenario)
+
+
+def test_the_manifest_may_say_the_run_gives_px4_its_battery_and_the_frame_carries_it():
+    sitl = {**SOLAR, P.FEED_PX4_BATTERY_KEY: {"slot": "battery", "variant": "sim"}}
+    b = _bridge()
+    b._apply_json(sitl)
+    assert b._frame()[P.FEED_FRAME_KEY][P.FEED_PX4_BATTERY_KEY] == {"slot": "battery", "variant": "sim"}
+    assert feed_manifest({**SOLAR, P.FEED_PX4_BATTERY_KEY: {"slot": "battery", "variant": "model"}},
+                         frozenset(P.FEED_KEYS)) is None
+    b._apply_json(NO_SOLAR)                     # a HITL run: PX4 reports the board's packs
+    assert P.FEED_PX4_BATTERY_KEY not in b._frame()[P.FEED_FRAME_KEY]
+
+
+def test_the_frame_lists_the_declared_mppts():
+    b = stub_bridge(json_port=0, mppts=(124, 125))
+    assert b._frame()[P.MPPT_NODES_FRAME_KEY] == [124, 125]

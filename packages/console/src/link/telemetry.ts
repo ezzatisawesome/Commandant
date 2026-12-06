@@ -25,6 +25,7 @@ import type {
 import { pushFrame, markLinkDiscontinuity, loadHistory, clearRun, type HistoryMessage } from "@/link/aircraft.store";
 import { resetDerived } from "@/shell/derived.store";
 import { $viewerStore } from "@/scene/cesium.store";
+import { simSky } from "@/shell/sources";
 import { applyDaylight } from "@/scene/renderQuality";
 import { $linkState, $commander, $gsReachable, $clientName, loseCommand } from "@/link/link.store";
 import { $commandToken, $tokenRequired } from "@/link/token.store";
@@ -383,6 +384,7 @@ export class TelemetryClient {
 		}
 	}
 
+	private simSkyShown = false;
 	private warned = new Set<string>();
 	private warnUnknown(type: string) {
 		if (this.warned.has(type)) return;
@@ -402,14 +404,21 @@ export class TelemetryClient {
 		$practiceMode.set(frame.practice === true);
 		pushFrame(frame as TelemetryFrame);
 
-		if (frame.sunEpochMs !== undefined) {
-			const viewer = $viewerStore.get();
-			if (viewer && !viewer.isDestroyed()) {
-				viewer.clock.currentTime = JulianDate.fromDate(new Date(frame.sunEpochMs));
+		// The sim's sky, only while its manifest names it (shell/sources.ts simSky). When the run ends the scene
+		// goes back to the real time and full day: a run's last night must not hold over a real flight.
+		const viewer = $viewerStore.get();
+		if (viewer && !viewer.isDestroyed()) {
+			const sky = simSky(frame as TelemetryFrame);
+			if (sky) {
+				viewer.clock.currentTime = JulianDate.fromDate(new Date(sky.sunEpochMs));
 				// `daylight` is what anyone outside sees; a crew console in practice
 				// is not sent `irradiance` (gs SIM_TRUTH_KEYS). Cloud is SkyLayer's.
-				const day = frame.daylight ?? (frame.irradiance !== undefined ? Math.min(1, frame.irradiance / 200) : undefined);
-				if (day !== undefined) applyDaylight(viewer, day, () => SkyBox.createEarthSkyBox());
+				if (sky.day !== null) applyDaylight(viewer, sky.day, () => SkyBox.createEarthSkyBox());
+				this.simSkyShown = true;
+			} else if (this.simSkyShown) {
+				viewer.clock.currentTime = JulianDate.now();
+				applyDaylight(viewer, 1, () => SkyBox.createEarthSkyBox());
+				this.simSkyShown = false;
 			}
 		}
 	}

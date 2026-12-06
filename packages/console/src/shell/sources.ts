@@ -37,10 +37,21 @@ const FEED_VEHICLE = new Set<string>(FEED_VEHICLE_KEYS);
 
 export interface FieldSource { slot: string; variant: "sim" | "hw" }
 
-/** "vehicle" (MAVLink), the feed's declared source, or null: nothing in this run produces it. */
+const BATTERY = new Set(["voltage", "current", "batteryRemaining"]);
+const MPPT_SLOT = /^mppt(\d+)/;
+
+/** "vehicle" (MAVLink), the feed's declared source, or null: nothing in this run produces it. An MPPT slot gs
+ *  was not told about (the frame's mpptNodes) has no source. PX4's battery, while it is not the real packs, is
+ *  the run's model when the manifest says the run gives PX4 its pack (px4Battery: SITL), and is marked so. */
 export function sourceOf(key: string, f: TelemetryFrame | null | undefined): "vehicle" | FieldSource | null {
+	const slot = MPPT_SLOT.exec(key);
+	if (slot) return Number(slot[1]) <= (f?.mpptNodes?.length ?? 0) ? "vehicle" : null;
 	const feedOwns = FEED.has(key) || (FEED_VEHICLE.has(key) && f?.vehicleSource === "feed");
-	if (!feedOwns) return "vehicle";
+	if (!feedOwns) {
+		const px4Battery = f?.feed?.px4Battery;
+		if (BATTERY.has(key) && px4Battery && f?.batterySource === "px4_instance0") return px4Battery;
+		return "vehicle";
+	}
 	return f?.feed?.fields?.[key] ?? null;
 }
 
@@ -68,4 +79,14 @@ export function sourceText(item: string, f: TelemetryFrame | null | undefined): 
 	const run = f?.feed;
 	const where = run ? [run.rig && `rig ${run.rig}`, run.aircraft, run.run && `run ${run.run}`].filter(Boolean).join(", ") : "";
 	return `${[...parts].join(" + ")}${where ? ` — AircraftSim ${where}` : ""}`;
+}
+
+/** The simulated sky a frame gives the 3D scene: its sun time and daylight, only while the feed's manifest names
+ *  them (a run that has ended has none, so the scene goes back to the real time and full day rather than holding
+ *  the run's last value). `day` null: the run gives a sun time but no daylight. */
+export function simSky(f: TelemetryFrame | null | undefined): { sunEpochMs: number; day: number | null } | null {
+	if (!f || f.sunEpochMs === undefined || !itemSourced("sunClock", f)) return null;
+	const day = f.daylight !== undefined && itemSourced("daylight", f) ? f.daylight
+		: f.irradiance !== undefined && sourceOf("irradiance", f) !== null ? Math.min(1, f.irradiance / 200) : null;
+	return { sunEpochMs: f.sunEpochMs, day };
 }

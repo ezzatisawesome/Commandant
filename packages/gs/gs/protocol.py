@@ -270,6 +270,12 @@ FEED_VARIANTS = ("sim", "hw")
 FEED_QUIET_MS = 3000
 #: The frame key that carries the manifest gs holds to the consoles (absent: none).
 FEED_FRAME_KEY = "feed"
+#: The manifest's word that the battery PX4 reports is the run's own model, given to PX4 (AircraftSim flightlink
+#: px4_battery: a flight on no real packs, i.e. SITL): {"slot", "variant"}. Absent: PX4 reports its own battery.
+#: The console marks PX4's battery SIM from this alone, while it is not the real packs.
+FEED_PX4_BATTERY_KEY = "px4Battery"
+#: The frame key listing the MPPT node per declared slot (--mppts): a slot not listed has no MPPT.
+MPPT_NODES_FRAME_KEY = "mpptNodes"
 
 
 # --- the console's copy ---------------------------------------------------------------
@@ -362,6 +368,8 @@ def typescript() -> str:
         f"export const FEED_VARIANTS = {_js(list(FEED_VARIANTS))} as const;",
         f"export const FEED_QUIET_MS = {FEED_QUIET_MS};",
         f"export const FEED_FRAME_KEY = {_js(FEED_FRAME_KEY)};",
+        f"export const FEED_PX4_BATTERY_KEY = {_js(FEED_PX4_BATTERY_KEY)};",
+        f"export const MPPT_NODES_FRAME_KEY = {_js(MPPT_NODES_FRAME_KEY)};",
         "",
         f"export const MESSAGE_IDS: Record<string, number> = {_js(msg_ids)};",
         f"export const STREAM_CHOICES = {_js(list(STREAM_CHOICES))} as const;",

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 
 import { DEFAULT_VISIBLE, FIELD_CATALOG, DERIVED_KEYS } from "@/shell/displayConfig.store";
-import { itemSim, itemSourced, sourceOf, sourceText } from "@/shell/sources";
+import { itemSim, itemSourced, simSky, sourceOf, sourceText } from "@/shell/sources";
 import { readSrc } from "@/test/source";
 import type { TelemetryFrame } from "@/types/app";
 
@@ -63,7 +63,10 @@ describe("each displayed item from its real source", () => {
 
 	it("a real flight (no simulator feed) shows no feed item and every vehicle item", () => {
 		const f = frame({});
-		const feedItems = FIELD_CATALOG.filter((d) => sourceOf(d.key as string, f) !== "vehicle").map((d) => d.key);
+		const unsourced = FIELD_CATALOG.filter((d) => sourceOf(d.key as string, f) !== "vehicle").map((d) => d.key as string);
+		// No MPPT was declared to gs (the frame's mpptNodes is empty), so no MPPT slot has a source either.
+		const feedItems = unsourced.filter((k) => !k.startsWith("mppt"));
+		expect(unsourced.filter((k) => k.startsWith("mppt")).length).toBe(FIELD_CATALOG.filter((d) => (d.key as string).startsWith("mppt")).length);
 		expect(feedItems).toEqual(["genW", "loadW", "propW", "motorCurrent", "irradiance"]);
 		for (const key of DEFAULT_VISIBLE) expect(itemSourced(key, f), key).toBe(!feedItems.includes(key as never));
 		for (const key of DERIVED_KEYS) expect(itemSourced(key, f), key).toBe(key !== "sunEl");
@@ -82,5 +85,30 @@ describe("each displayed item from its real source", () => {
 	it("the strip and the sky ask the table, not the frame", () => {
 		expect(readSrc("shell", "TelemetryStrip.tsx")).toContain("if (!itemSourced(key, f)) return null;");
 		expect(readSrc("scene", "SkyLayer.tsx")).toContain('itemSourced("clouds", f)');
+	});
+});
+
+describe("the 3D sky follows the sim only while its run declares it", () => {
+	it("a run's sun time and daylight, then nothing once the manifest is gone", () => {
+		expect(simSky(frame({ feed: SITL, sunEpochMs: 5, daylight: 0.1 }))).toEqual({ sunEpochMs: 5, day: 0.1 });
+		// The run ended: the last values may still be on the frame, but nothing in this run produces them.
+		expect(simSky(frame({ sunEpochMs: 5, daylight: 0.1 }))).toBeNull();
+		expect(simSky(frame({ feed: NO_SOLAR, sunEpochMs: 5, daylight: 0.1 }))).toBeNull();
+	});
+});
+
+describe("the MPPTs gs was told about, and PX4's battery when the run gives it", () => {
+	it("an MPPT slot not declared shows nothing", () => {
+		const f = frame({ mpptNodes: [124] });
+		expect(itemSourced("mppt1OutW", f)).toBe(true);
+		expect(itemSourced("mppt2OutW", f)).toBe(false);
+		expect(itemSourced("mppt1OutW", frame({}))).toBe(false);
+	});
+	it("PX4's battery is SIM only when the manifest says the run gives PX4 its pack, and only while not the packs", () => {
+		const feed = { ...SITL!, px4Battery: { slot: "battery", variant: "sim" as const } };
+		expect(itemSim("batteryRemaining", frame({ feed, batterySource: "px4_instance0" }))).toBe(true);
+		expect(sourceText("voltage", frame({ feed, batterySource: "px4_instance0" }))).toContain("battery model");
+		expect(itemSim("batteryRemaining", frame({ feed, batterySource: "packs" }))).toBe(false);
+		expect(itemSim("batteryRemaining", frame({ feed: SITL, batterySource: "px4_instance0" }))).toBe(false);
 	});
 });

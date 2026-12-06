@@ -138,6 +138,17 @@ every key it needs (its one table, `console/src/shell/sources.ts`), and marks
 the `sim` ones SIM. The key sets and constants are protocol.py's, written to
 `protocol.gen.ts`.
 
+A manifest may also carry **`px4Battery`** (`{slot, variant}`,
+`FEED_PX4_BATTERY_KEY`): the run gives PX4 its battery (AircraftSim
+`flightlink.px4_battery`: a flight on no real packs, i.e. SITL), and this is the
+model that makes it. The console marks PX4's battery (`voltage`, `current`,
+`batteryRemaining`) SIM from that word alone, and only while `batterySource` is
+`"px4_instance0"` (never the real packs). The scene's sun time and daylight
+follow the feed only while `feed.fields` names them: when the run ends the 3D
+view returns to the real time and full day. Every frame carries
+**`mpptNodes`** (`MPPT_NODES_FRAME_KEY`), the MPPT node in each slot gs was told
+about (`--mppts`); a slot not listed shows nothing.
+
 **Link health is attributed per source.** Only MAVLink speaks for the vehicle:
 once any MAVLink vehicle has been seen, only MAVLink freshness sets
 `linkState` and `dataAgeMs`. (A single shared "last message" timestamp once

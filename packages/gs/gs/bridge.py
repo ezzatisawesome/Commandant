@@ -1189,6 +1189,12 @@ def feed_manifest(obj: Any, owned: frozenset[str]) -> dict[str, Any] | None:
     if not all(v is None or (isinstance(v, str) and len(v) <= _MANIFEST_TEXT_MAX)
                for v in head.values()):
         return None
+    px4_battery = obj.get(P.FEED_PX4_BATTERY_KEY)
+    if px4_battery is not None:
+        if not (isinstance(px4_battery, dict) and isinstance(px4_battery.get("slot"), str)
+                and 0 < len(px4_battery["slot"]) <= _MANIFEST_TEXT_MAX and px4_battery.get("variant") in P.FEED_VARIANTS):
+            return None
+        head[P.FEED_PX4_BATTERY_KEY] = {"slot": px4_battery["slot"], "variant": px4_battery["variant"]}
     return {**head, "fields": out}
 
 _MONO_EPOCH = time.monotonic()
@@ -4856,6 +4862,7 @@ class Bridge:
         state = self._link_state(mono, last)
         frame["type"] = "telemetry"
         frame["vehicleSource"] = self.vehicle_source
+        frame[P.MPPT_NODES_FRAME_KEY] = list(self.mppts)      # the declared slots: the only MPPTs shown
         frame["t"] = wall
         frame["upMs"] = mono - _MONO_ORIGIN_MS      # the clock a CLIENT should difference
         frame["linkState"] = state

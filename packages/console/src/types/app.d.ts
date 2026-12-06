@@ -61,7 +61,11 @@ export interface TelemetryFrame extends MpptFrame, PackFrame, RadioFrame {
     feed?: {
         run: string | null, rig: string | null, aircraft: string | null,
         fields: Record<string, { slot: string, variant: "sim" | "hw" }>,
+        /** The run gives PX4 its battery (gs FEED_PX4_BATTERY_KEY): the model that makes the pack PX4 reports. */
+        px4Battery?: { slot: string, variant: "sim" | "hw" },
     },
+    /** The MPPT node in each slot gs was told about (--mppts): slot n is entry n-1; no entry, no MPPT. */
+    mpptNodes?: number[],
     // Power decomposition (the sim's JSON feed): solar vs load vs propulsion.
     genW?: number,          // W     solar array output
     loadW?: number,         // W     total electrical load
