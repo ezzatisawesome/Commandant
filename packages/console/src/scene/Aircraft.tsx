@@ -18,7 +18,6 @@ import {
 	Geometry,
 	GeometryAttribute,
 	GeometryInstance,
-	HeadingPitchRoll,
 	Math as CesiumMath,
 	Matrix3,
 	Matrix4,
@@ -48,7 +47,7 @@ import { $eyeStation, $opsEdit } from "@/ops/ops.store";
 import { pushStatus } from "@/log/log.store";
 import { telemetryClient } from "@/link/telemetry";
 import { IS_VIEW } from "@/shell/envs";
-import { nodeTransformations } from "@/scene/modelAnimation";
+import { flightQuat, modelOrientation, nodeTransformations } from "@/scene/modelAnimation";
 import { MODEL_URL, loadModelMeta } from "@/scene/modelMeta.store";
 import { dimmed, overlayLight } from "@/scene/overlayLight";
 import { easedPose, startPoseEasing } from "@/scene/poseEase";
@@ -85,21 +84,11 @@ export default function Aircraft() {
 			return p ? Cartesian3.fromDegrees(p.lon, p.lat, p.alt) : undefined;
 		}, false);
 
-		// Reconciles the glTF's authoring axes with Cesium's body frame (heading, pitch, roll in deg).
-		const CORRECTION = HeadingPitchRoll.fromDegrees(0, 90, 180);
-		const correctionQuat = Quaternion.fromHeadingPitchRoll(CORRECTION);
-
-		// This source has pitch and roll about swapped axes for our frame, so they go into the swapped HPR slots. Model, triad and plane share this one builder.
-		function flightQuat(position: Cartesian3, f: { yaw?: number; pitch?: number; roll?: number }): Quaternion {
-			const hpr = new HeadingPitchRoll(f.yaw ?? 0, -(f.roll ?? 0), f.pitch ?? 0);
-			return Transforms.headingPitchRollQuaternion(position, hpr);
-		}
-
 		function currentOrientation(): Quaternion | undefined {
 			const p = easedPose();
 			if (!p) return undefined;
 			const position = Cartesian3.fromDegrees(p.lon, p.lat, p.alt);
-			return Quaternion.multiply(flightQuat(position, p), correctionQuat, new Quaternion());
+			return modelOrientation(position, p);
 		}
 
 		const orientationProp = new CallbackProperty(() => currentOrientation(), false);

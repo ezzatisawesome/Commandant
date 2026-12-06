@@ -6,8 +6,8 @@ import { computed } from "nanostores";
 
 import { $hudFrame } from "@/link/aircraft.store";
 import { $linkState, $commander } from "@/link/link.store";
-import { $cmdLogs, $localLines, $promptConfirm } from "@/commands/console.store";
-import { CONFIRM_TTL_MS, cancelConfirm, submit } from "@/commands/consoleSession";
+import { useTypedCommand } from "@/commands/outcome";
+import { ConfirmBox } from "@/commands/ConfirmBox";
 import { Button } from "@/shell/button";
 import { $missionItems, $vehicleMission, missionMatchesVehicle } from "@/mission/mission.store";
 import { $vehicleFence } from "@/geo/geo.store";
@@ -23,43 +23,17 @@ const MODES = ["hold", "mission", "posctl", "manual"];
 // A derived store, so the panel re-renders on arm/disarm rather than on every frame.
 const $armed = computed($hudFrame, (f) => f?.armed ?? false);
 
-/** What became of the last command this bar sent: gs's final answer, or why the console did not send it. */
-function useOutcome(id: string | null, refusedAt: number | null): { ok: boolean | null; text: string } | null {
-	const logs = useStore($cmdLogs);
-	const local = useStore($localLines);
-	if (id) {
-		const end = [...logs].reverse().find((c) => c.cmd === id && (c.phase === "final" || c.phase === "refused"));
-		if (!end) return logs.some((c) => c.cmd === id) ? { ok: null, text: "sent; waiting for PX4" } : { ok: null, text: "sending…" };
-		return { ok: end.phase === "final" && end.ok === true, text: end.text || (end.ok ? "accepted" : "refused") };
-	}
-	if (refusedAt !== null) {
-		const said = local.filter((l) => l.t >= refusedAt).pop();
-		if (said) return { ok: said.kind === "fail" ? false : true, text: said.text };
-	}
-	return null;
-}
-
 export function CommandBar() {
 	const armed = useStore($armed);
 	const linkState = useStore($linkState);
 	const commander = useStore($commander);
 	const missionItems = useStore($missionItems);
 	const params = useStore($params);
-	const confirm = useStore($promptConfirm);
-	const [lastId, setLastId] = useState<string | null>(null);
-	const [refusedAt, setRefusedAt] = useState<number | null>(null);
-	const [word, setWord] = useState("");
 	const [takeoffAlt, setTakeoffAlt] = useState(30);
-	const status = useOutcome(lastId, refusedAt);
+	const { status, send: sendTyped } = useTypedCommand();
 	const busy = status?.ok === null;
 
-	function send(text: string) {
-		const t = Date.now();
-		const id = submit(text);
-		setLastId(id);
-		setRefusedAt(id ? null : t);
-		setWord("");
-	}
+	const send = (text: string) => { sendTyped(text); };
 
 	// `false` means another GCS holds command; null/true is treated as in control.
 	const notCommander = commander === false;
@@ -81,21 +55,7 @@ export function CommandBar() {
 				<span className="text-[10px] uppercase tracking-wide text-white/40">Command</span>
 			</div>
 
-			{confirm ? (
-				// The console's confirmation, asked here too: the word is typed, never a second click.
-				<div role="alert" className="mb-1 rounded border border-red-500/40 bg-red-500/10 p-1.5 text-[10px] text-white/80">
-					<div><span className="font-semibold text-red-300">{confirm.title}.</span> {confirm.why}</div>
-					<div className="mt-1 flex items-center gap-1">
-						<input autoFocus value={word} onChange={(e) => setWord(e.target.value)} aria-label={`Type ${confirm.word} to confirm`}
-							onKeyDown={(e) => { if (e.key === "Enter") send(word); if (e.key === "Escape") cancelConfirm(); }}
-							placeholder={`type ${confirm.word}`}
-							className="h-6 min-w-0 flex-1 rounded border border-white/20 bg-transparent px-1.5 font-mono text-white" />
-						<Button size="sm" variant="destructive" className="h-6 px-2 text-[10px]" disabled={word !== confirm.word} onClick={() => send(word)}>Send</Button>
-						<Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => cancelConfirm()}>Cancel</Button>
-					</div>
-					<div className="mt-0.5 text-white/40">Lapses after {CONFIRM_TTL_MS / 1000} s; nothing has been sent.</div>
-				</div>
-			) : null}
+			<ConfirmBox onSend={send} />
 
 			<Button
 				variant={armed ? "destructive" : "default"}

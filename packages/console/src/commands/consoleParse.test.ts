@@ -186,7 +186,7 @@ describe("tracking and descriptions", () => {
 describe("tab completion", () => {
 	it("completes verbs, sub-verbs and param names", () => {
 		expect(complete("ar").text).toBe("arm ");
-		expect(complete("m").options).toEqual(["mode", "mission"]);
+		expect(complete("m").options).toEqual(["mode", "mppt", "mission"]);
 		expect(complete("param s").text).toBe("param set ");
 		const names = ["FW_AIRSPD_MAX", "FW_AIRSPD_MIN", "FW_AIRSPD_TRIM", "NAV_DLL_ACT"];
 		const c = complete("param set fw_airspd", names);
@@ -198,3 +198,42 @@ describe("tab completion", () => {
 		expect(complete("zz").text).toBe("zz");
 	});
 });
+
+describe("the Setup verbs: calibrate, actuator, mppt", () => {
+	const cmd = (t: string) => {
+		const p = parseCommand(t);
+		if (!p.ok) throw new Error(p.error);
+		return p;
+	};
+
+	it("calibrate names PX4's calibration, and cancel is its own command", () => {
+		expect(cmd("calibrate accel").action).toEqual({ kind: "command", name: "calibrate", args: { what: "accel" } });
+		expect(cmd("calibrate cancel").action).toEqual({ kind: "command", name: "calibrate_cancel", args: {} });
+		expect(describeAction(cmd("calibrate level").action)).toBe("MAV_CMD_PREFLIGHT_CALIBRATION (241) p5=2");
+		expect(parseCommand("calibrate compass").ok).toBe(false);
+	});
+
+	it("a motor test asks for PROPOFF; a servo test asks nothing (gs still refuses it armed)", () => {
+		const m = cmd("actuator motor 1 0.1 2");
+		expect(m.action).toEqual({ kind: "command", name: "actuator_test", args: { kind: "motor", n: 1, value: 0.1, seconds: 2 } });
+		expect(m.confirm?.word).toBe("PROPOFF");
+		expect(describeAction(m.action)).toBe("MAV_CMD_ACTUATOR_TEST (310) p1=0.1 p2=2 p5=1");
+		const s = cmd("actuator servo 6 -0.5");
+		expect(s.confirm ?? null).toBeNull();
+		expect(describeAction(s.action)).toBe("MAV_CMD_ACTUATOR_TEST (310) p1=-0.5 p2=3 p5=38");
+		expect(parseCommand("actuator motor 1 -0.2").ok).toBe(false);
+		expect(parseCommand("actuator servo 1 0 4").ok).toBe(false);
+	});
+
+	it("an MPPT output off asks OFF, a setpoint asks SET, output on asks nothing", () => {
+		expect(cmd("mppt 124 output off").confirm?.word).toBe("OFF");
+		expect(cmd("mppt 124 output on").confirm ?? null).toBeNull();
+		const v = cmd("mppt 124 vout_set 25.0");
+		expect(v.action).toEqual({ kind: "command", name: "mppt", args: { node: 124, field: "vout_set", value: 25 } });
+		expect(v.confirm?.word).toBe("SET");
+		expect(describeAction(v.action)).toBe("MAV_CMD_USER_1 (MPPT relay) (31010) p1=124 p2=2 p3=25");
+		expect(parseCommand("mppt 124 vmax 26").ok).toBe(false);
+		expect(parseCommand("mppt 300 output on").ok).toBe(false);
+	});
+});
+

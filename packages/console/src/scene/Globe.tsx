@@ -10,6 +10,11 @@ import { driveRendering } from "@/scene/driveRendering";
 import { applyQuality, QUALITY } from "@/scene/renderQuality";
 import { applyTouchCamera } from "@/scene/touchCamera";
 
+/** Cesium fetches Workers/Assets/Widgets from here (copied by scripts/copy-cesium.mjs): set before any Viewer. */
+export function ensureCesiumBase() {
+	(window as unknown as { CESIUM_BASE_URL: string }).CESIUM_BASE_URL = "/cesium";
+}
+
 // Generic Cesium globe: owns only the Viewer and container; domain layers add entities via $viewerStore.
 export default function Globe() {
 
@@ -18,7 +23,7 @@ export default function Globe() {
 		if ($viewerStore.get()) return;
 
 		// Cesium fetches Workers/Assets/Widgets from here (copied by scripts/copy-cesium.mjs). Set before creating the Viewer.
-		(window as unknown as { CESIUM_BASE_URL: string }).CESIUM_BASE_URL = "/cesium";
+		ensureCesiumBase();
 
 		// Tile-caching service worker: fast reloads and offline regions. Safe to call repeatedly.
 		if ("serviceWorker" in navigator) {

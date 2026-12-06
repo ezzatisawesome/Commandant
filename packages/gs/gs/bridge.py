@@ -275,6 +275,7 @@ from . import __version__  # noqa: E402
 from . import console as _console
 from . import endpoint as _endpoint
 from . import host as _host
+from . import mppt as _mppt
 from . import packs as _bms
 from . import protocol as P
 from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here)
@@ -397,11 +398,15 @@ _AGE_GROUPS = {
     "ACTUATOR_OUTPUT_STATUS": "actuators", "HIL_ACTUATOR_CONTROLS": "actuators",
     "SYS_STATUS": "health", "EKF_STATUS_REPORT": "ekf", "ESTIMATOR_STATUS": "ekf",
     "EXTENDED_SYS_STATE": "landed", "HOME_POSITION": "home",
+    "RC_CHANNELS": "rc", "SERVO_OUTPUT_RAW": "servo",
 }
 # EXTENDED_SYS_STATE.landed_state, named. 0 (undefined) is absent, not a guess.
 # gs ignored this message although PX4 streams it on the GCS link, so neither gs
 # nor the console could say whether the aircraft was in the air: a rehearsal
 # that guessed from relative altitude read EKF drift on the runway as flight.
+RC_RSSI_UNKNOWN = 255            # RC_CHANNELS.rssi: UINT8_MAX = not known
+RC_NO_VALUE = 65535              # RC_CHANNELS.chanN_raw: UINT16_MAX = unused
+SERVO_OUTPUTS = 16               # SERVO_OUTPUT_RAW servo1..16 (9..16 are MAVLink 2 extensions)
 GPS_SATS_UNKNOWN = 255           # GPS_RAW_INT.satellites_visible: UINT8_MAX = not known
 _LANDED_STATES = {1: "on_ground", 2: "in_air", 3: "takeoff", 4: "landing"}   # 0: absent, not a guess
 
@@ -416,6 +421,7 @@ CMD_IN_PROGRESS_MS = P.CMD_IN_PROGRESS_MS   # after MAV_RESULT_IN_PROGRESS, the 
 # this long they are owed echoes: never a verdict on the next command of that
 # number, and the first is told to the operator, whose console said "timeout"
 # about a vehicle that may well have acted.
+MPPT_SAID_MS = 2000              # a STATUSTEXT about an MPPT this recent is put beside its command's answer
 LATE_ACK_WINDOW_MS = 10000       # an ACK this long after a timeout is that command's echo
 # A mode command's ACK is not its verdict. MEASURED against PX4 1.16 SITL:
 # DO_SET_MODE to AUTO.MISSION with an unflyable plan ACKs MAV_RESULT_ACCEPTED,
@@ -691,6 +697,13 @@ _REQUESTED_IDS = {
 }
 
 
+# Commands PX4 relays to a device on the CAN bus (a pack, an MPPT): sent once (a resend only meets PX4 still busy
+# with the first), one in flight per relay (an ack names the command, not the device), each with its own wait
+# and its own words for the answer.
+# Each relay's module (packs.py, mppt.py) owns its ACK_WAIT_MS and its no_answer words; read at the time of use.
+_RELAYS = {P.MAV_CMD_PACK: (_bms, "pack"), P.MAV_CMD_MPPT: (_mppt, "MPPT")}
+
+
 def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
     """Map a WS command (docs/ws-contract.md) to (MAV_CMD, 7 params). gs refuses
     what it can prove wrong rather than forwarding it for PX4 to interpret."""
@@ -749,7 +762,43 @@ def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
         return M.MAV_CMD_SET_MESSAGE_INTERVAL, [float(msg_id), -1.0 if hz <= 0 else 1e6 / hz, 0, 0, 0, 0, 0]
     if name == "pack":           # one battery pack on, off or clear faults, through PX4's relay
         return _bms.command(args)
+    if name == "mppt":           # one MPPT setting, through PX4's relay
+        return _mppt.command(args)
+    if name == "calibrate":      # PX4's own calibration; its progress arrives as "[cal] ..." STATUSTEXT
+        what = args.get("what")
+        if what not in P.CALIBRATIONS:
+            raise ValueError(f"calibrate what? one of {', '.join(P.CALIBRATIONS)}, got {what!r}")
+        return M.MAV_CMD_PREFLIGHT_CALIBRATION, [float(v) for v in P.CALIBRATIONS[what]]
+    if name == "calibrate_cancel":
+        return M.MAV_CMD_PREFLIGHT_CALIBRATION, [0.0] * 7
+    if name == "actuator_test":  # one output, held at a value for a few seconds, then let go
+        kind, n, value = args.get("kind"), args.get("n"), args.get("value")
+        seconds = args.get("seconds", P.ACTUATOR_TEST_MAX_S)
+        if kind not in ("motor", "servo"):
+            raise ValueError(f"actuator_test kind must be motor or servo, got {kind!r}")
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= P.ACTUATOR_TEST_SLOTS:
+            raise ValueError(f"actuator_test needs {kind} 1..{P.ACTUATOR_TEST_SLOTS}, got {n!r}")
+        lo = 0.0 if kind == "motor" else -1.0
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= 1.0:
+            raise ValueError(f"actuator_test {kind} value must be {lo:g}..1, got {value!r}")
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds <= P.ACTUATOR_TEST_MAX_S:
+            raise ValueError(f"actuator_test seconds must be above 0 and at most {P.ACTUATOR_TEST_MAX_S:g}")
+        func = (P.ACTUATOR_FUNC_MOTOR1 if kind == "motor" else P.ACTUATOR_FUNC_SERVO1) + n - 1
+        return M.MAV_CMD_ACTUATOR_TEST, [float(value), float(seconds), 0, 0, float(func), 0, 0]
     raise ValueError(f"unknown command '{name}'")
+
+
+def armed_refusal(name: str, args: dict[str, Any], armed: bool | None) -> str | None:
+    """Why gs will not send this command now that the vehicle is armed (or might be), or None. A calibration
+    or an actuator test moves or disturbs what flies the aircraft; an MPPT output off cuts charge."""
+    if armed is False:
+        return None
+    state = "armed" if armed else "not known to be disarmed"
+    if name in P.DISARMED_ONLY:
+        return f"refused: the vehicle is {state}; {name.replace('_', ' ')} only while disarmed"
+    if name == "mppt" and _mppt.cuts_power(args):
+        return f"refused: the vehicle is {state}; an MPPT output goes off only while disarmed"
+    return None
 
 
 _RESULT_TEXT = {0: "accepted", 1: "temporarily rejected", 2: "denied", 3: "unsupported",
@@ -802,7 +851,7 @@ def pwm_pct(us: float) -> float:
 OUTPUT_MAP_CHANNELS = 16
 OUTPUT_MAP_SERVOS = 8
 SERVO_FUNC_FIRST = 201
-SURFACE_TYPES = {1: "left_aileron", 2: "right_aileron", 3: "elevator", 4: "rudder"}
+SURFACE_TYPES = P.SURFACE_TYPES
 HITL_PARAM = "SYS_HITL"          # PX4's own statement of which bank flies the aircraft
 OUTPUT_MAP_PARAMS = tuple(
     [f"{bank}{n}" for bank in ("HIL_ACT_FUNC", "PWM_MAIN_FUNC") for n in range(1, OUTPUT_MAP_CHANNELS + 1)]
@@ -810,51 +859,10 @@ OUTPUT_MAP_PARAMS = tuple(
 OUTPUT_MAP_RETRY_MS = 2000
 OUTPUT_MAP_TRIES = 10            # per vehicle boot: a param the vehicle lacks never answers
 
-# The solar MPPTs: PX4 re-sends each one's DroneCAN status as a DEBUG_FLOAT_ARRAY
-# named "MPPT", array_id = its node id, data[0] = the (append-only) layout version.
-# The Packet Digital solar MPPTs. PX4 reads each one's mppt::Stream off DroneCAN
-# and sends it as the standard DEBUG_FLOAT_ARRAY, name "MPPT", array_id = the
-# MPPT's DroneCAN node id, at the 1 Hz the MPPT speaks (mojave-px4
-# src/modules/mavlink/streams/MPPT_STATUS.hpp, whose data[] layout this is).
-# data[0] is the layout version; the layout is append-only, so a newer one still
-# reads here and an older one (or another sender's "MPPT") is refused.
-MPPT_ARRAY_NAME = "MPPT"
-MPPT_LAYOUT_VERSION = 1
-MPPT_SLOTS = 4
-# frame key suffix -> index in data[]: `mppt<slot><suffix>`. Faults is a bitmask:
-# 1 over-voltage, 2 under-voltage, 4 over-current, 8 over-temperature.
-MPPT_FIELDS = {"Faults": 1, "TempC": 2, "InV": 3, "InA": 4, "InW": 5, "OutV": 6, "OutA": 7, "OutW": 8}
-MPPT_KEYS = ("Node", *MPPT_FIELDS)
-DRONECAN_NODE_MAX = 127
-
-
-def parse_mppts(text: str) -> tuple[int, ...]:
-    """`--mppts 124,125`: the DroneCAN node id of the MPPT in each slot, in
-    slot order. Raises ValueError with the reason."""
-    try:
-        nodes = tuple(int(x) for x in text.replace(" ", "").split(",") if x)
-    except ValueError:
-        raise ValueError(f"--mppts {text!r}: a comma-separated list of DroneCAN node ids, "
-                         "e.g. --mppts 124,125") from None
-    if (len(nodes) > MPPT_SLOTS or len(set(nodes)) != len(nodes)
-            or not all(1 <= n <= DRONECAN_NODE_MAX for n in nodes)):
-        raise ValueError(f"--mppts {text!r}: up to {MPPT_SLOTS} different node ids, "
-                         f"each 1..{DRONECAN_NODE_MAX}")
-    return nodes
-
-
-# One MPPT as flat frame keys, `mppt<slot><suffix>`.
-#
-# A slot is the MPPT's position in the DECLARED list (`--mppts`), so the same
-# MPPT is the same slot on every run, whichever speaks first, is missing or
-# is added later. Slots used to be positions among the nodes heard so far, in
-# ascending id: a lower id speaking late moved every other MPPT's readings to
-# another slot mid-flight. Each slot is its own age group (`mppt<slot>`): one
-# MPPT going quiet must not be hidden by the other still talking.
-def mppt_frame(slot: int, node: int, values: dict[str, float]) -> dict[str, Any]:
-    """One MPPT as flat frame keys, `mppt<slot><suffix>`. The slot is its place
-    in the DECLARED list, so it never moves with who speaks first."""
-    return {f"mppt{slot}Node": node, **{f"mppt{slot}{k}": v for k, v in values.items()}}
+from .mppt import (  # noqa: E402,F401  (the MPPTs' status and commands: mppt.py)
+    DRONECAN_NODE_MAX, MPPT_ARRAY_NAME, MPPT_FIELDS, MPPT_KEYS, MPPT_LAYOUT_VERSION, MPPT_SLOTS, mppt_frame,
+    parse_mppts,
+)
 
 
 def surface_channels(omap: dict, prefix: str) -> dict:
@@ -1378,8 +1386,12 @@ class Bridge:
         self._pending_clients: dict[str, Any] = {}         # asyncio only: id -> the ws to answer
         # asyncio only: the pack command awaiting its ack, and when to stop
         # believing it is. PX4 relays one at a time, and acks carry no node.
-        self._pack_cmd: tuple[str, int] | None = None
-        self._pack_timed_out: str | None = None   # the pack command whose ack never came
+        # Per relay (_RELAYS): the command in flight and until when the next one is held; and the one whose
+        # ack never came (its late ack may still arrive, and would be taken for the next one's).
+        self._relay_cmd: dict[int, tuple[str, int]] = {}
+        self._relay_timed_out: dict[int, str] = {}
+        # PX4's last word about an MPPT (a DENIED reason), and when: put beside the command's answer.
+        self._mppt_said: tuple[str, int] | None = None
         self._commander: Any = None                        # asyncio only
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_link_state: str | None = None
@@ -1763,19 +1775,20 @@ class Bridge:
         for cid, e in list(self._pending.items()):
             waiting = e.get("in_progress_ms")       # IN_PROGRESS: no resends, a bounded wait
             # A pack command is sent once: PX4 answers a resend "busy" while the pack is still deciding.
-            pack = e["mav_cmd"] == _bms.MAV_CMD_PACK
+            relay = _RELAYS.get(e["mav_cmd"])
+            pack = relay is not None
             if waiting and now - waiting <= CMD_IN_PROGRESS_MS:
                 continue
-            if not waiting and now - e["last_send_ms"] < (_bms.ACK_WAIT_MS if pack else CMD_RETRY_MS):
+            if not waiting and now - e["last_send_ms"] < (relay[0].ACK_WAIT_MS if relay else CMD_RETRY_MS):
                 continue
             if waiting or e["tries"] >= (1 if pack else CMD_MAX_TRIES):
                 del self._pending[cid]
                 if pack:
                     # It went out and was never answered: its late ack may still
                     # come, and an ack names no pack (_emit_ack holds the next).
-                    self._pack_timed_out = cid
+                    self._relay_timed_out[e["mav_cmd"]] = cid
                 self._report(cid, ok=False, result=-1, text="timeout (in progress)" if waiting
-                             else _bms.no_answer(e["params"]) if pack else "timeout")
+                             else relay[0].no_answer(e["params"]) if relay else "timeout")
                 # One owed ACK, not one per send: a timeout usually means the
                 # ACKs were lost, and owing them all would eat the retry's replies.
                 self._ack_echoes[e["mav_cmd"]] = {"n": 1, "until": now + LATE_ACK_WINDOW_MS, "late": 1}
@@ -2855,6 +2868,29 @@ class Bridge:
         self.latest["sysHealthy"] = (en & msg.onboard_control_sensors_health) == en
         rem = msg.battery_remaining
         self.latest["batteryWarning"] = None if rem < 0 or rem >= 20 else ("critical" if rem < 10 else "low")
+        # The RC receiver as PX4 sees it: not present, present and healthy, or present and failing.
+        rc = M.MAV_SYS_STATUS_SENSOR_RC_RECEIVER
+        present = getattr(msg, "onboard_control_sensors_present", 0)   # a hand-built SYS_STATUS may lack it
+        self.latest["rcReceiver"] = (None if not present & rc
+                                     else "ok" if msg.onboard_control_sensors_health & rc else "fail")
+
+    def _fold_rc(self, now: int, msg: Any) -> None:
+        """RC_CHANNELS: what the receiver gives PX4, each channel in microseconds before any calibration (the
+        Setup page applies PX4's own). A channel beyond `chancount`, or UINT16_MAX, has no value: null."""
+        L = self.latest
+        L["rcCount"] = msg.chancount
+        L["rcRssi"] = None if msg.rssi == RC_RSSI_UNKNOWN else msg.rssi
+        for i in range(1, P.RC_CHANNELS_MAX + 1):
+            v = getattr(msg, f"chan{i}_raw", 0)
+            L[f"rc{i}"] = v if 0 < v < RC_NO_VALUE and i <= msg.chancount else None
+
+    def _fold_servo(self, now: int, msg: Any) -> None:
+        """SERVO_OUTPUT_RAW, port 0: what each output drives, in microseconds (0: not driven: null)."""
+        if getattr(msg, "port", 0) != 0:
+            return
+        for i in range(1, SERVO_OUTPUTS + 1):
+            v = getattr(msg, f"servo{i}_raw", 0) or 0
+            self.latest[f"servo{i}"] = v if v > 0 else None
 
     def _fold_wind(self, now: int, msg: Any) -> None:
         # EKF2's own wind estimate. wind_x/y are where the air moves TOWARD
@@ -2893,6 +2929,7 @@ class Bridge:
         "DEBUG_FLOAT_ARRAY": _fold_array, "SYS_STATUS": _fold_sys_status,
         "HIL_ACTUATOR_CONTROLS": lambda self, now, msg: self._fold_surfaces("HIL_ACTUATOR_CONTROLS", msg.controls),
         "ACTUATOR_OUTPUT_STATUS": lambda self, now, msg: self._fold_surfaces("ACTUATOR_OUTPUT_STATUS", msg.actuator),
+        "RC_CHANNELS": _fold_rc, "SERVO_OUTPUT_RAW": _fold_servo,
         "WIND_COV": _fold_wind, "GPS_RAW_INT": _fold_gps, "EXTENDED_SYS_STATE": _fold_landed,
         "EKF_STATUS_REPORT": _fold_ekf, "ESTIMATOR_STATUS": _fold_ekf, "HEARTBEAT": _fold_heartbeat,
     }
@@ -3069,6 +3106,8 @@ class Bridge:
         if self._mode_verify and severity <= M.MAV_SEVERITY_ERROR:
             for v in self._mode_verify.values():
                 v["reason"] = text
+        if "MPPT" in text and self._relay_cmd.get(P.MAV_CMD_MPPT):
+            self._mppt_said = (text, _mono_ms())     # why PX4 is about to deny the MPPT command in flight
         self._broadcast({"type": "statustext", "severity": severity, "text": text, **more, "t": _now_ms()})
 
     # --- the protocol state machines: lock released, because these transmit -------------
@@ -3200,8 +3239,8 @@ class Bridge:
                     if e["mav_cmd"] == msg.command and e["tries"] > 0:
                         e["swallowed"] = e.get("swallowed", 0) + 1
                         break
-                if msg.command == _bms.MAV_CMD_PACK:
-                    self._pack_cmd = None    # the late ack came: nothing more is owed
+                if msg.command in _RELAYS:
+                    self._relay_cmd.pop(msg.command, None)    # the late ack came: nothing more is owed
                 if echo.get("late"):
                     echo["late"] = 0
                     self._broadcast({
@@ -3235,6 +3274,11 @@ class Bridge:
             # The relay's ack also carries the pack's own answer and state.
             ok, text = _bms.ack_text(done["params"], msg.result, getattr(msg, "progress", 0) or 0,
                                      getattr(msg, "result_param2", 0) or 0)
+            self._report(cid, ok=ok, result=msg.result, text=text)
+        elif msg.command == P.MAV_CMD_MPPT:
+            # Confirmed only when the value the MPPT reports back is the value sent.
+            said = self._mppt_said[0] if self._mppt_said and now - self._mppt_said[1] < MPPT_SAID_MS else None
+            ok, text = _mppt.ack_text(done["params"], msg.result, getattr(msg, "result_param2", 0) or 0, said)
             self._report(cid, ok=ok, result=msg.result, text=text)
         else:
             self._report(cid, ok=ok, result=msg.result, text=result_text(msg.result))
@@ -3689,15 +3733,23 @@ class Bridge:
             except (ValueError, TypeError) as exc:
                 await self._refuse(ws, "ack", rid, str(exc))
                 return
-            if mav_cmd == _bms.MAV_CMD_PACK:
+            with self._lock:
+                armed = self.latest.get("armed")
+            why = armed_refusal(msg.get("name"), args, armed if isinstance(armed, bool) else None)
+            if why:
+                await self._refuse(ws, "ack", rid, why)
+                return
+            relay = _RELAYS.get(mav_cmd)
+            if relay is not None:
                 # A second one would meet PX4 busy, and its "busy" ack would be
-                # matched to the first (an ack names the command, not the pack).
-                if self._pack_cmd is not None and _mono_ms() < self._pack_cmd[1]:
-                    await self._refuse(ws, "ack", rid, "the previous pack command is still waiting "
+                # matched to the first (an ack names the command, not the device).
+                held = self._relay_cmd.get(mav_cmd)
+                if held is not None and _mono_ms() < held[1]:
+                    await self._refuse(ws, "ack", rid, f"the previous {relay[1]} command is still waiting "
                                        "for its answer, or for a late answer after it timed out; "
                                        "send this one after it")
                     return
-                self._pack_cmd = (rid, _mono_ms() + 2 * _bms.ACK_WAIT_MS)
+                self._relay_cmd[mav_cmd] = (rid, _mono_ms() + 2 * relay[0].ACK_WAIT_MS)
             self._pending_clients[rid] = ws     # where the eventual ack goes
             self._cmd_log(rid, "sent", {"mavCmd": mav_cmd, "params": params})
             self._cmd_queue.put({"id": rid, "mav_cmd": mav_cmd, "params": params, "told": True})
@@ -3777,6 +3829,16 @@ class Bridge:
                 await self._refuse(ws, "param_ack", rid, "not commander", result=None,
                                    name=msg.get("name"), value=msg.get("value"))
                 return
+            if msg.get(P.SETUP_WRITE_FLAG):
+                # A Setup write (a calibration's result, the radio map, the mode table) changes what flies
+                # the aircraft from under the pilot: only on the ground. Not known disarmed is armed here.
+                with self._lock:
+                    armed = self.latest.get("armed")
+                if armed is not False:
+                    await self._refuse(ws, "param_ack", rid, "refused: the vehicle is "
+                                       f"{'armed' if armed else 'not known to be disarmed'}; setup writes only while "
+                                       "disarmed", result=None, name=msg.get("name"), value=msg.get("value"))
+                    return
             if rid is not None:     # never filed under None: two id-less sets would cross-deliver
                 self._pending_clients[rid] = ws
                 if isinstance(rid, str):
@@ -3854,13 +3916,16 @@ class Bridge:
         final = event.get("final", True)
         self._cmd_log(event["id"], "final" if final else "interim",
                       {k: event[k] for k in ("ok", "result", "text")})
-        if self._pack_cmd is not None and self._pack_cmd[0] == event["id"] and event.get("final", True):
+        mav = next((m for m, held in self._relay_cmd.items() if held[0] == event["id"]), None)
+        if mav is not None and event.get("final", True):
             # A real timeout (sent, never answered) holds the next pack command
             # until its late ack arrives or LATE_ACK_WINDOW_MS passes; any other
             # end (answered, never sent, refused) releases it now.
-            late = self._pack_timed_out == event["id"]
-            self._pack_cmd = (event["id"], _mono_ms() + LATE_ACK_WINDOW_MS) if late else None
-            self._pack_timed_out = None
+            late = self._relay_timed_out.pop(mav, None) == event["id"]
+            if late:
+                self._relay_cmd[mav] = (event["id"], _mono_ms() + LATE_ACK_WINDOW_MS)
+            else:
+                del self._relay_cmd[mav]
         practice = self._practice_cmds.get(event["id"])
         if practice is None:
             self._spawn(self._deliver_ack(event))

@@ -526,7 +526,7 @@ def test_a_pack_command_goes_out_once_and_its_ack_comes_back_in_words(ports):
 
     run_ws(bridge, ports, scenario, settle=0.4, stop=stop)
     assert seen == [(42.0, 1.0, 0)]
-    assert bridge._pack_cmd is None
+    assert 31011 not in bridge._relay_cmd
 
 
 def test_a_pack_command_with_no_answer_is_not_resent_and_holds_the_next_back(ports, monkeypatch):

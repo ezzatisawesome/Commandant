@@ -8,7 +8,7 @@ import { $commander, $gsReachable } from "@/link/link.store";
 import { refreshScripts, runner, saveSession, startScript } from "@/commands/consoleSession";
 import type { LineState } from "@/commands/runner";
 import { Button } from "@/shell/button";
-import { CAPTION, SMALL_BTN } from "@/log/Line";
+import { CAPTION, SMALL_BTN } from "@/shell/ui";
 
 const MARK: Record<LineState, string> = { done: "✓", confirm: "!", failed: "✗", running: "…", pending: " " };
 const MARK_TONE: Record<LineState, string> = { done: "text-emerald-400", confirm: "text-yellow-400", failed: "text-red-400", running: "text-sky-400", pending: "text-white/30" };

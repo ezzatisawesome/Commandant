@@ -1,6 +1,6 @@
 import { JulianDate, SkyBox } from "cesium";
 import { v4 as uuidv4 } from "uuid";
-import { PACK_ACK_WAIT_MS } from "@/link/protocol.gen";
+import { MPPT_ACK_WAIT_MS, PACK_ACK_WAIT_MS, SETUP_WRITE_FLAG } from "@/link/protocol.gen";
 
 import type {
 	AckMessage,
@@ -59,6 +59,12 @@ const COMMAND_TIMEOUT_MS = 5000;
 const COMMAND_IN_PROGRESS_TIMEOUT_MS = 20000;
 // gs sends a pack command once and waits PACK_ACK_WAIT_MS for the pack's answer; the console waits longer, to hear gs say so.
 const PACK_COMMAND_TIMEOUT_MS = PACK_ACK_WAIT_MS + 3000;
+// The same for an MPPT setting (gs mppt.py ACK_WAIT_MS).
+const MPPT_COMMAND_TIMEOUT_MS = MPPT_ACK_WAIT_MS + 3000;
+/** How long the console waits for a command's answer: a relay waits for its device, the rest for PX4. */
+function commandTimeoutMs(name: unknown): number {
+	return name === "pack" ? PACK_COMMAND_TIMEOUT_MS : name === "mppt" ? MPPT_COMMAND_TIMEOUT_MS : COMMAND_TIMEOUT_MS;
+}
 const PARAM_TIMEOUT_MS = 8000;
 // A plan transfer's leash is on SILENCE, not the whole transfer: every
 // mission_progress re-arms it. A fixed total said "timeout" on a long plan over
@@ -432,7 +438,7 @@ export class TelemetryClient {
 
 	/** Send a command and resolve with its ack; "not commander" is ok:false, not a throw. */
 	sendCommand(name: CommandName, args: Record<string, unknown> = {}): Promise<AckMessage> {
-		return this.ask(this.pending, COMMAND_TIMEOUT_MS, (id) => ({ type: "command", id, name, args }));
+		return this.ask(this.pending, commandTimeoutMs(name), (id) => ({ type: "command", id, name, args }));
 	}
 
 	private resolveAck(ack: AckMessage) {
@@ -511,9 +517,11 @@ export class TelemetryClient {
 	}
 
 	/** Write one parameter and resolve with its param_ack (ok:false when gs rejects). */
-	setParam(name: string, value: number, ptype?: number): Promise<ParamAckMessage> {
+	/** Write one param; gs answers only once the board's echo matches. `setup`: a Setup write, which gs
+	 *  refuses unless the vehicle is known to be disarmed. */
+	setParam(name: string, value: number, ptype?: number, opts: { setup?: boolean } = {}): Promise<ParamAckMessage> {
 		return this.ask(this.pendingParams, PARAM_TIMEOUT_MS,
-			(id) => ({ type: "param_set", id, name, value, ptype }));
+			(id) => ({ type: "param_set", id, name, value, ptype, ...(opts.setup ? { [SETUP_WRITE_FLAG]: true } : {}) }));
 	}
 
 	/**
@@ -609,8 +617,7 @@ export class TelemetryClient {
 		switch (msg.type) {
 			case "command":
 			case "command_raw": {
-				const pack = msg.type === "command" && msg.name === "pack";
-				return this.ask(this.pending, pack ? PACK_COMMAND_TIMEOUT_MS : COMMAND_TIMEOUT_MS, body,
+				return this.ask(this.pending, commandTimeoutMs(msg.name), body,
 					{ ...opts, finish: (a) => { this.noteRefusal(a); return { ok: a.ok, text: a.text, result: a.result }; } });
 			}
 			case "param_set":

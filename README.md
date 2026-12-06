@@ -266,7 +266,7 @@ packages/
                        #   protocol.py (what gs and the console share; writes the console's copy),
                        #   mission.py and params.py (the plans and params on the wire), packs.py, practice.py, ...
   console/src/         # the UI, one folder per feature, each test beside its code
-    app/               #   routes: / (→ /flight); (gcs)/ flight and console share one shell
+    app/               #   routes: / (→ /flight); (gcs)/ flight, console and setup share one shell
     shell/             #   the shell: the one connection, top bar, telemetry strip, dock
     link/              #   the WebSocket client of gs, the frame stores, protocol.gen.ts
     log/  commands/    #   the one log; the one command path, the console page, the command bar
@@ -274,6 +274,7 @@ packages/
     mission/ geo/      #   the plan and its editing; the geofence and rally points
     params/ packs/     #   the parameter editor and the airframe viewer; battery packs
     ops/               #   crew, practice faults, the drill timeline
+    setup/             #   sensors, radio, flight modes, actuators (and the 3D surface view), MPPTs
   console/public/
     models/            #   solar-airplane.glb: Commandant's own model of the aircraft
     cesium/            #   Cesium runtime assets (generated, gitignored)

@@ -1,0 +1,197 @@
+"""The Setup page's commands as gs sends them, and what gs refuses: a calibration and an actuator test only while
+disarmed, an MPPT output off only while disarmed, a Setup param write only while disarmed, one MPPT request in
+flight, and an MPPT setting counted done only when the MPPT reports back the value sent."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from pymavlink.dialects.v20 import common as m
+
+import gs.bridge as B
+from gs import mppt
+from gs import protocol as P
+
+from _helpers import RecordingConn, msg as _msg, stub_bridge
+
+
+# --- what goes out -----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("what,params", [
+    ("gyro", [1, 0, 0, 0, 0, 0, 0]), ("mag", [0, 1, 0, 0, 0, 0, 0]), ("accel", [0, 0, 0, 0, 1, 0, 0]),
+    ("level", [0, 0, 0, 0, 2, 0, 0]), ("airspeed", [0, 0, 0, 0, 0, 2, 0]),
+])
+def test_each_calibration_is_px4s_preflight_calibration(what, params):
+    assert B.build_command("calibrate", {"what": what}) == (241, [float(p) for p in params])
+
+
+def test_cancelling_a_calibration_is_all_zeros_and_an_unknown_one_is_refused():
+    assert B.build_command("calibrate_cancel", {}) == (241, [0.0] * 7)
+    with pytest.raises(ValueError, match="calibrate what"):
+        B.build_command("calibrate", {"what": "compass_motor"})
+
+
+@pytest.mark.parametrize("kind,n,func", [("motor", 1, 1), ("motor", 8, 8), ("servo", 1, 33), ("servo", 6, 38)])
+def test_an_actuator_test_names_the_mavlink_output_function(kind, n, func):
+    cmd, p = B.build_command("actuator_test", {"kind": kind, "n": n, "value": 0.5, "seconds": 2})
+    assert (cmd, p) == (310, [0.5, 2.0, 0, 0, float(func), 0, 0])
+
+
+@pytest.mark.parametrize("args,why", [
+    ({"kind": "motor", "n": 1, "value": -0.5}, "motor value must be 0..1"),
+    ({"kind": "servo", "n": 1, "value": 1.5}, "servo value must be -1..1"),
+    ({"kind": "servo", "n": 9, "value": 0}, "servo 1..8"),
+    ({"kind": "servo", "n": 1, "value": 0, "seconds": 4}, "seconds must be above 0 and at most 3"),
+    ({"kind": "esc", "n": 1, "value": 0}, "kind must be motor or servo"),
+])
+def test_an_actuator_test_gs_can_prove_wrong_is_refused(args, why):
+    with pytest.raises(ValueError, match=why):
+        B.build_command("actuator_test", args)
+
+
+@pytest.mark.parametrize("name,args", [
+    ("calibrate", {"what": "accel"}), ("calibrate_cancel", {}),
+    ("actuator_test", {"kind": "servo", "n": 1, "value": 0}),
+    ("mppt", {"node": 124, "field": "output", "value": 0}),
+])
+def test_what_moves_or_cuts_power_is_refused_unless_known_disarmed(name, args):
+    assert B.armed_refusal(name, args, False) is None
+    assert "armed" in B.armed_refusal(name, args, True)
+    assert "not known to be disarmed" in B.armed_refusal(name, args, None)
+
+
+def test_flying_commands_and_mppt_setpoints_are_not_held_to_disarmed():
+    assert B.armed_refusal("rtl", {}, True) is None
+    assert B.armed_refusal("mppt", {"node": 124, "field": "vout_set", "value": 25.0}, True) is None
+    assert B.armed_refusal("mppt", {"node": 124, "field": "output", "value": 1}, True) is None
+
+
+# --- the MPPTs ---------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("field,value,code", [("output", 1, 1), ("vout_set", 25.0, 2), ("dcdc_en", 0, 3),
+                                              ("algorithm", 3, 4), ("cvt_set", 24.5, 5)])
+def test_an_mppt_command_is_the_relays_user_1(field, value, code):
+    assert B.build_command("mppt", {"node": 124, "field": field, "value": value}) == \
+        (31010, [124.0, float(code), float(value), 0, 0, 0, 0])
+
+
+@pytest.mark.parametrize("args,why", [
+    ({"node": 0, "field": "output", "value": 1}, "node id 1..127"),
+    ({"node": 124, "field": "vmax", "value": 1}, "field must be one of"),
+    ({"node": 124, "field": "output", "value": 2}, "1 \\(on\\) or 0 \\(off\\)"),
+    ({"node": 124, "field": "algorithm", "value": 1}, "algorithm must be one of 0, 2, 3"),
+    ({"node": 124, "field": "vout_set", "value": float("nan")}, "finite number"),
+])
+def test_an_mppt_command_gs_can_prove_wrong_is_refused(args, why):
+    with pytest.raises(ValueError, match=why):
+        B.build_command("mppt", args)
+
+
+def test_an_mppt_setting_is_confirmed_only_by_the_value_it_reports_back():
+    p = [124.0, 2.0, 25.0, 0, 0, 0, 0]
+    assert mppt.ack_text(p, 0, 25000) == (True, "MPPT 124 vout_set = 25 V: confirmed, the MPPT reports 25")
+    ok, text = mppt.ack_text(p, 0, 24800)
+    assert not ok and "PX4 accepted it but the MPPT reports 24.8 (24800), not 25 (25000)" in text
+
+
+def test_px4s_denial_is_said_with_its_own_words():
+    ok, text = mppt.ack_text([124.0, 2.0, 26.0, 0, 0, 0, 0], 2, 0, "MPPT 124: vout_set 26.0 above UAVCAN_MPPT_VMAX 25.2")
+    assert not ok
+    assert text.startswith("MPPT 124 vout_set = 26 V: PX4 denied it")
+    assert text.endswith("PX4 said: MPPT 124: vout_set 26.0 above UAVCAN_MPPT_VMAX 25.2")
+    assert mppt.ack_text([124.0, 1.0, 1.0, 0, 0, 0, 0], 4, 0)[1].endswith(
+        "the MPPT did not answer (a wrong node id, or the MPPT is off the bus)")
+
+
+def _mppt_px4(acks, seen):
+    """A fake PX4 that answers each USER_1 with the next (result, result_param2), or not at all."""
+    def on_msg(px4, got):
+        if got.get_type() == "COMMAND_LONG" and got.command == P.MAV_CMD_MPPT:
+            seen.append((got.param1, got.param2, got.param3, got.confirmation))
+            if acks:
+                result, value = acks.pop(0)
+                px4.mav.command_ack_send(got.command, result, 1, value, 255, 0)
+    return on_msg
+
+
+def test_an_mppt_command_goes_out_once_and_is_judged_by_its_readback(ports, monkeypatch):
+    from _helpers import ack_for, claim, run_ws, send, start_px4, ws_bridge
+    monkeypatch.setattr(mppt, "ACK_WAIT_MS", 800)
+    seen = []
+    bridge = ws_bridge(ports)
+    stop = start_px4(ports["mav"], _mppt_px4([(0, 25000), (0, 24000)], seen))
+
+    async def scenario(ws):
+        assert (await claim(ws))["ok"] is True
+        await asyncio.sleep(0.4)          # a heartbeat says disarmed
+        await send(ws, type="command", id="m1", name="mppt", args={"node": 124, "field": "vout_set", "value": 25.0})
+        # One MPPT request at a time: the second is refused while the first waits.
+        await send(ws, type="command", id="m2", name="mppt", args={"node": 125, "field": "vout_set", "value": 25.0})
+        held = await ack_for(ws, "m2", "ack", tries=200)
+        assert held["ok"] is False and held["text"].startswith("the previous MPPT command is still waiting")
+        ok = await ack_for(ws, "m1", "ack", tries=200)
+        assert (ok["ok"], ok["text"]) == (True, "MPPT 124 vout_set = 25 V: confirmed, the MPPT reports 25")
+        await send(ws, type="command", id="m3", name="mppt", args={"node": 124, "field": "cvt_set", "value": 25.0})
+        bad = await ack_for(ws, "m3", "ack", tries=200)
+        assert bad["ok"] is False and "reports 24 (24000), not 25 (25000)" in bad["text"]
+
+    run_ws(bridge, ports, scenario, settle=0.4, stop=stop)
+    assert [s[:3] for s in seen] == [(124.0, 2.0, 25.0), (124.0, 5.0, 25.0)]
+    assert all(s[3] == 0 for s in seen)      # sent once each, never resent
+
+
+def test_a_calibration_is_refused_while_armed_and_never_reaches_px4(ports):
+    from _helpers import ack_for, claim, run_ws, send, start_px4, ws_bridge
+    seen = []
+    bridge = ws_bridge(ports)
+    stop = start_px4(ports["mav"], lambda px4, got: seen.append(got.get_type()) if got.get_type() == "COMMAND_LONG"
+                     and got.command == 241 else None, base_mode=m.MAV_MODE_FLAG_SAFETY_ARMED)
+
+    async def scenario(ws):
+        assert (await claim(ws))["ok"] is True
+        await asyncio.sleep(0.4)
+        await send(ws, type="command", id="c1", name="calibrate", args={"what": "accel"})
+        ack = await ack_for(ws, "c1", "ack", tries=200)
+        assert (ack["ok"], ack["text"]) == (False, "refused: the vehicle is armed; calibrate only while disarmed")
+        await send(ws, type="param_set", id="p1", name="RC1_MIN", value=1000, ptype=9, setup=True)
+        pa = await ack_for(ws, "p1", "param_ack", tries=200)
+        assert pa["ok"] is False and pa["text"].startswith("refused: the vehicle is armed; setup writes")
+
+    run_ws(bridge, ports, scenario, settle=0.4, stop=stop)
+    assert seen == []
+
+
+def test_a_console_without_command_cannot_calibrate_or_set_an_mppt(ports):
+    from _helpers import ack_for, run_ws, send, ws_bridge
+
+    async def scenario(ws):
+        for i, (name, args) in enumerate([("calibrate", {"what": "gyro"}),
+                                          ("mppt", {"node": 124, "field": "output", "value": 1}),
+                                          ("actuator_test", {"kind": "servo", "n": 1, "value": 0})]):
+            await send(ws, type="command", id=f"x{i}", name=name, args=args)
+            ack = await ack_for(ws, f"x{i}", "ack", tries=200)
+            assert (ack["ok"], ack["text"]) == (False, "not commander")
+
+    run_ws(ws_bridge(ports), ports, scenario)
+
+
+# --- the radio, in the frame -------------------------------------------------------------------------------
+def test_rc_channels_reach_the_frame_raw_with_no_value_as_null():
+    b = stub_bridge()
+    conn = RecordingConn()
+    chans = {f"chan{i}_raw": 0 for i in range(1, 19)}
+    chans.update(chan1_raw=1500, chan2_raw=1000, chan3_raw=2000, chan4_raw=65535)
+    b._on_mav(conn, _msg("RC_CHANNELS", chancount=3, rssi=200, **chans))
+    L = b.latest
+    assert (L["rcCount"], L["rcRssi"], L["rc1"], L["rc2"], L["rc3"], L["rc4"]) == (3, 200, 1500, 1000, 2000, None)
+    b._on_mav(conn, _msg("RC_CHANNELS", chancount=0, rssi=255, **{f"chan{i}_raw": 0 for i in range(1, 19)}))
+    assert (b.latest["rcCount"], b.latest["rcRssi"], b.latest["rc1"]) == (0, None, None)
+
+
+def test_the_rc_receiver_as_px4_sees_it():
+    b = stub_bridge()
+    conn = RecordingConn()
+    rc = m.MAV_SYS_STATUS_SENSOR_RC_RECEIVER
+    for present, health, said in ((0, 0, None), (rc, rc, "ok"), (rc, 0, "fail")):
+        b._on_mav(conn, _msg("SYS_STATUS", onboard_control_sensors_present=present, onboard_control_sensors_enabled=0,
+                             onboard_control_sensors_health=health, battery_remaining=-1))
+        assert b.latest["rcReceiver"] == said

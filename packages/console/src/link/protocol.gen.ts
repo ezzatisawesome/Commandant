@@ -13,7 +13,7 @@ export const STICK_MODES: Record<number, string> = {"1": "MANUAL", "2": "ALTCTL"
 
 export const FORCE_ARM_MAGIC = 21196;
 /** The MAV_CMD each named gs command goes out as. */
-export const COMMANDS = {"arm": 400, "disarm": 400, "set_mode": 176, "hold": 176, "takeoff": 22, "land": 21, "rtl": 20, "reposition": 192, "set_message_interval": 511, "pack": 31011} as const;
+export const COMMANDS = {"arm": 400, "disarm": 400, "set_mode": 176, "hold": 176, "takeoff": 22, "land": 21, "rtl": 20, "reposition": 192, "set_message_interval": 511, "pack": 31011, "mppt": 31010, "calibrate": 241, "calibrate_cancel": 241, "actuator_test": 310} as const;
 export type CommandName = keyof typeof COMMANDS;
 export const CMD_IN_PROGRESS_MS = 15000;
 
@@ -21,7 +21,36 @@ export const MAV_CMD_PACK = 31011;
 export const PACK_ACTIONS = {"off": 0, "on": 1, "clear": 2} as const;
 export const PACK_ACK_WAIT_MS = 6000;
 export const PACK_SILENT_MS = 5000;
-export const RAW_NOT_ALLOWED: Record<number, string> = {"31011": "pack", "511": "stream"};
+export const RAW_NOT_ALLOWED: Record<number, string> = {"31011": "pack", "31010": "mppt", "511": "stream", "241": "calibrate", "310": "actuator test"};
+
+export const MAV_CMD_MPPT = 31010;
+export const MPPT_FIELDS = {"output": 1, "vout_set": 2, "dcdc_en": 3, "algorithm": 4, "cvt_set": 5} as const;
+export const MPPT_UNITS: Record<string, string> = {"output": "", "vout_set": "V", "dcdc_en": "", "algorithm": "", "cvt_set": "V"};
+export const MPPT_ALGORITHMS: Record<number, string> = {"0": "perturb and observe", "2": "constant-voltage test (holds cvt_set)", "3": "adaptive"};
+export const MPPT_VALUE_SCALE = 1000;
+export const MPPT_VMAX_PARAM = "UAVCAN_MPPT_VMAX";
+export const MPPT_ACK_WAIT_MS = 6000;
+
+export const CALIBRATIONS = {"gyro": [1, 0, 0, 0, 0, 0, 0], "mag": [0, 1, 0, 0, 0, 0, 0], "accel": [0, 0, 0, 0, 1, 0, 0], "level": [0, 0, 0, 0, 2, 0, 0], "airspeed": [0, 0, 0, 0, 0, 2, 0]} as const;
+export const CAL_PREFIX = "[cal] ";
+export const CAL_SILENCE_MS = 30000;
+export const ACTUATOR_TEST_MAX_S = 3.0;
+export const OUTPUT_FUNC_MOTOR1 = 101;
+export const OUTPUT_FUNC_SERVO1 = 201;
+export const ACTUATOR_TEST_SLOTS = 8;
+export const ACTUATOR_FUNC_MOTOR1 = 1;
+export const ACTUATOR_FUNC_SERVO1 = 33;
+export const DISARMED_ONLY = ["calibrate", "calibrate_cancel", "actuator_test"] as const;
+export const SURFACE_TYPES: Record<number, string> = {"1": "left_aileron", "2": "right_aileron", "3": "elevator", "4": "rudder"};
+export const RC_CHANNELS_MAX = 18;
+export const RC_MAP = {"roll": "RC_MAP_ROLL", "pitch": "RC_MAP_PITCH", "yaw": "RC_MAP_YAW", "throttle": "RC_MAP_THROTTLE", "mode": "RC_MAP_FLTMODE", "return": "RC_MAP_RETURN_SW", "kill": "RC_MAP_KILL_SW", "arm": "RC_MAP_ARM_SW"} as const;
+export const FLTMODE_SLOTS = 6;
+export const FLTMODE_PARAM = "COM_FLTMODE";
+export const FLIGHT_MODE_GROUPS: Record<string, Record<number, string>> = {"Manual": {"0": "Manual", "8": "Stabilized", "6": "Acro"}, "Assisted": {"1": "Altitude", "2": "Position"}, "Auto": {"3": "Mission", "4": "Hold", "5": "Return", "10": "Takeoff", "11": "Land"}};
+export const RC_IN_MODE_PARAM = "COM_RC_IN_MODE";
+export const RC_IN_MODES: Record<number, string> = {"0": "RC transmitter only", "1": "joystick (MAVLink) only", "2": "RC and joystick, with fallback", "3": "RC or joystick, whichever came first", "4": "stick input disabled"};
+export const SETUP_WRITE_FLAG = "setup";
+export const BOARD_OWNED_PATTERN = new RegExp("^(RC\\d+_(MIN|MAX|TRIM|REV|DZ)|CAL_\\w+|SENS_BOARD_[XYZ]_OFF)$");
 
 export const FENCE_POLYGON_MIN_VERTICES = 3;
 
@@ -32,5 +61,5 @@ export const FAULT_KINDS = {"gust": {"route": "sim", "params": {"speedMps": {"de
 
 export const MESSAGE_IDS: Record<string, number> = {"HEARTBEAT": 0, "SYS_STATUS": 1, "SYSTEM_TIME": 2, "GPS_RAW_INT": 24, "GPS_STATUS": 25, "SCALED_IMU": 26, "RAW_IMU": 27, "SCALED_PRESSURE": 29, "ATTITUDE": 30, "ATTITUDE_QUATERNION": 31, "LOCAL_POSITION_NED": 32, "GLOBAL_POSITION_INT": 33, "SERVO_OUTPUT_RAW": 36, "MISSION_CURRENT": 42, "NAV_CONTROLLER_OUTPUT": 62, "RC_CHANNELS": 65, "VFR_HUD": 74, "ATTITUDE_TARGET": 83, "POSITION_TARGET_LOCAL_NED": 85, "POSITION_TARGET_GLOBAL_INT": 87, "HIL_ACTUATOR_CONTROLS": 93, "HIGHRES_IMU": 105, "TIMESYNC": 111, "ALTITUDE": 141, "BATTERY_STATUS": 147, "ESTIMATOR_STATUS": 230, "WIND_COV": 231, "VIBRATION": 241, "HOME_POSITION": 242, "EXTENDED_SYS_STATE": 245, "STATUSTEXT": 253, "ESC_INFO": 290, "ESC_STATUS": 291, "ODOMETRY": 331, "DEBUG_FLOAT_ARRAY": 350, "ACTUATOR_OUTPUT_STATUS": 375};
 export const STREAM_CHOICES = ["ATTITUDE", "GLOBAL_POSITION_INT", "VFR_HUD", "POSITION_TARGET_GLOBAL_INT", "BATTERY_STATUS", "ACTUATOR_OUTPUT_STATUS"] as const;
-export const MAV_CMD_NAMES: Record<number, string> = {"16": "MAV_CMD_NAV_WAYPOINT", "17": "MAV_CMD_NAV_LOITER_UNLIM", "20": "MAV_CMD_NAV_RETURN_TO_LAUNCH", "21": "MAV_CMD_NAV_LAND", "22": "MAV_CMD_NAV_TAKEOFF", "176": "MAV_CMD_DO_SET_MODE", "178": "MAV_CMD_DO_CHANGE_SPEED", "192": "MAV_CMD_DO_REPOSITION", "400": "MAV_CMD_COMPONENT_ARM_DISARM", "420": "MAV_CMD_INJECT_FAILURE", "511": "MAV_CMD_SET_MESSAGE_INTERVAL", "512": "MAV_CMD_REQUEST_MESSAGE", "520": "MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES", "246": "MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN", "31011": "MAV_CMD_USER_2 (pack relay)"};
+export const MAV_CMD_NAMES: Record<number, string> = {"16": "MAV_CMD_NAV_WAYPOINT", "17": "MAV_CMD_NAV_LOITER_UNLIM", "20": "MAV_CMD_NAV_RETURN_TO_LAUNCH", "21": "MAV_CMD_NAV_LAND", "22": "MAV_CMD_NAV_TAKEOFF", "176": "MAV_CMD_DO_SET_MODE", "178": "MAV_CMD_DO_CHANGE_SPEED", "192": "MAV_CMD_DO_REPOSITION", "400": "MAV_CMD_COMPONENT_ARM_DISARM", "420": "MAV_CMD_INJECT_FAILURE", "511": "MAV_CMD_SET_MESSAGE_INTERVAL", "512": "MAV_CMD_REQUEST_MESSAGE", "520": "MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES", "246": "MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN", "241": "MAV_CMD_PREFLIGHT_CALIBRATION", "310": "MAV_CMD_ACTUATOR_TEST", "31011": "MAV_CMD_USER_2 (pack relay)", "31010": "MAV_CMD_USER_1 (MPPT relay)"};
 export const MAV_RESULT_NAMES: Record<number, string> = {"0": "ACCEPTED", "1": "TEMPORARILY_REJECTED", "2": "DENIED", "3": "UNSUPPORTED", "4": "FAILED", "5": "IN_PROGRESS", "7": "COMMAND_LONG_ONLY", "8": "COMMAND_INT_ONLY", "6": "CANCELLED"};

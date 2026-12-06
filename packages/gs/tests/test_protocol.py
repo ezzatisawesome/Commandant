@@ -19,7 +19,9 @@ def test_every_mode_word_round_trips_through_the_decoder():
 def test_the_named_commands_go_out_as_the_table_says():
     args = {"arm": {}, "disarm": {}, "set_mode": {"main": 4, "sub": 3}, "hold": {},
             "takeoff": {"alt": 20}, "land": {}, "rtl": {}, "reposition": {"lat": 1, "lon": 2},
-            "set_message_interval": {"msgId": 30, "hz": 5}, "pack": {"node": 40, "action": "on"}}
+            "set_message_interval": {"msgId": 30, "hz": 5}, "pack": {"node": 40, "action": "on"},
+            "mppt": {"node": 124, "field": "output", "value": 1}, "calibrate": {"what": "gyro"},
+            "calibrate_cancel": {}, "actuator_test": {"kind": "servo", "n": 1, "value": 0}}
     assert set(args) == set(P.COMMANDS)
     for name, a in args.items():
         assert build_command(name, a)[0] == P.COMMANDS[name], name

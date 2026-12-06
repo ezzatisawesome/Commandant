@@ -10,10 +10,11 @@ import { CONFIRM_TTL_MS, cancelConfirm, setName, submit } from "@/commands/conso
 import { complete, describeAction } from "@/commands/parse";
 import { IS_VIEW } from "@/shell/envs";
 import { useStickToBottom } from "@/log/stick";
-import { BAR, CAPTION, Line, PANE, TITLE } from "@/log/Line";
+import { Line } from "@/log/Line";
+import { BAR, CAPTION, PANE, TITLE } from "@/shell/ui";
 import { ScriptsPanel } from "@/commands/ScriptsPanel";
 
-const RED_WORDS = new Set(["FORCE", "DISARM", "SEND", "MANUAL", "ALTCTL", "POSCTL", "ACRO", "STABILIZED"]);
+const RED_WORDS = new Set(["FORCE", "DISARM", "SEND", "OFF", "PROPOFF", "MANUAL", "ALTCTL", "POSCTL", "ACRO", "STABILIZED"]);
 
 // The bottom panel: every command from every console and script, PX4's answer to each, and the command line.
 export function ConsoleCommands() {

@@ -6,6 +6,7 @@ describe("the aircraft's px4.toml is declared, never searched for", () => {
 	it("is config/aircraft/<name>/px4.toml in the declared checkout", () => {
 		expect(aircraftConfigPath("/repo/AircraftSim/", "rev7_stand")).toEqual({
 			ok: true, name: "rev7_stand", path: "/repo/AircraftSim/config/aircraft/rev7_stand/px4.toml",
+			airframePath: "/repo/AircraftSim/config/aircraft/rev7_stand/airframe.toml",
 		});
 	});
 

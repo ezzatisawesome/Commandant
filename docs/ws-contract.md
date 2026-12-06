@@ -412,6 +412,39 @@ action being rejected. A client should set its own authority state from `held`.
 - **Authority:** single commander (see `claim`). No cross-plane reach (never
   touches Guppi / power-system firmware).
 
+## Solar MPPT commands
+An MPPT setting goes through PX4's relay (mojave-px4 `uavcan/mppt_control`, MAV_CMD_USER_1 = 31010; the
+contract is mojave-fsw `docs/mppt-px4-integration.md` sections 2-3). console → gs:
+```json
+{ "type": "command", "id": "<uuid>", "name": "mppt", "args": { "node": 124, "field": "vout_set", "value": 25.0 } }
+```
+- `field`: `output` (1 on, 0 off), `vout_set` and `cvt_set` (V), `dcdc_en` (1 always charge, 0 only while
+  armed), `algorithm` (0, 2 or 3; applies at the next output-on). gs refuses what cannot be a request at all;
+  ranges are PX4's (it DENIES above `UAVCAN_MPPT_VMAX`, an output on before a `vout_set` at or below it, the
+  constant-voltage algorithm before a `cvt_set` at or below it).
+- Sent once, one MPPT request at a time (as packs), 6 s for the answer. `output` 0 is refused unless the vehicle
+  is known disarmed.
+- `ok` only when PX4 ACCEPTED it **and** `result_param2` (the MPPT's value x 1000) equals the value sent: `MPPT
+  124 vout_set = 25 V: confirmed, the MPPT reports 25`. A different readback is `ok:false` with both numbers; a
+  DENIED carries PX4's own STATUSTEXT about the MPPT when one came within 2 s.
+
+## Setup commands
+```json
+{ "type": "command", "id": "<uuid>", "name": "calibrate", "args": { "what": "accel" } }
+{ "type": "command", "id": "<uuid>", "name": "calibrate_cancel", "args": {} }
+{ "type": "command", "id": "<uuid>", "name": "actuator_test", "args": { "kind": "servo", "n": 3, "value": -0.5, "seconds": 3 } }
+{ "type": "param_set", "id": "<uuid>", "name": "RC1_MIN", "value": 1000, "ptype": 9, "setup": true }
+```
+- `calibrate` is MAV_CMD_PREFLIGHT_CALIBRATION with PX4's params for `gyro`, `mag`, `accel`, `level`,
+  `airspeed`; its progress is PX4's `[cal] ...` STATUSTEXT. `actuator_test` is MAV_CMD_ACTUATOR_TEST on
+  Motor n / Servo n (1..8), a motor 0..1, a servo -1..1, at most 3 s.
+- gs refuses all three, and a `param_set` with `"setup": true`, unless the vehicle is known to be disarmed
+  (`refused: the vehicle is armed; ...`). Commander-only, like every command. The names and numbers are
+  `gs/protocol.py`'s.
+- The frame carries the radio and the outputs for the Setup page: `rc1`..`rc18` (µs, raw), `rcCount`, `rcRssi`
+  (null = not reported), `rcReceiver` (`"ok"`, `"fail"`, null = no receiver), age group `rc`; `servo1`..`servo16`
+  (µs, SERVO_OUTPUT_RAW port 0), age group `servo`.
+
 ## Battery pack commands
 A battery pack is switched on or off, or its latched faults cleared, through
 PX4's relay to the pack (mojave-px4 `bms_control.hpp`). console → gs:

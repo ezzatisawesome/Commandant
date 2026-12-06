@@ -8,7 +8,8 @@ import { $gsReachable } from "@/link/link.store";
 import { LOG_FILTERS, clock, passesFilter, type LogFilter } from "@/commands/lines";
 import envs from "@/shell/envs";
 import { Button } from "@/shell/button";
-import { BAR, CAPTION, Line, PANE, SMALL_BTN, TITLE } from "@/log/Line";
+import { Line } from "@/log/Line";
+import { BAR, CAPTION, PANE, SMALL_BTN, TITLE } from "@/shell/ui";
 import { useStickToBottom } from "@/log/stick";
 
 // The upper pane: PX4 text, practice faults and their grades, gs's notices, this console's notes. A warning shows

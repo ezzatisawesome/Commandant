@@ -17,9 +17,21 @@ type PackFrame =
     & { [K in `pack${PackUnit}Faults`]?: string[] }             // by name: "OV", "SC", ...
     & { [K in `pack${PackUnit}TempsC`]?: (number | null)[] };   // null = thermistor not fitted
 
+// The radio and the outputs (gs _fold_rc, _fold_servo): microseconds, raw from PX4; null = no value.
+type RcN = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18;
+type ServoN = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
+type RadioFrame =
+    & { [K in `rc${RcN}`]?: number | null }
+    & { [K in `servo${ServoN}`]?: number | null }
+    & {
+        rcCount?: number,                    // RC_CHANNELS.chancount: 0 = no receiver signal
+        rcRssi?: number | null,              // 0..254; null = the receiver does not say
+        rcReceiver?: "ok" | "fail" | null,   // SYS_STATUS: null = PX4 has no RC receiver
+    };
+
 // One telemetry frame from gs (docs/ws-contract.md): the latest-known value of
 // each field; any may be undefined until its first message arrives.
-export interface TelemetryFrame extends MpptFrame, PackFrame {
+export interface TelemetryFrame extends MpptFrame, PackFrame, RadioFrame {
     t: number,              // bridge timestamp (ms epoch)
     lat?: number,           // deg   (GLOBAL_POSITION_INT)
     lon?: number,           // deg

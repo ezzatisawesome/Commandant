@@ -1,7 +1,7 @@
 // The model's moving parts: control surfaces, propellers, lift and tail bars. What moves and by how much is the model's to say (its glTF
 // extras, stores/modelMeta). Above BLUR_RPM blades strobe (cruise ~2200 rpm is ~900 deg between 15 Hz frames), so a disc is drawn.
 
-import { Cartesian3, CallbackProperty, NodeTransformationProperty, Quaternion } from "cesium";
+import { Cartesian3, CallbackProperty, HeadingPitchRoll, NodeTransformationProperty, Quaternion, Transforms } from "cesium";
 
 import { loadFactor, tailForceN, type TailSurfaceSpec } from "@/scene/wingLoads";
 import type { TelemetryFrame } from "@/types/app";
@@ -58,9 +58,28 @@ export interface AnimationInputs {
 	surfaceGain?: () => number;
 	/** Whether the lift bars are shown. */
 	showLiftBars?: () => boolean;
+	/** A measured angle per surface, deg (the Setup page, from the airframe's [[controls.surface]] kinematics),
+	 *  instead of the frame's percentage. Positive is the direction the model's own extras call positive; null
+	 *  holds the surface neutral. */
+	surfaceDeg?: (s: SurfaceSpec) => number | null;
 }
 
 const DEG = Math.PI / 180;
+
+// Reconciles the glTF's authoring axes with Cesium's body frame (heading, pitch, roll in deg).
+const MODEL_CORRECTION = Quaternion.fromHeadingPitchRoll(HeadingPitchRoll.fromDegrees(0, 90, 180));
+
+/** The body frame at a position for an attitude (rad). This source has pitch and roll about swapped axes for our
+ *  frame, so they go into the swapped HPR slots. The model, the triad and the horizon plane share this builder. */
+export function flightQuat(position: Cartesian3, f: { yaw?: number; pitch?: number; roll?: number }): Quaternion {
+	const hpr = new HeadingPitchRoll(f.yaw ?? 0, -(f.roll ?? 0), f.pitch ?? 0);
+	return Transforms.headingPitchRollQuaternion(position, hpr);
+}
+
+/** The model's orientation for an attitude: the body frame with the glTF's axes corrected. */
+export function modelOrientation(position: Cartesian3, f: { yaw?: number; pitch?: number; roll?: number }): Quaternion {
+	return Quaternion.multiply(flightQuat(position, f), MODEL_CORRECTION, new Quaternion());
+}
 
 /** A surface's deflection now, rad about its axis; neutral when the frame does not carry its channel. */
 export function surfaceAngleRad(s: SurfaceSpec, frame: TelemetryFrame | null): number {
@@ -112,9 +131,12 @@ export function nodeTransformations(anim: ModelAnimation, inputs: AnimationInput
 	const out: Record<string, NodeTransformationProperty> = {};
 	for (const s of anim.surfaces ?? []) {
 		const axis = Cartesian3.normalize(Cartesian3.fromArray(s.axis), new Cartesian3());
+		const angle = inputs.surfaceDeg
+			? () => (inputs.surfaceDeg!(s) ?? 0) * Math.sign(s.deg_per_pct) * DEG
+			: () => surfaceAngleRad(s, frame()) * surfaceGain();
 		out[s.node] = new NodeTransformationProperty({
 			rotation: new CallbackProperty(
-				(_t, result) => Quaternion.fromAxisAngle(axis, surfaceAngleRad(s, frame()) * surfaceGain(),
+				(_t, result) => Quaternion.fromAxisAngle(axis, angle(),
 					(result as Quaternion | undefined) ?? new Quaternion()),
 				false,
 			),

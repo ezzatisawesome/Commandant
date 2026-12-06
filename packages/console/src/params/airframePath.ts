@@ -10,7 +10,7 @@ export const DIR_ENV = "AIRCRAFTSIM_DIR";
 export const AIRCRAFT_ENV = "AIRCRAFTSIM_AIRCRAFT";
 
 export type AircraftConfigPath =
-	| { ok: true; name: string; path: string }
+	| { ok: true; name: string; path: string; airframePath: string }
 	| { ok: false; reason: string };
 
 export function aircraftConfigPath(
@@ -29,7 +29,8 @@ export function aircraftConfigPath(
 	if (!/^[A-Za-z0-9._-]+$/.test(aircraft!) || aircraft!.startsWith(".")) {
 		return { ok: false, reason: `${AIRCRAFT_ENV} must be an aircraft folder name, got "${aircraft}"` };
 	}
-	return { ok: true, name: aircraft!, path: `${dir!.replace(/\/+$/, "")}/config/aircraft/${aircraft}/px4.toml` };
+	const folder = `${dir!.replace(/\/+$/, "")}/config/aircraft/${aircraft}`;
+	return { ok: true, name: aircraft!, path: `${folder}/px4.toml`, airframePath: `${folder}/airframe.toml` };
 }
 
 /** The numeric literals of px4.toml's `[params]` table: `NAME = 11.0  # comment`. `"@wiring"` entries

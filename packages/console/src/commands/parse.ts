@@ -6,7 +6,8 @@ import type { CommandName } from "@/types/app";
 import type { PlannedFault } from "@/ops/ops";
 import { parseDuration, parseScript, parseSlash } from "@/ops/faultScript";
 import {
-	COMMANDS, FORCE_ARM_MAGIC, MAV_CMD_NAMES, MESSAGE_IDS, MODE_WORDS, STICK_MODES, type Px4Mode,
+	ACTUATOR_FUNC_MOTOR1, ACTUATOR_FUNC_SERVO1, ACTUATOR_TEST_MAX_S, ACTUATOR_TEST_SLOTS, CALIBRATIONS, COMMANDS, FORCE_ARM_MAGIC, MAV_CMD_NAMES, MESSAGE_IDS,
+	MODE_WORDS, MPPT_FIELDS, MPPT_UNITS, STICK_MODES, type Px4Mode,
 } from "@/link/protocol.gen";
 
 /** A mode by any of its names: "loiter", "HOLD", "AUTO.LOITER", "auto.rtl". */
@@ -82,6 +83,9 @@ export const VERBS: { verb: string; usage: string; what: string; scriptOnly?: tr
 	{ verb: "param", usage: "param set <NAME> <value> | param get <NAME> | param refresh", what: "write, read or re-read parameters" },
 	{ verb: "stream", usage: "stream <MSG name or id> <hz>", what: "set a message's rate (0 stops it)" },
 	{ verb: "pack", usage: "pack <node 40..51> on|off|clear", what: "switch a battery pack (off: confirm OFF)" },
+	{ verb: "mppt", usage: "mppt <node> output on|off | mppt <node> vout_set|cvt_set <V> | mppt <node> dcdc_en 0|1 | mppt <node> algorithm 0|2|3", what: "set a solar MPPT through PX4 (output off: confirm OFF; a setpoint: confirm SET)" },
+	{ verb: "calibrate", usage: "calibrate gyro|mag|accel|level|airspeed | calibrate cancel", what: "run one of PX4's sensor calibrations (disarmed only)" },
+	{ verb: "actuator", usage: "actuator motor|servo <n> <value> [seconds]", what: "hold one output at a value for up to 3 s (disarmed only; a motor: confirm PROPOFF)" },
 	{ verb: "mission", usage: "mission pull | mission set <n>", what: "read the mission, or jump to item n" },
 	{ verb: "fault", usage: "fault <fault> | fault clear | fault stop", what: "practice: break something now, e.g. fault gps loss 30s expect LOITER within 20s" },
 	{ verb: "cmd", usage: "cmd <MAV_CMD#> [p1..p7]", what: "a raw COMMAND_LONG (confirm: SEND; gs must allow it)" },
@@ -191,6 +195,36 @@ function parseAction(w: string[], ctx: ParseContext): Action {
 			noMore(w, "pack <node> on|off|clear");
 			return { kind: "command", name: "pack", args: { node, action } };
 		}
+		case "mppt": {
+			const node = num(w.shift(), "mppt node id");
+			if (!Number.isInteger(node) || node < 1 || node > 127) bad(`mppt node is the DroneCAN node id, 1..127 (got ${node})`);
+			const field = (w.shift() ?? "").toLowerCase();
+			if (!Object.hasOwn(MPPT_FIELDS, field)) bad(`mppt <node> ${Object.keys(MPPT_FIELDS).join("|")} <value>`);
+			const raw = (w.shift() ?? "").toLowerCase();
+			const value = field === "output" && (raw === "on" || raw === "off") ? (raw === "on" ? 1 : 0) : num(raw || undefined, `mppt ${field} value`);
+			noMore(w, `mppt <node> ${field} <value>`);
+			return { kind: "command", name: "mppt", args: { node, field, value } };
+		}
+		case "calibrate": {
+			const what = (w.shift() ?? "").toLowerCase();
+			noMore(w, "calibrate <what>");
+			if (what === "cancel") return { kind: "command", name: "calibrate_cancel", args: {} };
+			if (!Object.hasOwn(CALIBRATIONS, what)) bad(`calibrate ${Object.keys(CALIBRATIONS).join("|")} | calibrate cancel`);
+			return { kind: "command", name: "calibrate", args: { what } };
+		}
+		case "actuator": {
+			const kind = (w.shift() ?? "").toLowerCase();
+			if (kind !== "motor" && kind !== "servo") bad("actuator motor|servo <n> <value> [seconds]");
+			const n = num(w.shift(), `${kind} number`);
+			if (!Number.isInteger(n) || n < 1 || n > ACTUATOR_TEST_SLOTS) bad(`${kind} is 1..${ACTUATOR_TEST_SLOTS} (got ${n})`);
+			const value = num(w.shift(), `${kind} value`);
+			const lo = kind === "motor" ? 0 : -1;
+			if (value < lo || value > 1) bad(`a ${kind} value is ${lo}..1 (got ${value})`);
+			const seconds = w.length ? num(w.shift(), "seconds") : ACTUATOR_TEST_MAX_S;
+			if (!(seconds > 0 && seconds <= ACTUATOR_TEST_MAX_S)) bad(`seconds is above 0 and at most ${ACTUATOR_TEST_MAX_S}`);
+			noMore(w, "actuator motor|servo <n> <value> [seconds]");
+			return { kind: "command", name: "actuator_test", args: { kind, n, value, seconds } };
+		}
 		case "mission": {
 			const sub = (w.shift() ?? "").toLowerCase();
 			if (sub === "pull") { noMore(w, "mission pull"); return { kind: "mission_pull" }; }
@@ -273,7 +307,7 @@ function parseWait(w: string[]): Action {
 }
 
 /** Every word a confirmation can ask for. */
-export const CONFIRM_WORDS: ReadonlySet<string> = new Set(["ARM", "FORCE", "DISARM", "SEND", "OFF", ...Object.values(STICK_MODES)]);
+export const CONFIRM_WORDS: ReadonlySet<string> = new Set(["ARM", "FORCE", "DISARM", "SEND", "OFF", "SET", "PROPOFF", ...Object.values(STICK_MODES)]);
 
 /** True for a line that is exactly a confirmation's word: never kept in the prompt's history, so ↑ Enter cannot
  *  answer a later question. */
@@ -309,6 +343,16 @@ export function dangerOf(action: Action, ctx: ParseContext): Confirm | null {
 		}
 		case "pack":
 			return a.action === "off" ? { word: "OFF", title: `pack ${a.node} off`, why: "Switching a pack off removes its power from the bus." } : null;
+		case "mppt":
+			if (a.field === "output") {
+				return a.value === 0 ? { word: "OFF", title: `MPPT ${a.node} output off`, why: "Switching an MPPT's output off removes its charge from the bus." } : null;
+			}
+			return { word: "SET", title: `MPPT ${a.node} ${a.field} = ${a.value}${MPPT_UNITS[String(a.field)] ? ` ${MPPT_UNITS[String(a.field)]}` : ""}`,
+				why: "The MPPT does not report its setpoint, so this cannot be shown against the value it holds now; PX4 refuses what is out of range." };
+		case "actuator_test":
+			return a.kind === "motor"
+				? { word: "PROPOFF", title: `motor ${a.n} at ${a.value} for ${a.seconds} s`, why: "The motor spins. Is the propeller OFF?" }
+				: null;
 		default:
 			return null;
 	}
@@ -380,6 +424,10 @@ export function describeAction(action: Action): string {
 					return `${mavCmdLabel(cmd)} p1=${a.msgId}${name ? ` (${name})` : ""} p2=${hz > 0 ? Math.round(1e6 / hz) : -1}`;
 				}
 				case "pack": p = [Number(a.node), a.action === "off" ? 0 : a.action === "on" ? 1 : 2, 0, 0, 0, 0, 0]; break;
+				case "mppt": p = [Number(a.node), MPPT_FIELDS[String(a.field) as keyof typeof MPPT_FIELDS], Number(a.value), 0, 0, 0, 0]; break;
+				case "calibrate": p = [...CALIBRATIONS[String(a.what) as keyof typeof CALIBRATIONS]]; break;
+				case "actuator_test": p = [Number(a.value), Number(a.seconds), 0, 0,
+					(a.kind === "motor" ? ACTUATOR_FUNC_MOTOR1 : ACTUATOR_FUNC_SERVO1) + Number(a.n) - 1, 0, 0]; break;
 			}
 			return `${mavCmdLabel(cmd)} ${paramsText(p)}`;
 		}
@@ -430,6 +478,9 @@ export function complete(input: string, paramNames: string[] = []): { text: stri
 	else if (verb === "mission" && before.length === 1) pool = ["pull", "set"];
 	else if ((verb === "arm" || verb === "disarm") && before.length === 1) pool = ["force"];
 	else if (verb === "pack" && before.length === 2) pool = ["on", "off", "clear"];
+	else if (verb === "mppt" && before.length === 2) pool = Object.keys(MPPT_FIELDS);
+	else if (verb === "calibrate" && before.length === 1) pool = [...Object.keys(CALIBRATIONS), "cancel"];
+	else if (verb === "actuator" && before.length === 1) pool = ["motor", "servo"];
 	const options = pool.filter((p) => (upper ? p.toUpperCase().startsWith(last.toUpperCase()) : p.startsWith(last.toLowerCase())));
 	if (options.length === 0) return { text: input, options };
 	let common = options[0];

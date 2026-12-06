@@ -68,7 +68,9 @@ COMMANDS = {
     "takeoff": M.MAV_CMD_NAV_TAKEOFF, "land": M.MAV_CMD_NAV_LAND,
     "rtl": M.MAV_CMD_NAV_RETURN_TO_LAUNCH, "reposition": M.MAV_CMD_DO_REPOSITION,
     "set_message_interval": M.MAV_CMD_SET_MESSAGE_INTERVAL,
-    "pack": 31011,
+    "pack": 31011, "mppt": 31010,
+    "calibrate": M.MAV_CMD_PREFLIGHT_CALIBRATION, "calibrate_cancel": M.MAV_CMD_PREFLIGHT_CALIBRATION,
+    "actuator_test": M.MAV_CMD_ACTUATOR_TEST,
 }
 
 #: After MAV_RESULT_IN_PROGRESS, how long gs waits for the final ack.
@@ -84,7 +86,67 @@ PACK_ACK_WAIT_MS = 6000
 PACK_SILENT_MS = 5000
 
 #: Commands gs sends with checks of their own, so `command_raw` refuses them.
-RAW_NOT_ALLOWED = {MAV_CMD_PACK: "pack", int(M.MAV_CMD_SET_MESSAGE_INTERVAL): "stream"}
+RAW_NOT_ALLOWED = {MAV_CMD_PACK: "pack", 31010: "mppt", int(M.MAV_CMD_SET_MESSAGE_INTERVAL): "stream",
+                   int(M.MAV_CMD_PREFLIGHT_CALIBRATION): "calibrate", int(M.MAV_CMD_ACTUATOR_TEST): "actuator test"}
+
+# --- solar MPPTs (mojave-px4 uavcan/mppt_control; mojave-fsw docs/mppt-px4-integration.md sections 2-3) ----
+MAV_CMD_MPPT = 31010                         # MAV_CMD_USER_1: param1 node id, param2 field, param3 value
+#: field -> param2. output: OutputEnable 1 on / 0 off; dcdc_en: 1 always charge, 0 only while armed;
+#: algorithm: applies at the next output-on.
+MPPT_FIELDS = {"output": 1, "vout_set": 2, "dcdc_en": 3, "algorithm": 4, "cvt_set": 5}
+MPPT_UNITS = {"output": "", "vout_set": "V", "dcdc_en": "", "algorithm": "", "cvt_set": "V"}
+MPPT_ALGORITHMS = {0: "perturb and observe", 2: "constant-voltage test (holds cvt_set)", 3: "adaptive"}
+#: PX4 acks ACCEPTED with result_param2 = the MPPT's value x this.
+MPPT_VALUE_SCALE = 1000
+#: PX4's cap on vout_set and cvt_set (default 25.2 V, the packs' full charge). PX4 is the authority; the
+#: console reads it to say why before PX4 does.
+MPPT_VMAX_PARAM = "UAVCAN_MPPT_VMAX"
+# PX4 waits for the MPPT's answer, then acks; gs sends once and waits this long.
+MPPT_ACK_WAIT_MS = 6000
+
+# --- setup: calibrations, the actuator test, the radio, flight modes ------------------------
+MAV_CMD_PREFLIGHT_CALIBRATION = int(M.MAV_CMD_PREFLIGHT_CALIBRATION)
+#: what -> the 7 params PX4's commander starts that calibration on (param1 gyro, param2 mag, param5 1 accel /
+#: 2 level, param6 2 airspeed). All zeros cancels the one running.
+CALIBRATIONS = {"gyro": [1, 0, 0, 0, 0, 0, 0], "mag": [0, 1, 0, 0, 0, 0, 0], "accel": [0, 0, 0, 0, 1, 0, 0],
+                "level": [0, 0, 0, 0, 2, 0, 0], "airspeed": [0, 0, 0, 0, 0, 2, 0]}
+#: PX4 prefixes every calibration message with this; "calibration done" / "failed" / "cancelled" end one.
+CAL_PREFIX = "[cal] "
+#: A calibration PX4 has said nothing about for this long has failed, as far as the operator can tell.
+CAL_SILENCE_MS = 30000
+MAV_CMD_ACTUATOR_TEST = int(M.MAV_CMD_ACTUATOR_TEST)
+#: PX4 holds a test value at most this long (param2), then lets the output go.
+ACTUATOR_TEST_MAX_S = 3.0
+#: PX4 output functions (PWM_*_FUNCn) -> MAVLink ACTUATOR_OUTPUT_FUNCTION (the test's param5).
+OUTPUT_FUNC_MOTOR1, OUTPUT_FUNC_SERVO1 = 101, 201
+ACTUATOR_FUNC_MOTOR1 = int(M.ACTUATOR_OUTPUT_FUNCTION_MOTOR1)
+ACTUATOR_FUNC_SERVO1 = int(M.ACTUATOR_OUTPUT_FUNCTION_SERVO1)
+ACTUATOR_TEST_SLOTS = 8                       # Motor1..8, Servo1..8
+#: Commands gs refuses while the vehicle is armed: they move or disturb what flies it.
+DISARMED_ONLY = ("calibrate", "calibrate_cancel", "actuator_test")
+#: CA_SV_CS<k>_TYPE -> the surface it is (PX4's control-allocation types the airframe uses).
+SURFACE_TYPES = {1: "left_aileron", 2: "right_aileron", 3: "elevator", 4: "rudder"}
+
+RC_CHANNELS_MAX = 18
+#: Stick and switch functions -> the param that says which channel carries each.
+RC_MAP = {"roll": "RC_MAP_ROLL", "pitch": "RC_MAP_PITCH", "yaw": "RC_MAP_YAW", "throttle": "RC_MAP_THROTTLE",
+          "mode": "RC_MAP_FLTMODE", "return": "RC_MAP_RETURN_SW", "kill": "RC_MAP_KILL_SW", "arm": "RC_MAP_ARM_SW"}
+FLTMODE_SLOTS = 6                             # COM_FLTMODE1..6
+FLTMODE_PARAM = "COM_FLTMODE"
+#: The modes a slot may hold (COM_FLTMODE values), grouped as the operator thinks of them. -1 is unassigned.
+FLIGHT_MODE_GROUPS = {
+    "Manual": {0: "Manual", 8: "Stabilized", 6: "Acro"},
+    "Assisted": {1: "Altitude", 2: "Position"},
+    "Auto": {3: "Mission", 4: "Hold", 5: "Return", 10: "Takeoff", 11: "Land"},
+}
+RC_IN_MODE_PARAM = "COM_RC_IN_MODE"
+RC_IN_MODES = {0: "RC transmitter only", 1: "joystick (MAVLink) only", 2: "RC and joystick, with fallback",
+               3: "RC or joystick, whichever came first", 4: "stick input disabled"}
+#: Board-owned by AircraftSim's rule: the calibrations (each RC channel's, each sensor's, the level offsets).
+#: Every other param the Setup page writes is the aircraft's px4.toml's, and the page says so beside it.
+BOARD_OWNED_PATTERN = r"^(RC\d+_(MIN|MAX|TRIM|REV|DZ)|CAL_\w+|SENS_BOARD_[XYZ]_OFF)$"
+#: param_set with "setup": true is a Setup write, which gs refuses while armed.
+SETUP_WRITE_FLAG = "setup"
 
 # --- geofence -----------------------------------------------------------------------
 FENCE_POLYGON_MIN_VERTICES = 3   # two points bound no area; a circle needs a radius > 0
@@ -130,12 +192,13 @@ _NAMED_CMDS = (
     "MAV_CMD_NAV_LAND", "MAV_CMD_NAV_TAKEOFF", "MAV_CMD_DO_SET_MODE", "MAV_CMD_DO_CHANGE_SPEED",
     "MAV_CMD_DO_REPOSITION", "MAV_CMD_COMPONENT_ARM_DISARM", "MAV_CMD_INJECT_FAILURE",
     "MAV_CMD_SET_MESSAGE_INTERVAL", "MAV_CMD_REQUEST_MESSAGE", "MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES",
-    "MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN",
+    "MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN", "MAV_CMD_PREFLIGHT_CALIBRATION", "MAV_CMD_ACTUATOR_TEST",
 )
 #: MAV_CMD number -> the name shown beside it.
 MAV_CMD_NAMES: dict[int, str] = {
     **{int(getattr(M, n)): n for n in _NAMED_CMDS},
     MAV_CMD_PACK: "MAV_CMD_USER_2 (pack relay)",
+    31010: "MAV_CMD_USER_1 (MPPT relay)",
 }
 #: MAV_RESULT number -> name, without the prefix.
 MAV_RESULT_NAMES: dict[int, str] = {
@@ -188,6 +251,35 @@ def typescript() -> str:
         f"export const PACK_ACK_WAIT_MS = {PACK_ACK_WAIT_MS};",
         f"export const PACK_SILENT_MS = {PACK_SILENT_MS};",
         f"export const RAW_NOT_ALLOWED: Record<number, string> = {_js(RAW_NOT_ALLOWED)};",
+        "",
+        f"export const MAV_CMD_MPPT = {MAV_CMD_MPPT};",
+        f"export const MPPT_FIELDS = {_js(MPPT_FIELDS)} as const;",
+        f"export const MPPT_UNITS: Record<string, string> = {_js(MPPT_UNITS)};",
+        f"export const MPPT_ALGORITHMS: Record<number, string> = {_js(MPPT_ALGORITHMS)};",
+        f"export const MPPT_VALUE_SCALE = {MPPT_VALUE_SCALE};",
+        f"export const MPPT_VMAX_PARAM = {_js(MPPT_VMAX_PARAM)};",
+        f"export const MPPT_ACK_WAIT_MS = {MPPT_ACK_WAIT_MS};",
+        "",
+        f"export const CALIBRATIONS = {_js(CALIBRATIONS)} as const;",
+        f"export const CAL_PREFIX = {_js(CAL_PREFIX)};",
+        f"export const CAL_SILENCE_MS = {CAL_SILENCE_MS};",
+        f"export const ACTUATOR_TEST_MAX_S = {ACTUATOR_TEST_MAX_S};",
+        f"export const OUTPUT_FUNC_MOTOR1 = {OUTPUT_FUNC_MOTOR1};",
+        f"export const OUTPUT_FUNC_SERVO1 = {OUTPUT_FUNC_SERVO1};",
+        f"export const ACTUATOR_TEST_SLOTS = {ACTUATOR_TEST_SLOTS};",
+        f"export const ACTUATOR_FUNC_MOTOR1 = {ACTUATOR_FUNC_MOTOR1};",
+        f"export const ACTUATOR_FUNC_SERVO1 = {ACTUATOR_FUNC_SERVO1};",
+        f"export const DISARMED_ONLY = {_js(list(DISARMED_ONLY))} as const;",
+        f"export const SURFACE_TYPES: Record<number, string> = {_js(SURFACE_TYPES)};",
+        f"export const RC_CHANNELS_MAX = {RC_CHANNELS_MAX};",
+        f"export const RC_MAP = {_js(RC_MAP)} as const;",
+        f"export const FLTMODE_SLOTS = {FLTMODE_SLOTS};",
+        f"export const FLTMODE_PARAM = {_js(FLTMODE_PARAM)};",
+        f"export const FLIGHT_MODE_GROUPS: Record<string, Record<number, string>> = {_js(FLIGHT_MODE_GROUPS)};",
+        f"export const RC_IN_MODE_PARAM = {_js(RC_IN_MODE_PARAM)};",
+        f"export const RC_IN_MODES: Record<number, string> = {_js(RC_IN_MODES)};",
+        f"export const SETUP_WRITE_FLAG = {_js(SETUP_WRITE_FLAG)};",
+        f"export const BOARD_OWNED_PATTERN = new RegExp({_js(BOARD_OWNED_PATTERN)});",
         "",
         f"export const FENCE_POLYGON_MIN_VERTICES = {FENCE_POLYGON_MIN_VERTICES};",
         "",

@@ -753,13 +753,16 @@ await check("moving between pages keeps the one connection to gs", async () => {
 	await page.click('nav a[href="/console"]');
 	await page.waitForURL(/\/console$/);
 	await until(() => page.textContent("body").then((t) => /Logs/.test(t)), { timeout: 20000 });
+	await page.click('nav a[href="/setup"]');
+	await page.waitForURL(/\/setup$/);
+	await until(() => page.getByRole("tab", { name: "Sensors" }).isVisible(), { timeout: 20000 });
 	await page.click('nav a[href="/flight"]');
 	await page.waitForURL(/\/flight$/);
 	await until(() => page.evaluate(() => Boolean(window.__cesiumViewer)), { timeout: 40000 });
 	page.off("websocket", onWs);
 	if (opened.length) throw new Error(`reopened: ${opened.join(", ")}`);
 	return true;
-}, () => "no socket reopened across /console and back");
+}, () => "no socket reopened across /console, /setup and back");
 
 // --- 9. nothing broke along the way ---------------------------------------
 console.log("\n over the whole run");
