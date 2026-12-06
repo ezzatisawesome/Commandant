@@ -50,14 +50,17 @@ function Claim() {
 		return <span className="text-[10px] font-semibold text-emerald-400" title="This console holds command authority">● in command</span>;
 	}
 	return (
+		<span className="flex items-center gap-1.5">
+			{commander === false ? <span className="text-[10px] font-semibold text-amber-300">another console commands</span> : null}
 		<button
 			disabled={!reachable || asking}
 			onClick={() => { setAsking(true); void takeCommand().finally(() => setAsking(false)); }}
 			className="rounded border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-400/10 disabled:opacity-40"
 			title={commander === false ? "Another console holds command: ask gs to hand it to this one" : "Ask gs for command authority"}
 		>
-			{asking ? "…" : commander === false ? "another console commands · take" : "take command"}
+			{asking ? "…" : "Take command"}
 		</button>
+		</span>
 	);
 }
 

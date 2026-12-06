@@ -87,11 +87,13 @@ export default function Globe() {
 		// What makes requestRenderMode safe with CallbackProperty-driven entities.
 		const stopDriving = driveRendering(viewer);
 
-		// Cleanup: destroy THIS viewer and clear the shared store.
+		// Cleanup: clear the shared store, then destroy THIS viewer once the unmount is over. Leaving the page
+		// (Flight -> Console, inside the shell) unmounts the globe and every layer in one commit, and a layer's
+		// cleanup removes its entities from the viewer it was given: destroyed first, that threw.
 		return () => {
 			stopDriving();
-			if (!viewer.isDestroyed()) viewer.destroy();
 			$viewerStore.set(null);
+			setTimeout(() => { if (!viewer.isDestroyed()) viewer.destroy(); }, 0);
 		};
 	}, []);
 

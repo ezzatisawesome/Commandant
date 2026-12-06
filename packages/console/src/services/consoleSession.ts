@@ -193,19 +193,21 @@ function myWho(): string {
 	return $clientName.get() || "you";
 }
 
-function sendNow(action: Action, text: string) {
+/** Send it now, one per MAV_CMD in flight: the request id, or null when it was not sent (said in the log). */
+function sendNow(action: Action, text: string): string | null {
 	const mav = mavCmdOf(action);
 	if (mav !== null) {
 		const busy = inFlightNow().get(mav);
 		if (busy) {
 			addLocal({ who: "console", tone: "gs", kind: "fail", text: `${text}: MAV_CMD ${mav} is still waiting for its answer (#${busy.slice(0, 4)}); nothing sent`, meta: "not sent", detail: "One command per MAV_CMD number is in flight at a time." });
-			return;
+			return null;
 		}
 	}
 	if (action.kind !== "help" && action.kind !== "param_get") addSessionLine(text);
 	const id = uuidv4();
 	if (tracksCmdLog(action)) markMine(id, text);
 	void perform(action, text, myWho(), "you", null, id);
+	return id;
 }
 
 let confirmTimer: ReturnType<typeof setTimeout> | null = null;
@@ -229,29 +231,30 @@ function clearConfirm() {
 	$promptConfirm.set(null);
 }
 
-/** Enter at the prompt. */
-export function submit(typed: string) {
+/** Enter at the prompt, and every command button: the one path a command takes from this console (parse, the
+ *  confirmation word, one MAV_CMD in flight, the log). The id of what was sent, or null: nothing was sent yet
+ *  (a confirmation is now asked: $promptConfirm), or it was refused here, with the reason in the log. */
+export function submit(typed: string): string | null {
 	const text = typed.trim();
 	const pc = $promptConfirm.get();
 	if (pc) {
 		clearConfirm();
 		if (Date.now() - pc.at >= CONFIRM_TTL_MS) {
 			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${pc.text} not sent`, meta: "expired", detail: "Type the command again to be asked again." });
-			return;
+			return null;
 		}
 		if (text !== pc.word) {
 			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Typed "${text}", not ${pc.word}: ${pc.text} not sent`, meta: "cancelled", detail: "A dangerous command goes only when its word is typed exactly." });
-			return;
+			return null;
 		}
 		// Decided again against the vehicle as it is NOW: if what it needs changed, ask again rather than send.
 		const now = dangerOf(pc.action, vehicleContext());
 		if (now && (now.word !== pc.word || now.title !== pc.title)) {
 			addLocal({ who: "console", tone: "gs", kind: "fail", text: `The vehicle changed while asking: ${pc.text} now needs ${now.word} (${now.title}); not sent`, meta: "ask again", detail: now.why });
 			askConfirm({ ...now, text: pc.text, action: pc.action });
-			return;
+			return null;
 		}
-		sendNow(pc.action, pc.text);
-		return;
+		return sendNow(pc.action, pc.text);
 	}
 	const run = $run.get();
 	const scriptWaits = run?.state === "confirm" && run.confirm ? run.confirm : null;
@@ -259,17 +262,17 @@ export function submit(typed: string) {
 		if (text === scriptWaits.word) {
 			// The runner re-checks the question's age and the vehicle; a lapse or a changed question it says itself.
 			runner().confirmWord(text);
-			return;
+			return null;
 		}
-		if (!text) return;
+		if (!text) return null;
 	}
-	if (!text) return;
+	if (!text) return null;
 	const p = parseCommand(text, vehicleContext());
 	if (p.ok && !isConfirmWord(text)) pushHistory(text);
 	if (scriptWaits && run) {
 		if (!p.ok || p.dry || isConfirmWord(text)) {
 			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Script run ${run.run} still waits at line ${scriptWaits.line}: type ${scriptWaits.word}, Abort, or type another command to abort it${p.ok ? "" : ` (${p.error})`}`, meta: "not sent", detail: "" });
-			return;
+			return null;
 		}
 		// A real command typed instead of the word (rtl, disarm, mode loiter): the person is taking over.
 		// The waiting script aborts (its runner line says so in Commands), then the command is handled as usual.
@@ -278,29 +281,29 @@ export function submit(typed: string) {
 	}
 	if (!p.ok) {
 		addLocal({ who: "console", tone: "gs", kind: "fail", text: p.error, meta: "not sent", detail: `"${text}" was parsed in the console; nothing went to the aircraft.` });
-		return;
+		return null;
 	}
 	if (p.dry) {
 		const wire = toWire(p.action, "<id>", null);
 		addLocal({ who: myWho(), tone: "you", kind: "sent", text: `? ${p.text}  →  would send ${describeAction(p.action)}`, meta: "dry run · nothing sent",
 			detail: `${wire ? JSON.stringify(wire, null, 1) : "nothing goes to gs: the console does this itself"}${p.confirm ? `\nneeds ${p.confirm.word} typed: ${p.confirm.why}` : ""}` });
-		return;
+		return null;
 	}
 	const local = p.action.kind === "help" || p.action.kind === "param_get";
 	if (!local && IS_VIEW) {
 		addLocal({ who: "console", tone: "gs", kind: "fail", text: `read-only view: "${p.text}" not sent; commanding happens on the hub`, meta: "not sent", detail: "This build only watches." });
-		return;
+		return null;
 	}
 	if (!local && $commander.get() === false) {
 		addLocal({ who: "console", tone: "gs", kind: "fail", text: `read-only: another console has command; Take command to send "${p.text}"`, meta: "not sent", detail: "gs takes commands only from the console holding command." });
-		return;
+		return null;
 	}
-	if (p.action.kind === "run") { void startScript(p.action.script, true); return; }
+	if (p.action.kind === "run") { void startScript(p.action.script, true); return null; }
 	if (p.confirm) {
 		askConfirm({ ...p.confirm, text: p.text, action: p.action });
-		return;
+		return null;
 	}
-	sendNow(p.action, p.text);
+	return sendNow(p.action, p.text);
 }
 
 export function cancelConfirm() {

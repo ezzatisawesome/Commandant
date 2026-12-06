@@ -468,8 +468,25 @@ await check("the commands panel opens", async () => {
 		.first().isVisible().catch(() => false), { timeout: 10000 });
 }, () => "Arm and the mode buttons on screen");
 
-await check("Arm is offered and the vehicle arms", async () => {
+// The bar's buttons take the console's one command path: a dangerous one asks
+// for its word typed (ARM, DISARM), exactly as the prompt does.
+async function typeConfirm(word) {
+	const box = page.getByLabel(`Type ${word} to confirm`);
+	await box.waitFor({ timeout: 5000 });
+	await box.fill(word);
+	await box.press("Enter");
+}
+
+await check("Arm asks for ARM typed, and sends nothing until it is", async () => {
 	await page.getByRole("button", { name: "Arm", exact: true }).first().click();
+	await page.getByLabel("Type ARM to confirm").waitFor({ timeout: 5000 });
+	await new Promise((r) => setTimeout(r, 1500));
+	const txt = await page.textContent("body");
+	return /DISARMED/.test(txt) && !/Disarm\b/.test(await page.getByRole("button", { name: /^(Arm|Disarm)$/ }).first().textContent()) ? true : null;
+}, () => "the word is asked; still disarmed");
+
+await check("Arm is offered and the vehicle arms", async () => {
+	await typeConfirm("ARM");
 	return await until(async () => {
 		const txt = await page.textContent("body");
 		return /ARMED|Disarm/.test(txt) ? "armed" : null;
@@ -535,6 +552,7 @@ await check("RTL is accepted and the vehicle changes mode", async () => {
 await check("Disarm works and the UI reflects it", async () => {
 	// RTL does not disarm, so the button is still "Disarm" here.
 	await page.getByRole("button", { name: "Disarm", exact: true }).first().click();
+	await typeConfirm("DISARM");
 	return await until(async () => {
 		// The button itself is the state: it reads "Arm" again once the vehicle
 		// reports disarmed. Checking body text for /Arm/ matched "Disarm".
