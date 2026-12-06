@@ -3,6 +3,7 @@
 
 import { R_EARTH_M, bearingDeg, distanceM } from "@/lib/flightGeometry";
 import type { MissionItem } from "@/types/app";
+import { EXPECT_WITHIN_S, EYE_M, FAULT_KINDS as GS_FAULT_KINDS, VLOS_M, type Limits } from "@/link/protocol.gen";
 
 export type Role = "pic" | "vo" | "gcs" | "launch" | "spectator";
 
@@ -16,8 +17,7 @@ export interface Station {
 	eyeM: number;
 }
 
-export type FaultKind =
-	| "gust" | "cloud" | "cell_sag" | "rail_fault" | "gps_loss" | "airspeed_fail" | "link_loss";
+export type FaultKind = keyof typeof GS_FAULT_KINDS;
 
 export type FaultTrigger =
 	| { at: "time"; s: number }
@@ -50,7 +50,7 @@ export interface OpsPlan {
 	faults: PlannedFault[];
 }
 
-export const EMPTY_PLAN: OpsPlan = { version: 1, name: "", vlosM: 1000, stations: [], faults: [] };
+export const EMPTY_PLAN: OpsPlan = { version: 1, name: "", vlosM: VLOS_M.default, stations: [], faults: [] };
 
 export const ROLES: Record<Role, { label: string; short: string; color: string; holdsVlos: boolean }> = {
 	pic: { label: "Pilot in command", short: "PIC", color: "#f0abfc", holdsVlos: true },
@@ -77,59 +77,47 @@ export interface FaultKindSpec {
 	params: FaultParamSpec[];
 }
 
-const dur = (d: number, min = 0): FaultParamSpec =>
-	({ key: "durationS", label: "lasts", unit: "s (0 = until cleared)", default: d, min, max: 7200, step: 5 });
-
-// Mirrors FAULT_KINDS in gs/practice.py, which is the one that is enforced.
-export const FAULT_KINDS: Record<FaultKind, FaultKindSpec> = {
+// What each parameter is called on screen; its default and limits are gs's (gs/protocol.py FAULT_KINDS),
+// which practice.py enforces.
+type Look = { label: string; unit: string; step: number };
+const DUR: Look = { label: "lasts", unit: "s (0 = until cleared)", step: 5 };
+const LOOKS: Record<FaultKind, { label: string; needs: string; params: Record<string, Look> }> = {
 	gust: {
-		label: "Wind gust", route: "sim",
-		needs: "the sim run started through AircraftSim's API (make dev)",
-		params: [
-			{ key: "speedMps", label: "speed", unit: "m/s", default: 6, min: 0.1, max: 30, step: 0.5 },
-			{ key: "fromDeg", label: "from", unit: "° (where it blows from)", default: 270, min: 0, max: 360, step: 5 },
-			{ key: "rampS", label: "ramps in over", unit: "s", default: 8, min: 0, max: 120, step: 1 },
-			{ key: "holdS", label: "holds for", unit: "s", default: 30, min: 1, max: 3600, step: 5 },
-		],
+		label: "Wind gust", needs: "the sim run started through AircraftSim's API (make dev)",
+		params: {
+			speedMps: { label: "speed", unit: "m/s", step: 0.5 },
+			fromDeg: { label: "from", unit: "° (where it blows from)", step: 5 },
+			rampS: { label: "ramps in over", unit: "s", step: 1 },
+			holdS: { label: "holds for", unit: "s", step: 5 },
+		},
 	},
 	cloud: {
-		label: "Cloud (solar drops)", route: "sim",
-		needs: "the sim run started through AircraftSim's API (make dev)",
-		params: [
-			{ key: "irradianceWm2", label: "irradiance", unit: "W/m²", default: 150, min: 0, max: 1400, step: 10 },
-			dur(120),
-		],
+		label: "Cloud (solar drops)", needs: "the sim run started through AircraftSim's API (make dev)",
+		params: { irradianceWm2: { label: "irradiance", unit: "W/m²", step: 10 }, durationS: DUR },
 	},
 	cell_sag: {
-		label: "Battery cell sag", route: "sim",
-		needs: "the sim run started through AircraftSim's API, with its battery model",
-		params: [
-			{ key: "cell", label: "cell", unit: "#", default: 0, min: 0, max: 31, step: 1 },
-			{ key: "dropV", label: "drops by", unit: "V", default: 0.4, min: 0.01, max: 2, step: 0.05 },
-			dur(60),
-		],
+		label: "Battery cell sag", needs: "the sim run started through AircraftSim's API, with its battery model",
+		params: {
+			cell: { label: "cell", unit: "#", step: 1 },
+			dropV: { label: "drops by", unit: "V", step: 0.05 },
+			durationS: DUR,
+		},
 	},
-	rail_fault: {
-		label: "Power rail fault", route: "sim",
-		needs: "the firmware_itl rig (a simulated PowerBoard)",
-		params: [dur(0)],
-	},
-	gps_loss: {
-		label: "GPS loss", route: "mav",
-		needs: "SYS_FAILURE_EN = 1 on PX4, or it refuses",
-		params: [dur(30)],
-	},
-	airspeed_fail: {
-		label: "Airspeed sensor failure", route: "mav",
-		needs: "SYS_FAILURE_EN = 1 on PX4, or it refuses",
-		params: [dur(60)],
-	},
+	rail_fault: { label: "Power rail fault", needs: "the firmware_itl rig (a simulated PowerBoard)", params: { durationS: DUR } },
+	gps_loss: { label: "GPS loss", needs: "SYS_FAILURE_EN = 1 on PX4, or it refuses", params: { durationS: DUR } },
+	airspeed_fail: { label: "Airspeed sensor failure", needs: "SYS_FAILURE_EN = 1 on PX4, or it refuses", params: { durationS: DUR } },
 	link_loss: {
-		label: "Telemetry link loss", route: "gs",
-		needs: "nothing: gs itself goes silent. NAV_DLL_ACT decides what PX4 does",
-		params: [{ ...dur(20, 1), unit: "s" }],
+		label: "Telemetry link loss", needs: "nothing: gs itself goes silent. NAV_DLL_ACT decides what PX4 does",
+		params: { durationS: { ...DUR, unit: "s" } },
 	},
 };
+
+export const FAULT_KINDS = Object.fromEntries(Object.entries(LOOKS).map(([kind, look]) => {
+	const gs = GS_FAULT_KINDS[kind as FaultKind];
+	const params = Object.entries(gs.params as Record<string, Limits>).map(([key, lim]) =>
+		({ key, ...look.params[key], default: lim.default, min: lim.min, max: lim.max }));
+	return [kind, { label: look.label, route: gs.route, needs: look.needs, params }];
+})) as Record<FaultKind, FaultKindSpec>;
 
 export function newFault(kind: FaultKind, id: string): PlannedFault {
 	const params: Record<string, number | string> = {};
@@ -140,12 +128,12 @@ export function newFault(kind: FaultKind, id: string): PlannedFault {
 
 /** The first problem gs would refuse the plan for, or null. */
 export function planProblem(plan: OpsPlan): string | null {
-	if (!(plan.vlosM >= 50 && plan.vlosM <= 10000)) return "the VLOS limit must be 50..10000 m";
+	if (!(plan.vlosM >= VLOS_M.min && plan.vlosM <= VLOS_M.max)) return `the VLOS limit must be ${VLOS_M.min}..${VLOS_M.max} m`;
 	const ids = new Set<string>();
 	for (const s of plan.stations) {
 		if (ids.has(s.id)) return `id ${s.id} is used twice`;
 		ids.add(s.id);
-		if (!(s.eyeM >= 0 && s.eyeM <= 30)) return `${s.name || ROLES[s.role].short}: eye height must be 0..30 m`;
+		if (!(s.eyeM >= EYE_M.min && s.eyeM <= EYE_M.max)) return `${s.name || ROLES[s.role].short}: eye height must be ${EYE_M.min}..${EYE_M.max} m`;
 	}
 	for (const f of plan.faults) {
 		if (ids.has(f.id)) return `id ${f.id} is used twice`;
@@ -165,8 +153,8 @@ export function planProblem(plan: OpsPlan): string | null {
 			return `${name}: pick a waypoint number`;
 		}
 		if (f.expect && !/^[A-Z0-9_.]{1,32}$/.test(f.expect.mode)) return `${name}: expected mode like AUTO.RTL`;
-		if (f.expect && !(f.expect.withinS >= 1 && f.expect.withinS <= 600)) {
-			return `${name}: the response window must be 1..600 s`;
+		if (f.expect && !(f.expect.withinS >= EXPECT_WITHIN_S.min && f.expect.withinS <= EXPECT_WITHIN_S.max)) {
+			return `${name}: the response window must be ${EXPECT_WITHIN_S.min}..${EXPECT_WITHIN_S.max} s`;
 		}
 	}
 	return null;
@@ -210,7 +198,7 @@ export function fromOpsFile(text: string): { plan: OpsPlan } | { error: string }
 	const stations = (Array.isArray(r.stations) ? r.stations : []).filter((s): s is Station =>
 		!!s && typeof s.id === "string" && s.role in ROLES
 		&& Number.isFinite(s.lat) && Number.isFinite(s.lon))
-		.map((s) => ({ ...s, name: s.name ?? "", eyeM: Number.isFinite(s.eyeM) ? s.eyeM : 1.7 }));
+		.map((s) => ({ ...s, name: s.name ?? "", eyeM: Number.isFinite(s.eyeM) ? s.eyeM : EYE_M.default }));
 	const faults = (Array.isArray(r.faults) ? r.faults : []).filter((f): f is PlannedFault =>
 		!!f && typeof f.id === "string" && f.kind in FAULT_KINDS)
 		.map((f) => ({ ...newFault(f.kind, f.id), ...f, params: { ...newFault(f.kind, f.id).params, ...f.params } }));

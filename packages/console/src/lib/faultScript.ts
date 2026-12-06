@@ -2,6 +2,7 @@ import {
 	FAULT_KINDS, EMPTY_PLAN, planProblem, tPlus,
 	type FaultKind, type FaultTrigger, type PlannedFault,
 } from "@/lib/ops";
+import { EXPECT_WITHIN_S, MODE_WORDS } from "@/link/protocol.gen";
 
 // The practice faults as a script, one per line: WHEN, WHAT, then optional `expect MODE [within Ns]`, a "quoted name"
 // and `-- note`, e.g. `at 2:00  gust 8 m/s from 270 ramp 5s hold 30s  expect RTL within 30s`. OpsPlan.faults stays the truth.
@@ -20,12 +21,10 @@ export const SCRIPT_KINDS: Record<FaultKind, { word: string; example: string; ar
 	link_loss: { word: "link loss", example: "by hand   link loss 45s   expect RTL within 30s", args: "for DUR (1..600 s)" },
 };
 
-// Spoken mode names to the PX4 names gs grades against.
-const MODE_ALIASES: Record<string, string> = {
-	RTL: "AUTO.RTL", LOITER: "AUTO.LOITER", HOLD: "AUTO.LOITER", LAND: "AUTO.LAND", MISSION: "AUTO.MISSION",
-	AUTO: "AUTO.MISSION", POSITION: "POSCTL", ALTITUDE: "ALTCTL",
-};
-const DEFAULT_WITHIN_S = 30;
+// Spoken mode names to the PX4 names gs grades against (gs/protocol.py MODE_WORDS).
+const MODE_ALIASES: Record<string, string> = Object.fromEntries(
+	Object.entries(MODE_WORDS).map(([w, m]) => [w.toUpperCase(), m.full]));
+const DEFAULT_WITHIN_S = EXPECT_WITHIN_S.default;
 
 /** "30", "30s", "2min", "2m", "1:30", "1h" as seconds, or null. */
 export function parseDuration(word: string): number | null {

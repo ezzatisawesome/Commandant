@@ -8,17 +8,12 @@ import { telemetryClient } from "@/services/telemetry";
 import { pushStatus } from "@/stores/statustext.store";
 import { IS_VIEW } from "@/lib/envs";
 import { CommandBar } from "./CommandBar";
+import { MESSAGE_IDS, STREAM_CHOICES } from "@/link/protocol.gen";
 
 // The command surface: arm/disarm, mode changes, takeoff and RTL, plus stream rates.
 
-const STREAMS: Array<{ id: number; label: string }> = [
-	{ id: 30, label: "ATTITUDE" },
-	{ id: 33, label: "GLOBAL_POSITION_INT" },
-	{ id: 74, label: "VFR_HUD" },
-	{ id: 87, label: "POSITION_TARGET" },
-	{ id: 147, label: "BATTERY_STATUS" },
-	{ id: 375, label: "ACTUATOR_OUTPUT" },
-];
+// The rates offered here (gs/protocol.py STREAM_CHOICES).
+const STREAMS = STREAM_CHOICES.map((label) => ({ id: MESSAGE_IDS[label], label }));
 
 export default function CommandsPanel() {
 	const linkState = useStore($linkState);

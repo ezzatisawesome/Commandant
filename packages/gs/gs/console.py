@@ -11,13 +11,15 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from . import protocol as P
+
 SCRIPT_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.cmd$")
 SCRIPT_MAX_BYTES = 64 * 1024
 LABEL_MAX = {"name": 40, "via": 80}
 RAW_PARAMS = 7
 # Commands gs sends with checks of their own: the pack relay one at a time
 # (its acks name no pack), a stream rate within the link budget.
-RAW_NOT_ALLOWED = {31011: "pack", 511: "stream"}
+RAW_NOT_ALLOWED = P.RAW_NOT_ALLOWED
 
 
 class ConsoleError(ValueError):

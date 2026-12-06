@@ -43,23 +43,11 @@ from typing import Any, Callable
 
 from pymavlink import mavutil
 
+from . import protocol as P
+
 ROLES = ("pic", "vo", "gcs", "launch", "spectator")
 
-#: kind -> (route, {param: (default, lo, hi)}). Durations of 0 mean "until
-#: cleared by hand", except where the kind's floor says otherwise.
-FAULT_KINDS: dict[str, tuple[str, dict[str, tuple[float, float, float]]]] = {
-    "gust": ("sim", {"speedMps": (6.0, 0.1, 30.0), "fromDeg": (270.0, 0.0, 360.0),
-                     "rampS": (8.0, 0.0, 120.0), "holdS": (30.0, 1.0, 3600.0)}),
-    "cloud": ("sim", {"irradianceWm2": (150.0, 0.0, 1400.0), "durationS": (120.0, 0.0, 7200.0)}),
-    "cell_sag": ("sim", {"cell": (0.0, 0.0, 31.0), "dropV": (0.4, 0.01, 2.0),
-                         "durationS": (60.0, 0.0, 7200.0)}),
-    "rail_fault": ("sim", {"durationS": (0.0, 0.0, 7200.0)}),
-    "gps_loss": ("mav", {"durationS": (30.0, 0.0, 3600.0)}),
-    "airspeed_fail": ("mav", {"durationS": (60.0, 0.0, 3600.0)}),
-    # Never latched: a blackout nobody remembers to clear is the aircraft's
-    # problem, not the drill's.
-    "link_loss": ("gs", {"durationS": (20.0, 1.0, 600.0)}),
-}
+FAULT_KINDS = P.FAULT_KINDS   # kind -> (route, {param: (default, lo, hi)})
 
 #: What the crew's log calls each kind when a fault has no label of its own.
 KIND_NAMES = {
@@ -109,7 +97,7 @@ def validate_ops_plan(plan: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "version": 1,
         "name": _text(plan.get("name"), "name", 80),
-        "vlosM": _num(plan.get("vlosM", 1000.0), "vlosM", 50.0, 10000.0),
+        "vlosM": _num(plan.get("vlosM", P.VLOS_M[0]), "vlosM", *P.VLOS_M[1:]),
         "stations": [],
         "faults": [],
     }
@@ -137,7 +125,7 @@ def validate_ops_plan(plan: Any) -> dict[str, Any]:
             "name": _text(s.get("name"), f"{where} name", 40),
             "lat": _num(s.get("lat"), f"{where} lat", -90.0, 90.0),
             "lon": _num(s.get("lon"), f"{where} lon", -180.0, 180.0),
-            "eyeM": _num(s.get("eyeM", 1.7), f"{where} eyeM", 0.0, 30.0),
+            "eyeM": _num(s.get("eyeM", P.EYE_M[0]), f"{where} eyeM", *P.EYE_M[1:]),
         })
 
     for i, f in enumerate(faults):
@@ -188,7 +176,8 @@ def validate_ops_plan(plan: Any) -> dict[str, Any]:
                     or not _MODE.match(expect["mode"]):
                 raise OpsPlanError(f"{where}: expect.mode must be a mode name like AUTO.RTL")
             expect = {"mode": expect["mode"],
-                      "withinS": _num(expect.get("withinS", 30.0), f"{where} expect.withinS", 1.0, 600.0)}
+                      "withinS": _num(expect.get("withinS", P.EXPECT_WITHIN_S[0]), f"{where} expect.withinS",
+                                         *P.EXPECT_WITHIN_S[1:])}
 
         out["faults"].append({
             "id": fid, "kind": kind,
@@ -376,7 +365,7 @@ class Practice:
                 raise OpsPlanError(why)
             if not isinstance(fault, dict):
                 raise OpsPlanError("the fault must be an object")
-            base = self.plan or {"version": 1, "name": "", "vlosM": 1000.0, "stations": [], "faults": []}
+            base = self.plan or {"version": 1, "name": "", "vlosM": P.VLOS_M[0], "stations": [], "faults": []}
             plan = validate_ops_plan({**base, "faults": [*base["faults"], {**fault, "trigger": {"at": "manual"}}]})
             fid = plan["faults"][-1]["id"]
             self.plan = plan

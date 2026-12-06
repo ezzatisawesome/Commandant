@@ -4,7 +4,8 @@
 import type { FaultEvent, OpsPlan, PracticeState } from "@/lib/ops";
 import { FAULT_KINDS } from "@/lib/ops";
 import { describeFault } from "@/lib/faultScript";
-import { MAV_RESULT, mavCmdLabel } from "./mavlink";
+import { MAV_RESULT_NAMES as MAV_RESULT } from "@/link/protocol.gen";
+import { mavCmdLabel } from "./parse";
 import { FINAL_TIMEOUT_MS } from "./runner";
 
 /** sent ›, ok ✓, wait …(interim), retry ↻, fail ✗, px4 · (autopilot text), fault ◆. */

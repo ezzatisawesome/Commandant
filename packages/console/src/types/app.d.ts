@@ -123,14 +123,8 @@ export type LandedState = "on_ground" | "in_air" | "takeoff" | "landing";
 // Link health as reported by the gs daemon's link manager.
 export type LinkState = "connecting" | "alive" | "stale" | "lost";
 
-// Commands the UI can issue.
-export type CommandName =
-    | "arm" | "disarm" | "set_mode"
-    | "takeoff" | "land" | "rtl" | "hold" | "reposition"
-    // Stream control: args { msgId, hz }, hz 0 stops the stream.
-    | "set_message_interval"
-    // One battery pack through PX4's relay: args { node, action: "on" | "off" | "clear" }.
-    | "pack";
+// Commands the UI can issue: gs's named commands (gs/protocol.py COMMANDS).
+export type { CommandName } from "@/link/protocol.gen";
 
 // The console -> gs messages are built in services/telemetry.ts; their shapes
 // are docs/ws-contract.md's.

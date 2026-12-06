@@ -3,10 +3,10 @@
 
 import type { LinkState, TelemetryFrame } from "@/types/app";
 import { isNum } from "@/lib/flightGeometry";
+import { PACK_ACTIONS as PACK_ACTION_CODES, PACK_SILENT_MS } from "@/link/protocol.gen";
 
 export const PACK_UNITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
-/** No status for this long is a silent pack (gs packs.py SILENT_MS). */
-export const PACK_SILENT_MS = 5000;
+export { PACK_SILENT_MS };
 
 const ALARM = "rounded-sm bg-red-500 px-1 font-semibold text-white";
 
@@ -57,7 +57,7 @@ export function packTiles(f: TelemetryFrame | null | undefined): PackTile[] {
 }
 
 // Commanding a pack: gs relays it through PX4 (MAV_CMD_USER_2) and answers in words (gs packs.py ack_text).
-export type PackAction = "on" | "off" | "clear";
+export type PackAction = keyof typeof PACK_ACTION_CODES;
 
 export const PACK_ACTIONS: ReadonlyArray<{ action: PackAction; label: string; title: string }> = [
 	{ action: "on", label: "On", title: "Close the pack's switches. Allowed while armed: the way back from a lockout once it ends" },

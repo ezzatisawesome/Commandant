@@ -1,5 +1,6 @@
 import { JulianDate, SkyBox } from "cesium";
 import { v4 as uuidv4 } from "uuid";
+import { PACK_ACK_WAIT_MS } from "@/link/protocol.gen";
 
 import type {
 	AckMessage,
@@ -55,8 +56,8 @@ const SEVERITY_WARNING = 4;
 // about 1 s, and allows 15 s for the final result after MAV_RESULT_IN_PROGRESS.
 const COMMAND_TIMEOUT_MS = 5000;
 const COMMAND_IN_PROGRESS_TIMEOUT_MS = 20000;
-// gs sends a pack command once and waits 6 s for the pack's answer (packs.py ACK_WAIT_MS).
-const PACK_COMMAND_TIMEOUT_MS = 9000;
+// gs sends a pack command once and waits PACK_ACK_WAIT_MS for the pack's answer; the console waits longer, to hear gs say so.
+const PACK_COMMAND_TIMEOUT_MS = PACK_ACK_WAIT_MS + 3000;
 const PARAM_TIMEOUT_MS = 8000;
 // A plan transfer's leash is on SILENCE, not the whole transfer: every
 // mission_progress re-arms it. A fixed total said "timeout" on a long plan over

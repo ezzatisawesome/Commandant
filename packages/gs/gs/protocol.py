@@ -1,0 +1,215 @@
+"""The facts gs and the console both need, in one place.
+
+gs enforces these; the console shows and pre-checks them. Before this module the
+console carried hand-typed copies (px4Modes.ts, console/mavlink.ts, the pack
+numbers in packs.ts and telemetry.ts, the practice limits in ops.ts), each a
+mirror that could drift. Now the console imports `src/link/protocol.gen.ts`,
+written from this module:
+
+    cd packages/gs && uv run python -m gs.protocol      # rewrites the .ts
+
+and a gs test fails while the written file differs from what this module would
+write (tests/test_protocol.py), so a change here cannot ship without the
+console's copy.
+
+Only data lives here: the rules that USE it stay with their owners (bridge.py
+builds commands, packs.py words a pack's answer, practice.py validates a plan).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+# The same dialect bridge.py binds (MAVLink 2; see there).
+os.environ.setdefault("MAVLINK20", "1")
+from pymavlink import mavutil  # noqa: E402
+
+M = mavutil.mavlink
+
+# --- PX4 flight modes ---------------------------------------------------------
+# HEARTBEAT.custom_mode = main << 16 | sub << 24; `sub` only matters for AUTO.
+MAIN_MODES = {1: "MANUAL", 2: "ALTCTL", 3: "POSCTL", 4: "AUTO", 5: "ACRO",
+              6: "OFFBOARD", 7: "STABILIZED", 8: "RATTITUDE"}
+AUTO_MAIN = 4
+AUTO_SUBMODES = {1: "READY", 2: "TAKEOFF", 3: "LOITER", 4: "MISSION", 5: "RTL",
+                 6: "LAND", 7: "RTGS", 8: "FOLLOW", 9: "PRECLAND"}
+
+#: Every word an operator types for a mode, lower-case, to (main, sub).
+MODE_WORDS = {
+    "manual": (1, 0), "altctl": (2, 0), "altitude": (2, 0), "posctl": (3, 0),
+    "position": (3, 0), "acro": (5, 0), "offboard": (6, 0), "stabilized": (7, 0),
+    "ready": (4, 1), "takeoff": (4, 2), "hold": (4, 3), "loiter": (4, 3),
+    "mission": (4, 4), "auto": (4, 4), "rtl": (4, 5), "land": (4, 6), "precland": (4, 9),
+}
+
+#: Modes where the RC sticks fly the aircraft: switching into one is confirmed
+#: by typing the mode's name.
+STICK_MODES = (1, 2, 3, 5, 7)
+
+
+def mode_name(main: int, sub: int) -> str:
+    """The name gs puts in the frame's `mode` for a (main, sub) pair."""
+    if main == AUTO_MAIN:
+        return f"AUTO.{AUTO_SUBMODES.get(sub, sub)}"
+    return MAIN_MODES.get(main, f"MODE{main}")
+
+
+# --- commands -------------------------------------------------------------------
+#: ARM_DISARM param2 that makes PX4 skip its preflight checks.
+FORCE_ARM_MAGIC = 21196
+
+#: The MAV_CMD each named WS command goes out as. `hold` is a mode switch in PX4.
+COMMANDS = {
+    "arm": M.MAV_CMD_COMPONENT_ARM_DISARM, "disarm": M.MAV_CMD_COMPONENT_ARM_DISARM,
+    "set_mode": M.MAV_CMD_DO_SET_MODE, "hold": M.MAV_CMD_DO_SET_MODE,
+    "takeoff": M.MAV_CMD_NAV_TAKEOFF, "land": M.MAV_CMD_NAV_LAND,
+    "rtl": M.MAV_CMD_NAV_RETURN_TO_LAUNCH, "reposition": M.MAV_CMD_DO_REPOSITION,
+    "set_message_interval": M.MAV_CMD_SET_MESSAGE_INTERVAL,
+    "pack": 31011,
+}
+
+#: After MAV_RESULT_IN_PROGRESS, how long gs waits for the final ack.
+CMD_IN_PROGRESS_MS = 15000
+
+# --- battery packs (mojave-px4 bms_control.hpp) ------------------------------------
+MAV_CMD_PACK = 31011                         # MAV_CMD_USER_2
+PACK_ACTIONS = {"off": 0, "on": 1, "clear": 2}   # OutputCmd COMMAND_DISABLE / ENABLE / CLEAR_FAULTS
+# The pack answers within its 4 s watchdog and PX4 waits 4.5 s for it, so a pack
+# command is sent once and its ack waited for this long.
+PACK_ACK_WAIT_MS = 6000
+# No status for this long, while the vehicle link is up, is a silent pack.
+PACK_SILENT_MS = 5000
+
+#: Commands gs sends with checks of their own, so `command_raw` refuses them.
+RAW_NOT_ALLOWED = {MAV_CMD_PACK: "pack", int(M.MAV_CMD_SET_MESSAGE_INTERVAL): "stream"}
+
+# --- geofence -----------------------------------------------------------------------
+FENCE_POLYGON_MIN_VERTICES = 3   # two points bound no area; a circle needs a radius > 0
+
+# --- practice (gs practice.py enforces) -----------------------------------------------
+#: (default, lo, hi)
+VLOS_M = (1000.0, 50.0, 10000.0)
+EYE_M = (1.7, 0.0, 30.0)
+EXPECT_WITHIN_S = (30.0, 1.0, 600.0)
+#: kind -> (route, {param: (default, lo, hi)}). A duration of 0 is "until cleared".
+FAULT_KINDS: dict[str, tuple[str, dict[str, tuple[float, float, float]]]] = {
+    "gust": ("sim", {"speedMps": (6.0, 0.1, 30.0), "fromDeg": (270.0, 0.0, 360.0),
+                     "rampS": (8.0, 0.0, 120.0), "holdS": (30.0, 1.0, 3600.0)}),
+    "cloud": ("sim", {"irradianceWm2": (150.0, 0.0, 1400.0), "durationS": (120.0, 0.0, 7200.0)}),
+    "cell_sag": ("sim", {"cell": (0.0, 0.0, 31.0), "dropV": (0.4, 0.01, 2.0),
+                         "durationS": (60.0, 0.0, 7200.0)}),
+    "rail_fault": ("sim", {"durationS": (0.0, 0.0, 7200.0)}),
+    "gps_loss": ("mav", {"durationS": (30.0, 0.0, 3600.0)}),
+    "airspeed_fail": ("mav", {"durationS": (60.0, 0.0, 3600.0)}),
+    # Never latched: a blackout nobody remembers to clear is the aircraft's problem.
+    "link_loss": ("gs", {"durationS": (20.0, 1.0, 600.0)}),
+}
+
+# --- names, for showing numbers to people ---------------------------------------------
+#: The messages the console names (its `stream` verb, the rate panel).
+MESSAGE_NAMES = (
+    "HEARTBEAT", "SYS_STATUS", "SYSTEM_TIME", "GPS_RAW_INT", "GPS_STATUS", "SCALED_IMU", "RAW_IMU",
+    "SCALED_PRESSURE", "ATTITUDE", "ATTITUDE_QUATERNION", "LOCAL_POSITION_NED", "GLOBAL_POSITION_INT",
+    "SERVO_OUTPUT_RAW", "MISSION_CURRENT", "NAV_CONTROLLER_OUTPUT", "RC_CHANNELS", "VFR_HUD",
+    "ATTITUDE_TARGET", "POSITION_TARGET_LOCAL_NED", "POSITION_TARGET_GLOBAL_INT", "HIL_ACTUATOR_CONTROLS",
+    "HIGHRES_IMU", "TIMESYNC", "ALTITUDE", "BATTERY_STATUS", "ESTIMATOR_STATUS", "WIND_COV",
+    "VIBRATION", "HOME_POSITION", "EXTENDED_SYS_STATE", "STATUSTEXT", "ESC_INFO", "ESC_STATUS",
+    "ODOMETRY", "DEBUG_FLOAT_ARRAY", "ACTUATOR_OUTPUT_STATUS",
+)
+#: Messages the bound dialect lacks (MAVLink's development.xml), by number.
+_UNBOUND_MSG_IDS = {"ESC_INFO": 290, "ESC_STATUS": 291}
+#: The rates the Commands panel offers to change, in its order.
+STREAM_CHOICES = ("ATTITUDE", "GLOBAL_POSITION_INT", "VFR_HUD", "POSITION_TARGET_GLOBAL_INT",
+                  "BATTERY_STATUS", "ACTUATOR_OUTPUT_STATUS")
+
+_NAMED_CMDS = (
+    "MAV_CMD_NAV_WAYPOINT", "MAV_CMD_NAV_LOITER_UNLIM", "MAV_CMD_NAV_RETURN_TO_LAUNCH",
+    "MAV_CMD_NAV_LAND", "MAV_CMD_NAV_TAKEOFF", "MAV_CMD_DO_SET_MODE", "MAV_CMD_DO_CHANGE_SPEED",
+    "MAV_CMD_DO_REPOSITION", "MAV_CMD_COMPONENT_ARM_DISARM", "MAV_CMD_INJECT_FAILURE",
+    "MAV_CMD_SET_MESSAGE_INTERVAL", "MAV_CMD_REQUEST_MESSAGE", "MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES",
+    "MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN",
+)
+#: MAV_CMD number -> the name shown beside it.
+MAV_CMD_NAMES: dict[int, str] = {
+    **{int(getattr(M, n)): n for n in _NAMED_CMDS},
+    MAV_CMD_PACK: "MAV_CMD_USER_2 (pack relay)",
+}
+#: MAV_RESULT number -> name, without the prefix.
+MAV_RESULT_NAMES: dict[int, str] = {
+    v: e.name.removeprefix("MAV_RESULT_") for v, e in M.enums["MAV_RESULT"].items()
+    if not e.name.endswith("_ENUM_END")
+}
+MAV_RESULT_NAMES.setdefault(6, "CANCELLED")    # in MAVLink's common.xml, missing from this pymavlink
+
+
+# --- the console's copy ---------------------------------------------------------------
+TS_PATH = Path(__file__).resolve().parents[2] / "console" / "src" / "link" / "protocol.gen.ts"
+
+
+def _js(v: object) -> str:
+    return json.dumps(v, ensure_ascii=False)
+
+
+def _limits(t: tuple[float, float, float]) -> dict[str, float]:
+    return {"default": t[0], "min": t[1], "max": t[2]}
+
+
+def typescript() -> str:
+    """protocol.gen.ts, exactly as this module states it."""
+    words = {w: {"main": m, "sub": s, "full": mode_name(m, s)} for w, (m, s) in MODE_WORDS.items()}
+    msg_ids = {n: _UNBOUND_MSG_IDS.get(n) or int(getattr(M, f"MAVLINK_MSG_ID_{n}")) for n in MESSAGE_NAMES}
+    faults = {k: {"route": r, "params": {p: _limits(t) for p, t in ps.items()}}
+              for k, (r, ps) in FAULT_KINDS.items()}
+    lines = [
+        "// GENERATED by packages/gs/gs/protocol.py (cd packages/gs && uv run python -m gs.protocol).",
+        "// Do not edit: gs enforces these, and a gs test fails while this file is stale.",
+        "",
+        "export interface Px4Mode { main: number; sub: number; full: string }",
+        "export interface Limits { default: number; min: number; max: number }",
+        "",
+        f"export const MAIN_MODES: Record<number, string> = {_js(MAIN_MODES)};",
+        f"export const AUTO_SUBMODES: Record<number, string> = {_js(AUTO_SUBMODES)};",
+        "/** Every word an operator types for a mode, lower-case. */",
+        f"export const MODE_WORDS: Record<string, Px4Mode> = {_js(words)};",
+        "/** custom_mode main -> name, for the modes where the RC sticks fly the aircraft. */",
+        f"export const STICK_MODES: Record<number, string> = {_js({m: MAIN_MODES[m] for m in STICK_MODES})};",
+        "",
+        f"export const FORCE_ARM_MAGIC = {FORCE_ARM_MAGIC};",
+        "/** The MAV_CMD each named gs command goes out as. */",
+        f"export const COMMANDS = {_js(COMMANDS)} as const;",
+        "export type CommandName = keyof typeof COMMANDS;",
+        f"export const CMD_IN_PROGRESS_MS = {CMD_IN_PROGRESS_MS};",
+        "",
+        f"export const MAV_CMD_PACK = {MAV_CMD_PACK};",
+        f"export const PACK_ACTIONS = {_js(PACK_ACTIONS)} as const;",
+        f"export const PACK_ACK_WAIT_MS = {PACK_ACK_WAIT_MS};",
+        f"export const PACK_SILENT_MS = {PACK_SILENT_MS};",
+        f"export const RAW_NOT_ALLOWED: Record<number, string> = {_js(RAW_NOT_ALLOWED)};",
+        "",
+        f"export const FENCE_POLYGON_MIN_VERTICES = {FENCE_POLYGON_MIN_VERTICES};",
+        "",
+        f"export const VLOS_M: Limits = {_js(_limits(VLOS_M))};",
+        f"export const EYE_M: Limits = {_js(_limits(EYE_M))};",
+        f"export const EXPECT_WITHIN_S: Limits = {_js(_limits(EXPECT_WITHIN_S))};",
+        f"export const FAULT_KINDS = {_js(faults)} as const;",
+        "",
+        f"export const MESSAGE_IDS: Record<string, number> = {_js(msg_ids)};",
+        f"export const STREAM_CHOICES = {_js(list(STREAM_CHOICES))} as const;",
+        f"export const MAV_CMD_NAMES: Record<number, string> = {_js(MAV_CMD_NAMES)};",
+        f"export const MAV_RESULT_NAMES: Record<number, string> = {_js(MAV_RESULT_NAMES)};",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> int:
+    TS_PATH.write_text(typescript())
+    print(f"wrote {TS_PATH}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

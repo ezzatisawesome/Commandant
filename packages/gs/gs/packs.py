@@ -21,6 +21,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from . import protocol as P
+
 ARRAY_NAME = "BMS"
 LAYOUT_VERSION = 1           # the layout only grows: a later one still starts with this
 LAYOUT_LEN = 23
@@ -29,7 +31,7 @@ CELLS, NTCS = 6, 4
 TEMP_ABSENT = -128
 # No array for this long, while the vehicle link itself is up, is a silent pack.
 # PX4 sends each pack at 1 Hz on a radio and gives up on one after 3 s.
-SILENT_MS = 5000
+SILENT_MS = P.PACK_SILENT_MS
 # A charge-only fault opens the charge switch and retries it every 30 s. A
 # reopening this soon after a close is that retry failing, not news.
 CHARGE_RETRY_MS = 5000
@@ -363,14 +365,14 @@ class PackWatch:
 # COMMAND_ACK carries the pack's RESULT_* in `progress` and its state after the
 # command in `result_param2`. The wording mirrors mojave-fsw
 # tools/dut-driver/px4_bms.py (command_pack).
-MAV_CMD_PACK = 31011                        # MAV_CMD_USER_2
-ACTIONS = {"off": 0, "on": 1, "clear": 2}   # OutputCmd COMMAND_DISABLE / ENABLE / CLEAR_FAULTS
+MAV_CMD_PACK = P.MAV_CMD_PACK                # MAV_CMD_USER_2
+ACTIONS = P.PACK_ACTIONS                    # OutputCmd COMMAND_DISABLE / ENABLE / CLEAR_FAULTS
 _ACTION_WORDS = {0: "off", 1: "on", 2: "clear faults"}
 _STATE_WORDS = {0: "off", 1: "on", 2: "locked out"}
 # The pack answers within its 4 s watchdog and PX4 waits 4.5 s for it, so a
 # pack command is sent once and its ack waited for this long: a resend inside
 # that window only meets PX4 still busy with the first.
-ACK_WAIT_MS = 6000
+ACK_WAIT_MS = P.PACK_ACK_WAIT_MS
 # Why PX4 acks a command that was not applied, by (MAV_RESULT, the pack's RESULT_*).
 _PACK_REFUSALS = {(2, 2): "the pack's interlocks blocked it (a fault, LOCKOUT or a silent AFE)",
                   (4, 0): "the pack rejected the request or did not answer"}

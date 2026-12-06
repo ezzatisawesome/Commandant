@@ -38,6 +38,7 @@ from . import console as _console
 from . import endpoint as _endpoint
 from . import host as _host
 from . import packs as _bms
+from . import protocol as P
 from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here)
 from .events import EventDecoder, find_metadata
 from .flightlog import FlightLog
@@ -86,7 +87,7 @@ GCS_SYSTEM = 255                 # our own identity on the wire (QGC convention)
 GCS_COMPONENT = 190              # MAV_COMP_ID_MISSIONPLANNER
 CMD_MAX_TRIES = 3                # COMMAND_LONG sends before "timeout"
 CMD_RETRY_MS = 1000
-CMD_IN_PROGRESS_MS = 15000       # after MAV_RESULT_IN_PROGRESS, the wait for the final ack
+CMD_IN_PROGRESS_MS = P.CMD_IN_PROGRESS_MS   # after MAV_RESULT_IN_PROGRESS, the wait for the final ack
 LATE_ACK_WINDOW_MS = 10000       # an ACK this long after a timeout is that command's echo
 MODE_VERIFY_MS = 5000            # a mode command's verdict is the mode PX4 then reports
 HOST_SAMPLE_MS = 5000
@@ -243,7 +244,7 @@ def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
     what it can prove wrong rather than forwarding it for PX4 to interpret."""
     mode_flag = float(M.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED)
     if name in ("arm", "disarm"):
-        force = 21196.0 if bool(args.get("force", False)) else 0.0
+        force = float(P.FORCE_ARM_MAGIC) if bool(args.get("force", False)) else 0.0
         return M.MAV_CMD_COMPONENT_ARM_DISARM, [1.0 if name == "arm" else 0.0, force, 0, 0, 0, 0, 0]
     if name == "set_mode":
         return M.MAV_CMD_DO_SET_MODE, [mode_flag, int(args.get("main", 0)), int(args.get("sub", 0)), 0, 0, 0, 0]
@@ -448,7 +449,7 @@ def mission_item_fields(seq: int, item: dict[str, Any]) -> dict[str, Any]:
             "x": int(round(lat * 1e7)), "y": int(round(lon * 1e7)), "z": alt}
 
 
-FENCE_POLYGON_MIN_VERTICES = 3   # two points bound no area
+FENCE_POLYGON_MIN_VERTICES = P.FENCE_POLYGON_MIN_VERTICES   # two points bound no area
 
 
 def validate_fence_plan(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -588,16 +589,8 @@ def mission_item_to_console(msg: Any) -> dict[str, Any]:
 
 
 # --- PX4 flight modes (custom_mode main/sub) ------------------------------------
-_MAIN = ["", "MANUAL", "ALTCTL", "POSCTL", "AUTO", "ACRO", "OFFBOARD", "STABILIZED", "RATTITUDE"]
-_AUTO_SUB = ["", "READY", "TAKEOFF", "LOITER", "MISSION", "RTL", "LAND", "RTGS", "FOLLOW", "PRECLAND"]
-
-
 def decode_mode(custom_mode: int) -> str:
-    main = (custom_mode >> 16) & 0xFF
-    sub = (custom_mode >> 24) & 0xFF
-    if main == 4:
-        return f"AUTO.{_AUTO_SUB[sub] if sub < len(_AUTO_SUB) else sub}"
-    return _MAIN[main] if main < len(_MAIN) else f"MODE{main}"
+    return P.mode_name((custom_mode >> 16) & 0xFF, (custom_mode >> 24) & 0xFF)
 
 
 def pwm_pct(us: float) -> float:

@@ -5,8 +5,25 @@
 import type { CommandName } from "@/types/app";
 import type { PlannedFault } from "@/lib/ops";
 import { parseDuration, parseScript, parseSlash } from "@/lib/faultScript";
-import { px4Mode } from "@/lib/px4Modes";
-import { FORCE_MAGIC, MESSAGE_IDS, mavCmdLabel, messageName } from "./mavlink";
+import {
+	COMMANDS, FORCE_ARM_MAGIC, MAV_CMD_NAMES, MESSAGE_IDS, MODE_WORDS, STICK_MODES, type Px4Mode,
+} from "@/link/protocol.gen";
+
+/** A mode by any of its names: "loiter", "HOLD", "AUTO.LOITER", "auto.rtl". */
+export function px4Mode(word: string): Px4Mode | null {
+	const w = word.toLowerCase();
+	// Own keys only: `constructor` or `__proto__` would otherwise resolve from Object.prototype.
+	if (Object.hasOwn(MODE_WORDS, w)) return MODE_WORDS[w];
+	return Object.values(MODE_WORDS).find((m) => m.full.toLowerCase() === w) ?? null;
+}
+
+export function messageName(id: number): string | null {
+	return Object.entries(MESSAGE_IDS).find(([, v]) => v === id)?.[0] ?? null;
+}
+
+export function mavCmdLabel(n: number): string {
+	return `${MAV_CMD_NAMES[n] ?? "MAV_CMD"} (${n})`;
+}
 
 export type Action =
 	| { kind: "command"; name: CommandName; args: Record<string, unknown> }
@@ -255,9 +272,6 @@ function parseWait(w: string[]): Action {
 	return { kind: "wait", s };
 }
 
-/** Modes where the RC sticks fly the aircraft (custom_mode main), each confirmed by typing its name. */
-const STICK_MODES: Record<number, string> = { 1: "MANUAL", 2: "ALTCTL", 3: "POSCTL", 5: "ACRO", 7: "STABILIZED" };
-
 /** Every word a confirmation can ask for. */
 export const CONFIRM_WORDS: ReadonlySet<string> = new Set(["ARM", "FORCE", "DISARM", "SEND", "OFF", ...Object.values(STICK_MODES)]);
 
@@ -340,11 +354,7 @@ export function tracksCmdLog(action: Action): boolean {
 export function mavCmdOf(action: Action): number | null {
 	if (action.kind === "raw") return action.command;
 	if (action.kind !== "command") return null;
-	const table: Record<CommandName, number> = {
-		arm: 400, disarm: 400, set_mode: 176, takeoff: 22, land: 21, rtl: 20, hold: 176, reposition: 192,
-		set_message_interval: 511, pack: 31011,
-	};
-	return table[action.name] ?? null;
+	return COMMANDS[action.name] ?? null;
 }
 
 function paramsText(p: number[]): string {
@@ -359,8 +369,8 @@ export function describeAction(action: Action): string {
 			const cmd = mavCmdOf(action)!;
 			let p: number[] = [0, 0, 0, 0, 0, 0, 0];
 			switch (action.name) {
-				case "arm": p = [1, a.force ? FORCE_MAGIC : 0, 0, 0, 0, 0, 0]; break;
-				case "disarm": p = [0, a.force ? FORCE_MAGIC : 0, 0, 0, 0, 0, 0]; break;
+				case "arm": p = [1, a.force ? FORCE_ARM_MAGIC : 0, 0, 0, 0, 0, 0]; break;
+				case "disarm": p = [0, a.force ? FORCE_ARM_MAGIC : 0, 0, 0, 0, 0, 0]; break;
 				case "set_mode": p = [1, Number(a.main), Number(a.sub), 0, 0, 0, 0]; break;
 				case "takeoff": p = [0, 0, 0, 0, 0, 0, Number(a.alt)]; break;
 				case "reposition": p = [-1, 1, 0, 0, Number(a.lat), Number(a.lon), Number(a.alt)]; break;
@@ -415,7 +425,7 @@ export function complete(input: string, paramNames: string[] = []): { text: stri
 	if (before.length === 0) pool = VERBS.filter((v) => !v.scriptOnly).map((v) => v.verb);
 	else if (verb === "param" && before.length === 1) pool = ["set", "get", "refresh"];
 	else if (verb === "param" && before.length === 2 && /^(set|get)$/i.test(before[1])) { pool = paramNames; upper = true; }
-	else if (verb === "mode" && before.length === 1) pool = ["hold", "loiter", "mission", "rtl", "land", "takeoff", "posctl", "altctl", "manual", "stabilized", "acro", "offboard"];
+	else if (verb === "mode" && before.length === 1) pool = Object.keys(MODE_WORDS);
 	else if (verb === "stream" && before.length === 1) { pool = Object.keys(MESSAGE_IDS); upper = true; }
 	else if (verb === "mission" && before.length === 1) pool = ["pull", "set"];
 	else if ((verb === "arm" || verb === "disarm") && before.length === 1) pool = ["force"];
