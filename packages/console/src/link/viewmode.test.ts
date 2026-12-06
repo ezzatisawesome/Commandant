@@ -44,10 +44,10 @@ describe("view mode is read-only by construction", () => {
 			// A stream rate change is a command now, so it settles like one.
 			client.setStream(30, 10),
 			client.commandPack(41, "on"),
+			client.setCurrentMissionItem(2),
 		];
 		client.refreshParams();
 		client.pullMission();
-		client.setCurrentMissionItem(2);
 		expect(ws().sent).toEqual([]);
 		// They must settle IMMEDIATELY: send() drops the frame in view mode, and a push awaiting an ack
 		// that cannot come sat on a spinner for the 20 s mission timeout, then reported "timeout".

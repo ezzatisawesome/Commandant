@@ -811,7 +811,12 @@ heaviest test coverage**):
   would not pack as uint16 was logged on the hub with nothing sent back. PX4
   replies to the message itself with `MISSION_CURRENT` rather than an ack, so
   `ok: true` means gs put it on the wire, and `mission_current` is the
-  confirmation that the aircraft acted on it.
+  confirmation that the aircraft acted on it. It needs a string `id` (refused
+  without one): its ack goes to the asker alone.
+- **An ack goes to its asker.** A plan or jump ack whose asker has gone (or that
+  had no id) is broadcast only when it is a failure; an `ok: true` ack is never
+  broadcast. A console notes its own authority only from answers to ids it is
+  waiting for, and the top bar's "You" comes from `presence` alone.
 - **A pull is rate-limited for non-commanders** (`PLAN_PULL_COOLDOWN_MS`, 10 s),
   on all three planes. Pulls are open to any client because the result is
   broadcast to all, but they share gs's single mission slot: a client looping

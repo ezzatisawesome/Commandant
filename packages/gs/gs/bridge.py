@@ -4234,13 +4234,14 @@ class Bridge:
 
         elif mtype == "mission_set_current":    # "jump to waypoint N" changes the flight path
             seq = msg.get("seq", 0)
-            if not commander:
+            if not isinstance(rid, str) or not rid:     # its answer goes to the asker alone, under its id
+                await self._refuse(ws, "mission_current_ack", rid, "mission_set_current needs a string id")
+            elif not commander:
                 await self._refuse(ws, "mission_current_ack", rid, "not commander")
             elif isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= 0xFFFF:
                 await self._refuse(ws, "mission_current_ack", rid, f"seq must be 0..65535, got {seq!r}")
             else:
-                if rid is not None:
-                    self._pending_clients[rid] = ws
+                self._pending_clients[rid] = ws
                 self._mission_queue.put({"kind": "set_current", "id": rid, "seq": seq})
 
     # --- flashing the board (flash.py) ------------------------------------------------
@@ -4419,12 +4420,13 @@ class Bridge:
             "result": event["result"], "text": event["text"]}, broadcast=True))
 
     async def _deliver_routed(self, payload: dict[str, Any], broadcast: bool) -> None:
-        """To the console that asked; a plan ack nobody is waiting for goes to all."""
+        """To the console that asked. A plan ack nobody is waiting for (its asker gone, or no id) goes to all only
+        when it is a failure, for the record: an ok ack broadcast read, on every other console, as "I command"."""
         rid = payload.get("id")
         ws = self._pending_clients.pop(rid, None) if rid is not None or not broadcast else None
         if ws is not None:
             await self._send(ws, payload)
-        elif broadcast:
+        elif broadcast and payload.get("ok") is not True:
             self._do_broadcast(dumps(payload))
 
     # --- practice (practice.py) --------------------------------------------------------

@@ -265,7 +265,7 @@ export class TelemetryClient {
 				if (typeof m.id === "string") this.settle(this.pendingReplies, m.id, { ok: true, text: "" });
 			} else if (type === "flash_ack") {
 				const a = msg as unknown as { id: string; ok: boolean; text: string };
-				this.noteAuthority(a);
+				this.noteAuthority(a, this.pendingReplies);
 				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
 			} else if (type === "flash_start") {
 				const m = msg as unknown as { name: string; since: number };
@@ -280,7 +280,7 @@ export class TelemetryClient {
 				$calibrationCopy.set(msg as unknown as CalibrationMessage);
 			} else if (type === "cal_ack") {
 				const a = msg as unknown as { id: string; ok: boolean; text: string };
-				this.noteAuthority(a);
+				this.noteAuthority(a, this.pendingReplies);
 				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
 			} else if (type === "presence") {
 				$presence.set(msg as unknown as PresenceMessage);
@@ -313,13 +313,13 @@ export class TelemetryClient {
 				$practice.set(msg as unknown as PracticeState);
 			} else if (type === "ops_ack" || type === "practice_ack") {
 				const a = msg as unknown as { id: string; ok: boolean; text: string };
-				this.noteAuthority(a);
+				this.noteAuthority(a, this.pendingReplies);
 				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
 			} else if (type === "scripts" || type === "script" || type === "script_ack") {
 				this.settleScript(msg as unknown as { type: string; id?: string } & Record<string, unknown>);
 			} else if (type === "mission_current_ack") {
 				const a = msg as unknown as { id: string; ok: boolean; text: string };
-				this.noteAuthority(a);
+				this.noteAuthority(a, this.pendingReplies);
 				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
 			} else if (type === "cmd_log" || type === "cmd_history") {
 				// The /console page's command log: its listener keeps it (commands/console.store.ts).
@@ -378,7 +378,7 @@ export class TelemetryClient {
 			this.settle(this.pendingScripts, m.id, { ok: true, text: String(m.name ?? ""), body: typeof m.text === "string" ? m.text : "" });
 		} else {
 			const a = { ok: m.ok === true, text: String(m.text ?? "") };
-			this.noteAuthority(a);
+			this.noteAuthority({ ...a, id: m.id }, this.pendingScripts);
 			this.settle(this.pendingScripts, m.id, a);
 		}
 	}
@@ -464,13 +464,17 @@ export class TelemetryClient {
 
 	// gs rejects a write from a non-commander by NAME, and that reply is the only
 	// place a loss of authority shows: a claim granted at connect can be stale.
-	private noteAuthority(ack: { ok: boolean; text?: string }) {
+	// Only an answer to THIS console's own request says anything about its authority: an ack under an id it is
+	// not waiting for is another console's (or a stale one), and taking it as "I command" let every console
+	// believe it did.
+	private noteAuthority<T>(ack: { id?: string; ok: boolean; text?: string }, pending: PendingMap<T>) {
+		if (typeof ack.id !== "string" || !pending.has(ack.id)) return;
 		if (!ack.ok && ack.text === "not commander") loseCommand(false, "a command was refused: not commander");
 		else if (ack.ok) $commander.set(true);
 	}
 
 	private settlePlan<T extends MissionAckMessage | GeoAck>(pending: PendingMap<T>, ack: T) {
-		this.noteAuthority(ack);
+		this.noteAuthority(ack, pending);
 		this.settle(pending, ack.id, ack);
 	}
 
@@ -608,9 +612,14 @@ export class TelemetryClient {
 		this.send({ type: "mission_pull" });
 	}
 
-	/** Jump the active mission item (MISSION_SET_CURRENT). Fire-and-forget. */
-	setCurrentMissionItem(seq: number) {
-		this.send({ type: "mission_set_current", seq });
+	/** Jump the active mission item (MISSION_SET_CURRENT), under an id so only this console hears the answer. A
+	 *  refusal is said in the log. */
+	setCurrentMissionItem(seq: number): Promise<Reply> {
+		return this.request({ type: "mission_set_current", seq }).then((r) => {
+			if (!r.ok) addLog({ key: logKey(), t: Date.now(), who: "gs", tone: "gs", kind: "px4", sev: SEVERITY_WARNING,
+				text: `jump to item ${seq} refused: ${r.text}`, meta: "mission", detail: "gs `mission_current_ack`" });
+			return r;
+		});
 	}
 
 	/** Upload a geofence and resolve with its fence_ack. */

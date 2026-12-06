@@ -11,7 +11,7 @@ import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { IS_VIEW } from "@/shell/envs";
 import { telemetryClient } from "@/link/telemetry";
 import { setName, startConsoleSession, takeCommand } from "@/commands/consoleSession";
-import { $clientName, $commander, $gsReachable, $linkState } from "@/link/link.store";
+import { $clientName, $gsReachable, $linkState } from "@/link/link.store";
 import { $presence, ago, holderLine, holderOf, who } from "@/link/presence.store";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shell/popover";
 import { Button } from "@/shell/button";
@@ -53,7 +53,6 @@ const POP = "w-[26rem] border-white/15 bg-black/90 p-3 text-[11px] text-white ba
 // Who holds command, named as gs records it (link/presence.store.ts), and the one way to take it: a click, then a
 // confirmation that names who it is taken from. The holder's name opens the list of who is connected.
 function Claim() {
-	const commander = useStore($commander);
 	const reachable = useStore($gsReachable);
 	const presence = useStore($presence);
 	const now = useNow(15_000);
@@ -65,8 +64,9 @@ function Claim() {
 				title="Read-only view of a live flight. Commanding happens only on the ground-station hub.">watching</span>
 		);
 	}
+	// Who commands is presence's alone (gs presence.py): "You" only when gs names this console the holder.
 	const holder = holderOf(presence, now);
-	const mine = commander === true || holder?.you === true;
+	const mine = holder?.you === true;
 	const take = () => { setConfirm(false); setAsking(true); void takeCommand().finally(() => setAsking(false)); };
 	const from = holder && !holder.you ? who({ name: holder.name, addr: holder.addr }) : null;
 
@@ -78,7 +78,7 @@ function Claim() {
 						<span className={`h-1.5 w-1.5 rounded-full ${mine ? "bg-emerald-400" : holder ? "bg-amber-400" : "bg-white/30"}`} />
 						<span className="text-white/50">Command:</span>
 						<span className={`font-semibold ${mine ? "text-emerald-400" : holder ? "text-amber-300" : "text-white/60"}`}>
-							{mine ? "You" : holder ? holderLine(holder) : presence ? "nobody" : commander === false ? "another console" : "…"}
+							{presence ? holderLine(holder) : "…"}
 						</span>
 					</button>
 				</PopoverTrigger>

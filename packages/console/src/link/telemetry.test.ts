@@ -248,6 +248,26 @@ describe("command authority can actually be taken (gs fault H20)", () => {
 		expect(claim.force).toBe(true);
 	});
 
+	it("notes authority only from answers to its own requests", async () => {
+		client.connect();
+		ws().open();
+		ws().recv({ type: "commander", held: false, text: "another console took command" });
+		expect($commander.get()).toBe(false);
+		// Another console's acks (or ones broadcast with no asker) say nothing about this one.
+		for (const type of ["mission_current_ack", "mission_ack", "fence_ack", "practice_ack", "cal_ack", "flash_ack"]) {
+			ws().recv({ type, id: "someone-elses", ok: true, result: 0, text: "accepted" });
+		}
+		expect($commander.get()).toBe(false);
+		// A jump to an item carries an id, and its own refusal moves nothing to "commander".
+		const jump = client.setCurrentMissionItem(3);
+		const sent = ws().lastSent();
+		expect(sent.type).toBe("mission_set_current");
+		expect(typeof sent.id).toBe("string");
+		ws().recv({ type: "mission_current_ack", id: sent.id, ok: true, result: 0, text: "asked for waypoint 3" });
+		await expect(jump).resolves.toMatchObject({ ok: true });
+		expect($commander.get()).toBe(true);
+	});
+
 	it("greys out when told another console took over", () => {
 		client.connect();
 		ws().open();

@@ -406,7 +406,7 @@ export default function MissionPanel() {
 								<RowFlag blockers={blockersForSeq(blockers, it.seq)} />
 								<button onClick={() => reorderItem(it.seq, -1)} className="px-1 text-white/50 hover:text-white" title="up">↑</button>
 								<button onClick={() => reorderItem(it.seq, 1)} className="px-1 text-white/50 hover:text-white" title="down">↓</button>
-								<button onClick={() => jumpBlocked === null && telemetryClient.setCurrentMissionItem(it.seq)}
+								<button onClick={() => { if (jumpBlocked === null) void telemetryClient.setCurrentMissionItem(it.seq); }}
 									disabled={jumpBlocked !== null} className="px-1 text-white/50 hover:text-white disabled:opacity-30"
 									title={jumpBlocked ?? `make item ${it.seq} the one the vehicle flies next`}>◎</button>
 								<button onClick={() => removeItem(it.seq)} className="px-1 text-red-400/70 hover:text-red-400" title="delete">✕</button>

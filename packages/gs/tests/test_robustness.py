@@ -664,3 +664,37 @@ def test_an_int_param_echo_one_off_is_a_rejection_and_the_ack_carries_the_boards
     param_set(b, conn, "s1", "X", 5.0)
     b._on_mav(conn, pvalue(b"X", 5.0, count=1))
     assert emitted_by(emitted, "_emit_param_ack")[-1]["value"] == 5.0
+
+
+# --- authority: an answer goes to its asker alone ---------------------------------------------
+
+def test_a_jump_needs_an_id_and_an_ok_ack_is_never_broadcast():
+    import json as _json
+
+    class Sock:
+        remote_address = ("127.0.0.1", 1)
+
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(_json.loads(raw))
+
+    async def scenario():
+        b, _ = _bridge_with_loop()
+        b._loop = asyncio.get_running_loop()
+        broadcast = []
+        b._do_broadcast = lambda raw: broadcast.append(_json.loads(raw))
+        pilot = Sock()
+        await b._on_ws_message(pilot, _json.dumps({"type": "claim", "id": "c1"}))
+        await b._on_ws_message(pilot, _json.dumps({"type": "mission_set_current", "seq": 2}))
+        assert pilot.sent[-1]["ok"] is False and "string id" in pilot.sent[-1]["text"]
+        assert b._mission_queue.empty()
+        # The asker is gone: its ok ack is dropped, a failure is said to all.
+        await b._deliver_routed({"type": "mission_current_ack", "id": "gone", "ok": True, "text": "x"}, broadcast=True)
+        await b._deliver_routed({"type": "mission_ack", "id": None, "ok": True, "text": "x"}, broadcast=True)
+        assert broadcast == []
+        await b._deliver_routed({"type": "mission_ack", "id": "gone", "ok": False, "text": "denied"}, broadcast=True)
+        assert broadcast[-1]["ok"] is False
+
+    asyncio.run(scenario())
