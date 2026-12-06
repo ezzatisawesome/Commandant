@@ -29,6 +29,7 @@ import { applyDaylight } from "@/scene/renderQuality";
 import { $linkState, $commander, $gsReachable, $clientName, loseCommand } from "@/link/link.store";
 import { $commandToken, $tokenRequired } from "@/link/token.store";
 import { $presence, type PresenceMessage } from "@/link/presence.store";
+import { $calibrationCopy, type CalibrationMessage } from "@/setup/calibrationCopy.store";
 import { $replay } from "@/link/replay.store";
 import { addLog, logKey } from "@/log/log.store";
 import { statusLine } from "@/commands/lines";
@@ -254,6 +255,12 @@ export class TelemetryClient {
 				this.settlePlan(this.pendingRally, msg as RallyAckMessage);
 			} else if (type === "status") {
 				this.settle(this.pendingStatus, STATUS_ID, msg as StatusMessage);
+			} else if (type === "calibration") {
+				$calibrationCopy.set(msg as unknown as CalibrationMessage);
+			} else if (type === "cal_ack") {
+				const a = msg as unknown as { id: string; ok: boolean; text: string };
+				this.noteAuthority(a);
+				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
 			} else if (type === "presence") {
 				$presence.set(msg as unknown as PresenceMessage);
 			} else if (type === "commander") {
@@ -667,6 +674,11 @@ export class TelemetryClient {
 	}
 
 	/** Save a script (commander only, at most 64 KiB). */
+	/** Ask gs to keep the board's calibration as it is now, in place of the copy it holds (cal_keep). */
+	keepCalibration(): Promise<Reply> {
+		return this.request({ type: "cal_keep" });
+	}
+
 	saveScript(name: string, text: string): Promise<ScriptReply> {
 		return this.ask(this.pendingScripts, COMMAND_TIMEOUT_MS, (id) => ({ type: "script_save", id, name, text }));
 	}

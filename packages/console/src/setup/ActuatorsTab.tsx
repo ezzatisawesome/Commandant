@@ -57,27 +57,21 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 
 	return (
 		<div className="flex flex-col gap-3 text-[12px]">
-			<div className="rounded border border-sky-400/30 bg-sky-400/10 p-2 text-[11px] text-sky-100">
-				Which output drives what is the aircraft&apos;s configuration, owned by AircraftSim&apos;s px4.toml
-				({files.name ?? "not configured here"}: [[actuators]], &quot;@wiring&quot;). This page shows and tests it; change it there.
-			</div>
-
 			<section>
 				<SurfaceViewer deg={deg} />
-				{noModel ? (
-					<div className="mt-1 text-amber-300">
-						No kinematic model in airframe.toml ([[controls.surface]]): the surfaces are drawn neutral, and each output&apos;s PWM is shown instead of an angle.
-						{files.reason ? ` (${files.reason})` : ""}
-					</div>
-				) : null}
-				{files.problems.map((p) => <div key={p} className="text-amber-300">{p}</div>)}
-				{testing ? <div className={`${CAPTION} mt-1`}>Testing {testing.row.output}: {testing.pwm ?? "?"} µs commanded.</div> : null}
+				<div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+					<span className="rounded bg-white/5 px-1 py-px text-[9px] text-white/45"
+						title={`Which output drives what is ${files.name ?? "the aircraft"}'s px4.toml ([[actuators]], "@wiring"): change it there`}>wiring from px4.toml</span>
+					{noModel ? <span className="text-amber-300" title={`No [[controls.surface]] in airframe.toml${files.reason ? ` (${files.reason})` : ""}: surfaces drawn neutral, PWM shown instead of an angle`}>no surface model</span> : null}
+					{files.problems.map((p) => <span key={p} className="text-amber-300">{p}</span>)}
+					{testing ? <span className="text-sky-300">Testing {testing.row.output}: {testing.pwm ?? "?"} µs</span> : null}
+				</div>
 			</section>
 
 			<section>
-				<div className="grid grid-cols-[3.5rem_5rem_7rem_8rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1 text-[11px]">
-					<span className="text-white/50">output</span><span className="text-white/50">function</span><span className="text-white/50">surface</span>
-					<span className="text-white/50">PWM min/dis/max</span><span className="text-white/50">test</span>
+				<div className="grid grid-cols-[3.5rem_5rem_7rem_8rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 text-[11px]">
+					<span className="text-white/40">output</span><span className="text-white/40">function</span><span className="text-white/40">surface</span>
+					<span className="text-white/40" title="PWM min / disarmed / max">PWM</span><span className="text-white/40">test</span>
 					{rows.map((r) => {
 						const model: SurfaceModel | undefined = byOutput.get(r.output);
 						const v = value[r.output] ?? 0;
@@ -88,7 +82,7 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 							<span key={`c${r.output}`} className="truncate">{r.surface ?? (r.kind === "motor" ? "motor" : "—")}
 								{model && pwm !== null && pwm !== undefined ? <span className="text-sky-300"> {deflectionAt(model, pwm).toFixed(1)}°</span> : null}</span>,
 							<span key={`d${r.output}`} className="font-mono text-white/60">{r.min ?? "?"}/{r.disarmed ?? "?"}/{r.max ?? "?"}</span>,
-							r.kind === "other" || r.n === null ? <span key={`e${r.output}`} className={CAPTION}>not testable here</span> : (
+							r.kind === "other" || r.n === null ? <span key={`e${r.output}`} className={CAPTION}>—</span> : (
 								<span key={`e${r.output}`} className="flex items-center gap-1.5">
 									<input type="range" min={r.kind === "motor" ? 0 : -1} max={1} step={0.05} value={v}
 										onChange={(e) => setValue((x) => ({ ...x, [r.output]: Number(e.target.value) }))} className="w-28" />
@@ -96,7 +90,7 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 									<span className="w-14 font-mono text-white/50">{testPwm(r, v) ?? "?"} µs</span>
 									<Button size="sm" variant={r.kind === "motor" ? "destructive" : "outline"} className={SMALL_BTN} disabled={!!blocked}
 										title={blocked ?? `hold ${r.output} at ${v} for ${ACTUATOR_TEST_MAX_S} s`} onClick={() => test(r)}>
-										Test {ACTUATOR_TEST_MAX_S} s
+										Test
 									</Button>
 								</span>
 							),
@@ -104,10 +98,7 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 					})}
 				</div>
 				{rows.length === 0 ? <div className={CAPTION}>No output functions read from the board yet (PWM_*_FUNCn).</div> : null}
-				<div className={`${CAPTION} mt-1`}>
-					PX4 actuator testing: {board.COM_MOT_TEST_EN === undefined ? "COM_MOT_TEST_EN not read" : board.COM_MOT_TEST_EN ? "enabled" : "DISABLED (COM_MOT_TEST_EN = 0): PX4 will refuse"}.
-					{blocked ? ` Tests only when: ${blocked}.` : ""}
-				</div>
+				{board.COM_MOT_TEST_EN === 0 ? <div className="mt-1 text-amber-300" title="COM_MOT_TEST_EN = 0">PX4 has actuator testing off: it will refuse a test.</div> : null}
 				{status ? <div className={`mt-1 ${status.ok === false ? "text-red-400" : status.ok ? "text-emerald-400" : "text-white/50"}`}>{status.text}</div> : null}
 			</section>
 		</div>

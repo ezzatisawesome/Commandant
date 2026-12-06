@@ -39,10 +39,10 @@ export function PowerTab() {
 	return (
 		<div className="flex flex-col gap-3 text-[12px]">
 			<div className={CAPTION}>
-				Battery packs are switched from their tiles on the telemetry strip (on, off, clear faults; off is refused armed by PX4).
-				{" "}{MPPT_VMAX_PARAM}: {vmax === undefined ? "not read" : `${vmax} V`}.
+				<span title="Packs are switched from their tiles on the telemetry strip">Packs: on the strip below</span>
+				<span className="ml-3" title={MPPT_VMAX_PARAM}>MPPT cap {vmax === undefined ? "not read" : `${vmax} V`}</span>
 			</div>
-			{present.length === 0 ? <div className={CAPTION}>No MPPT in the frame: gs shows the MPPTs it is started with (--mppts 124,125).</div> : null}
+			{present.length === 0 ? <div className={CAPTION} title="gs shows the MPPTs it is started with (--mppts 124,125)">No MPPTs.</div> : null}
 			{present.map((slot) => <Mppt key={slot} slot={slot} f={f} vmax={vmax} blocked={blocked} armed={f?.armed} />)}
 		</div>
 	);
@@ -70,14 +70,14 @@ function Mppt({ slot, f, vmax, blocked, armed }: { slot: number; f: TelemetryFra
 				<input value={raw} onChange={(e) => setDraft((d) => ({ ...d, [field]: e.target.value }))} placeholder="V"
 					className="h-6 w-16 rounded border border-white/15 bg-transparent px-1 text-right font-mono text-[11px]" />
 				<Button size="sm" variant="outline" className={SMALL_BTN} disabled={!!blocked || raw === "" || !!why}
-					title={why ?? blocked ?? `asks SET, then PX4 relays it; done when the MPPT reports ${raw} back`} onClick={() => set(field, v)}>Set</Button>
+					title={why ?? blocked ?? `done when the MPPT reports ${raw} back (it does not report its setpoints otherwise)`} onClick={() => set(field, v)}>Set</Button>
 				{why ? <span className="text-amber-300">{why}</span> : null}
 			</div>
 		);
 	};
 
 	return (
-		<section className="rounded border border-white/10 p-2">
+		<section className="border-t border-white/10 pt-2">
 			<div className="flex flex-wrap items-center gap-3">
 				<span className="font-semibold">MPPT {slot} · node {node}</span>
 				{typeof age === "number" && age > 5000 ? <span className="text-red-400">silent {Math.round(age / 1000)} s</span> : null}
@@ -109,7 +109,6 @@ function Mppt({ slot, f, vmax, blocked, armed }: { slot: number; f: TelemetryFra
 					))}
 				</div>
 			</div>
-			<div className={`${CAPTION} mt-1`}>The MPPT does not report its setpoints, so a setting is shown against nothing; it is done only when the MPPT reports the value sent.</div>
 			{status ? <div className={`mt-1 ${status.ok === false ? "text-red-400" : status.ok ? "text-emerald-400" : "text-white/50"}`}>{status.text}</div> : null}
 		</section>
 	);

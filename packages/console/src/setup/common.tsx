@@ -12,7 +12,7 @@ import { $params } from "@/params/params.store";
 import { px4TomlParams } from "@/params/airframePath";
 import { IS_VIEW } from "@/shell/envs";
 import { Button } from "@/shell/button";
-import { CAPTION, SMALL_BTN } from "@/shell/ui";
+import { SMALL_BTN } from "@/shell/ui";
 import { applySet, diff, restoreOf, sameValue, summary, tomlLines, type ParamChange, type SetResult } from "./paramSet";
 import { surfaceModels, type SurfaceModel } from "./outputs";
 
@@ -67,14 +67,28 @@ export function boardOwned(name: string): boolean {
 	return BOARD_OWNED_PATTERN.test(name);
 }
 
-/** Beside a param: a calibration is the board's; anything else is the aircraft's px4.toml's, compared. */
+const BADGE = "rounded px-1 py-px text-[9px] font-medium";
+
+/** Beside a param, as a small badge: a calibration is the board's; anything else is compared with the aircraft's
+ *  px4.toml (the full story is in the badge's title). */
 export function Owner({ name, board, files }: { name: string; board: number | undefined; files: AircraftFiles }) {
-	if (boardOwned(name)) return <span className="text-white/35" title="A calibration: the board's own, by AircraftSim's rule">board</span>;
-	if (!files.px4) return <span className="text-white/35" title={files.reason ?? ""}>px4.toml not configured</span>;
+	if (boardOwned(name)) return <span className={`${BADGE} bg-white/5 text-white/40`} title="A calibration: the board's own">board</span>;
+	if (!files.px4) return <span className={`${BADGE} bg-white/5 text-white/35`} title={files.reason ?? ""}>no px4.toml</span>;
 	const want = files.px4[name];
-	if (want === undefined) return <span className="text-amber-300" title={`${name} is not in ${files.name}'s px4.toml: the board's value is not the aircraft's stated one`}>not in px4.toml</span>;
-	if (board !== undefined && sameValue(board, want)) return <span className="text-emerald-400/80" title={`matches ${files.name}'s px4.toml`}>= px4.toml</span>;
-	return <span className="text-amber-300" title={`${files.name}'s px4.toml says ${want}`}>px4.toml: {want}</span>;
+	if (want === undefined) return <span className={`${BADGE} bg-amber-400/10 text-amber-300`} title={`${name} is not in ${files.name}'s px4.toml`}>not in px4.toml</span>;
+	if (board !== undefined && sameValue(board, want)) return <span className={`${BADGE} bg-emerald-400/10 text-emerald-400/90`} title={`matches ${files.name}'s px4.toml`}>px4.toml ✓</span>;
+	return <span className={`${BADGE} bg-amber-400/10 text-amber-300`} title={`${files.name}'s px4.toml says ${want}`}>px4.toml {want}</span>;
+}
+
+/** A section heading, on the page background: no box around it. */
+export function Heading({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
+	return (
+		<div className="mb-1.5 mt-5 flex items-center gap-2 first:mt-0">
+			<span className="text-[10px] font-semibold uppercase tracking-wide text-white/45">{children}</span>
+			<span className="flex-1" />
+			{right}
+		</div>
+	);
 }
 
 const ptypeOf = (name: string) => $params.get()[name]?.ptype;
@@ -108,53 +122,49 @@ export function ChangeSet({ title, wanted, files, onWritten }: {
 	const s = result ? summary(result) : null;
 	const restore = result ? restoreOf(result) : [];
 
+	const why = blocked ?? (unknown.length ? "some values are not read from the board yet" : changes.length ? "" : "the board already holds these values");
 	return (
-		<div className="mt-2 rounded border border-white/10 bg-white/5 p-2 text-[11px]">
+		<div className="mt-3 border-t border-white/10 pt-2 text-[11px]">
 			<div className="flex items-center gap-2">
-				<span className="font-semibold text-white/80">{title}</span>
+				<span className="text-white/70">{changes.length ? `${changes.length} change${changes.length === 1 ? "" : "s"} to ${title.toLowerCase()}` : title}</span>
+				{changes.length === 0 && unknown.length === 0 && Object.keys(wanted).length ? <span className="text-white/35">· saved on the board</span> : null}
+				{unknown.length || Object.keys(wanted).length === 0 ? <span className="text-amber-300" title={unknown.join(", ")}>· not read from the board yet</span> : null}
 				<span className="flex-1" />
 				<Button size="sm" className={SMALL_BTN} disabled={busy || !!blocked || changes.length === 0 || unknown.length > 0}
-					title={blocked ?? (unknown.length ? "some params are not read from the board yet" : changes.length ? "" : "nothing differs from the board")}
-					onClick={() => void write(changes)}>
-					{busy ? "writing…" : `Write ${changes.length}`}
+					title={why} onClick={() => void write(changes)}>
+					{busy ? "writing…" : "Write"}
 				</Button>
 			</div>
-			{blocked ? <div className={`${CAPTION} mt-1`}>Not now: {blocked}.</div> : null}
-			{unknown.length ? <div className="mt-1 text-amber-300">Not read from the board yet: {unknown.join(", ")}. Refresh the parameters first.</div> : null}
 			{changes.length ? (
-				<table className="mt-1 w-full font-mono text-[11px]">
+				<table className="mt-1 font-mono text-[11px]">
 					<tbody>
 						{changes.map((c) => (
 							<tr key={c.name}>
-								<td className="pr-2 text-sky-300">{c.name}</td>
-								<td className="pr-1 text-right text-white/50">{c.before}</td>
+								<td className="pr-3 text-sky-300">{c.name}</td>
+								<td className="pr-1 text-right text-white/45">{c.before}</td>
 								<td className="px-1 text-white/30">→</td>
-								<td className="pr-2 text-white">{c.after}</td>
-								<td className="text-right"><Owner name={c.name} board={c.after} files={files} /></td>
+								<td className="pr-3 text-white">{c.after}</td>
+								<td><Owner name={c.name} board={c.after} files={files} /></td>
 							</tr>
 						))}
 					</tbody>
 				</table>
-			) : Object.keys(wanted).length === 0
-				? <div className="mt-1 text-amber-300">Nothing here has been read from the board yet: refresh the parameters (the Parameters panel on the flight page, or <span className="font-mono">param refresh</span>).</div>
-				: <div className={`${CAPTION} mt-1`}>The board already holds these values.</div>}
+			) : null}
 			{s ? (
-				<div className={`mt-1.5 ${s.ok ? "text-emerald-400" : "text-red-400"}`}>
-					{s.ok ? "✓" : "✗"} {s.text}
-					{result!.confirmed.length ? <div className="text-white/50">confirmed by the board: {result!.confirmed.map((c) => `${c.name} = ${c.after}`).join(", ")}</div> : null}
+				<div className={`mt-1 ${s.ok ? "text-emerald-400" : "text-red-400"}`}>
+					{s.ok ? "✓ written and read back" : `✗ ${s.text}`}
 					{!s.ok && restore.length ? (
-						<Button size="sm" variant="outline" className={`${SMALL_BTN} mt-1`} disabled={busy || !!blocked}
-							onClick={() => void write(restore)}>Restore the {restore.length} written before it</Button>
+						<Button size="sm" variant="outline" className={`${SMALL_BTN} ml-2`} disabled={busy || !!blocked}
+							onClick={() => void write(restore)}>Undo the {restore.length} written</Button>
 					) : null}
 				</div>
 			) : null}
 			{result && differsFromToml.length ? (
-				<div className="mt-1.5 text-white/60">
-					{differsFromToml.length} of these {differsFromToml.length === 1 ? "is" : "are"} the aircraft&apos;s configuration and {differsFromToml.length === 1 ? "differs" : "differ"} from {files.name}&apos;s px4.toml.
-					Commit them there, or the next bake puts the old values back.{" "}
+				<div className="mt-1 flex items-center gap-2 text-white/50">
+					<span title={`Commit these to ${files.name}'s px4.toml, or the next bake puts the old values back.`}>≠ px4.toml ({differsFromToml.length})</span>
 					<Button size="sm" variant="outline" className={SMALL_BTN}
 						onClick={() => { void navigator.clipboard?.writeText(tomlLines(Object.fromEntries(differsFromToml))).then(() => setCopied(true)); }}>
-						{copied ? "copied" : "Copy as px4.toml lines"}
+						{copied ? "copied" : "Copy px4.toml lines"}
 					</Button>
 				</div>
 			) : null}

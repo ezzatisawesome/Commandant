@@ -4,13 +4,13 @@ import { useState } from "react";
 import { useStore } from "@nanostores/react";
 
 import { $hudFrame } from "@/link/aircraft.store";
-import { FLIGHT_MODE_GROUPS, FLTMODE_PARAM, FLTMODE_SLOTS, RC_CHANNELS_MAX, RC_IN_MODE_PARAM, RC_IN_MODES, RC_MAP } from "@/link/protocol.gen";
-import { CAPTION } from "@/shell/ui";
+import { FLIGHT_MODE_GROUPS, FLTMODE_PARAM, FLTMODE_SLOTS, RC_IN_MODE_PARAM, RC_IN_MODES, RC_MAP } from "@/link/protocol.gen";
 import { channelCal, modeSlot, normalise } from "./radio";
-import { frameChannels } from "./RadioTab";
-import { ChangeSet, Owner, useBoard, type AircraftFiles } from "./common";
+import { ChannelSelect, frameChannels } from "./RadioTab";
+import { ChangeSet, Heading, Owner, useBoard, type AircraftFiles } from "./common";
 
-const SWITCHES = [["mode", "Flight mode switch"], ["return", "Return switch"], ["kill", "Kill switch"], ["arm", "Arm switch"]] as const;
+const SWITCHES = [["mode", "Mode switch"], ["return", "Return"], ["kill", "Kill"], ["arm", "Arm"]] as const;
+const SELECT = "h-6 rounded border border-white/15 bg-black px-1 text-[11px]";
 const slotParam = (i: number) => `${FLTMODE_PARAM}${i}`;
 
 /** A COM_FLTMODE value's name, from the fixed list; -1 is unassigned. */
@@ -42,64 +42,49 @@ export function FlightModesTab({ files }: { files: AircraftFiles }) {
 	const set = (p: string, v: number) => setEdit((e) => ({ ...e, [p]: v }));
 
 	return (
-		<div className="flex flex-col gap-3 text-[12px]">
-			<section>
-				<div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-white/50">Switch channels</div>
-				{SWITCHES.map(([k, label]) => (
-					<div key={k} className="grid grid-cols-[9rem_8rem_minmax(0,1fr)] items-center gap-2 py-0.5">
-						<span>{label}</span>
-						<select value={value(RC_MAP[k]) ?? ""} onChange={(e) => set(RC_MAP[k], Number(e.target.value))}
-							className="h-6 rounded border border-white/15 bg-black px-1 text-[11px]">
+		<div className="text-[12px]">
+			<Heading>Switches</Heading>
+			{SWITCHES.map(([k, label]) => (
+				<div key={k} className="grid grid-cols-[8rem_6rem_auto] items-center gap-3 py-1">
+					<span className="text-white">{label}</span>
+					<ChannelSelect value={value(RC_MAP[k])} onChange={(v) => set(RC_MAP[k], v)} />
+					<Owner name={RC_MAP[k]} board={board[RC_MAP[k]]} files={files} />
+				</div>
+			))}
+
+			<Heading right={slot ? <span className="text-[11px] text-emerald-400">now: {modeName(value(slotParam(slot)))}</span> : null}>Modes</Heading>
+			{!modeCh ? <div className="text-white/40">Set a mode switch channel first.</div> : null}
+			{Array.from({ length: FLTMODE_SLOTS }, (_, i) => i + 1).map((i) => {
+				const p = slotParam(i);
+				const here = slot === i;
+				return (
+					<div key={i} className={`grid grid-cols-[8rem_10rem_auto] items-center gap-3 rounded px-1 py-1 ${here ? "bg-emerald-400/10" : ""}`}>
+						<span className={here ? "text-emerald-300" : "text-white/70"}>Position {i}</span>
+						<select value={value(p) ?? ""} onChange={(e) => set(p, Number(e.target.value))} className={SELECT}>
 							<option value="" disabled>not read</option>
-							{Array.from({ length: RC_CHANNELS_MAX + 1 }, (_, i) => <option key={i} value={i}>{i ? `channel ${i}` : "unassigned"}</option>)}
+							<option value={-1}>unassigned</option>
+							{Object.entries(FLIGHT_MODE_GROUPS).map(([group, modes]) => (
+								<optgroup key={group} label={group}>
+									{Object.entries(modes).map(([v, name]) => <option key={v} value={Number(v)}>{name}</option>)}
+								</optgroup>
+							))}
 						</select>
-						<span className="text-[10px]"><Owner name={RC_MAP[k]} board={board[RC_MAP[k]]} files={files} /></span>
+						<Owner name={p} board={board[p]} files={files} />
 					</div>
-				))}
-			</section>
+				);
+			})}
 
-			<section>
-				<div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-white/50">
-					Mode switch positions {modeCh ? `· channel ${modeCh} now ${us || "—"} µs` : ""}
-				</div>
-				{!modeCh ? <div className={CAPTION}>No mode switch channel: the positions below do nothing until one is set.</div> : null}
-				{Array.from({ length: FLTMODE_SLOTS }, (_, i) => i + 1).map((i) => {
-					const p = slotParam(i);
-					const here = slot === i;
-					return (
-						<div key={i} className={`grid grid-cols-[6rem_12rem_minmax(0,1fr)] items-center gap-2 rounded px-1 py-0.5 ${here ? "bg-emerald-400/15" : ""}`}>
-							<span>{here ? "▶ " : ""}position {i}</span>
-							<select value={value(p) ?? ""} onChange={(e) => set(p, Number(e.target.value))}
-								className="h-6 rounded border border-white/15 bg-black px-1 text-[11px]">
-								<option value="" disabled>not read</option>
-								<option value={-1}>unassigned</option>
-								{Object.entries(FLIGHT_MODE_GROUPS).map(([group, modes]) => (
-									<optgroup key={group} label={group}>
-										{Object.entries(modes).map(([v, name]) => <option key={v} value={Number(v)}>{name}</option>)}
-									</optgroup>
-								))}
-							</select>
-							<span className="text-[10px]"><Owner name={p} board={board[p]} files={files} /></span>
-						</div>
-					);
-				})}
-				{slot ? <div className="mt-1">The switch is in position {slot}: PX4 flies <b>{modeName(value(slotParam(slot)))}</b> there.</div> : null}
-			</section>
+			<Heading>Stick input</Heading>
+			<div className="flex items-center gap-3">
+				<select value={value(RC_IN_MODE_PARAM) ?? ""} onChange={(e) => set(RC_IN_MODE_PARAM, Number(e.target.value))} className={SELECT}
+					title={RC_IN_MODE_PARAM}>
+					<option value="" disabled>not read</option>
+					{Object.entries(RC_IN_MODES).map(([v, what]) => <option key={v} value={Number(v)}>{what}</option>)}
+				</select>
+				<Owner name={RC_IN_MODE_PARAM} board={board[RC_IN_MODE_PARAM]} files={files} />
+			</div>
 
-			<section>
-				<div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-white/50">Where stick input comes from ({RC_IN_MODE_PARAM})</div>
-				<div className="flex items-center gap-2">
-					<select value={value(RC_IN_MODE_PARAM) ?? ""} onChange={(e) => set(RC_IN_MODE_PARAM, Number(e.target.value))}
-						className="h-6 rounded border border-white/15 bg-black px-1 text-[11px]">
-						<option value="" disabled>not read</option>
-						{Object.entries(RC_IN_MODES).map(([v, what]) => <option key={v} value={Number(v)}>{v}: {what}</option>)}
-					</select>
-					<span className="text-[10px]"><Owner name={RC_IN_MODE_PARAM} board={board[RC_IN_MODE_PARAM]} files={files} /></span>
-				</div>
-				<div className={`${CAPTION} mt-1`}>{RC_IN_MODES[value(RC_IN_MODE_PARAM) ?? -9] ?? "not read"}{value(RC_IN_MODE_PARAM) === 4 ? ": PX4 ignores the sticks entirely" : ""}.</div>
-			</section>
-
-			<ChangeSet title="Switches and flight modes" wanted={wanted} files={files} onWritten={(r) => { if (!r.failed.length) setEdit({}); }} />
+			<ChangeSet title="Switches and modes" wanted={wanted} files={files} onWritten={(r) => { if (!r.failed.length) setEdit({}); }} />
 		</div>
 	);
 }

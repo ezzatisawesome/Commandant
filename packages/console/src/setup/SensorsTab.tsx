@@ -1,22 +1,35 @@
 "use client";
 
-import { useEffect, useReducer, useRef } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { useStore } from "@nanostores/react";
+import { Check, Hand, RotateCw, Wind } from "lucide-react";
 
 import { $logLines } from "@/log/log.store";
 import { useTypedCommand } from "@/commands/outcome";
 import { CALIBRATIONS } from "@/link/protocol.gen";
+import { telemetryClient } from "@/link/telemetry";
+import { $params } from "@/params/params.store";
 import { Button } from "@/shell/button";
-import { CAPTION, SMALL_BTN } from "@/shell/ui";
-import { CAL_IDLE, CAL_STEPS, calReduce, calRunning, type CalWhat } from "./calibration";
-import { useWriteBlocked } from "./common";
+import { SMALL_BTN } from "@/shell/ui";
+import { $calibrationCopy } from "./calibrationCopy.store";
+import { CAL_IDLE, SIDES, calLost, calPrompt, calReduce, calRunning, sensorStatus, type CalStep, type CalWhat, type Side } from "./calibration";
+import { applySet, summary, type SetResult } from "./paramSet";
+import { useBoard, useWriteBlocked } from "./common";
 
-const NAMES: Record<CalWhat, string> = { gyro: "Gyroscope", accel: "Accelerometer", mag: "Magnetometer", level: "Level horizon", airspeed: "Airspeed" };
+const NAMES: Record<CalWhat, string> = { gyro: "Gyroscope", accel: "Accelerometer", mag: "Compass", level: "Level horizon", airspeed: "Airspeed" };
+const ORDER: CalWhat[] = ["gyro", "accel", "mag", "level", "airspeed"];
+/** Only where the operator would not guess it. */
+const WHY: Partial<Record<CalWhat, string>> = {
+	mag: "Away from metal and motors.",
+	level: "On a level surface, in its flying attitude.",
+	airspeed: "Cover the pitot first; PX4 then asks you to blow into it.",
+};
 
-// PX4 runs each calibration itself; this starts it (MAV_CMD_PREFLIGHT_CALIBRATION through the one command path),
-// shows PX4's own "[cal]" words as they come, and calls it done or failed only when PX4 does (or goes silent).
+// One row per sensor: its state from the board's own params, and one button. PX4 runs the calibration
+// (MAV_CMD_PREFLIGHT_CALIBRATION through the one command path) and its "[cal]" words drive a single prompt.
 export function SensorsTab() {
 	const blocked = useWriteBlocked();
+	const board = useBoard();
 	const lines = useStore($logLines);
 	const [cal, dispatch] = useReducer(calReduce, CAL_IDLE);
 	const { status, send } = useTypedCommand();
@@ -48,41 +61,154 @@ export function SensorsTab() {
 	}
 
 	return (
-		<div className="flex flex-col gap-2 text-[12px]">
-			{(Object.keys(CALIBRATIONS) as CalWhat[]).map((what) => {
-				const mine = cal.what === what;
-				const running = mine && calRunning(cal);
-				return (
-					<div key={what} className="rounded border border-white/10 p-2">
-						<div className="flex items-center gap-2">
-							<span className="font-semibold text-white">{NAMES[what]}</span>
-							{mine ? <span className={`text-[11px] ${cal.phase === "done" ? "text-emerald-400" : cal.phase === "failed" || cal.phase === "cancelled" ? "text-red-400" : "text-sky-300"}`}>
-								{cal.phase === "asked" ? "asked PX4…" : cal.phase === "running" ? `running ${cal.progress}%` : cal.phase}
-							</span> : null}
-							<span className="flex-1" />
-							{running ? (
-								<Button size="sm" variant="destructive" className={SMALL_BTN} onClick={() => send("calibrate cancel")}>Cancel</Button>
-							) : (
-								<Button size="sm" variant="outline" className={SMALL_BTN} disabled={!!blocked || calRunning(cal)}
-									title={blocked ?? (calRunning(cal) ? "one calibration at a time" : `start PX4's ${what} calibration`)}
-									onClick={() => start(what)}>Start</Button>
-							)}
+		<div className="text-[12px]">
+			<CalibrationKept board={board} blocked={blocked} busy={calRunning(cal)} />
+			<div className="divide-y divide-white/5">
+				{ORDER.filter((w) => Object.hasOwn(CALIBRATIONS, w)).map((what) => {
+					const mine = cal.what === what;
+					const running = mine && calRunning(cal);
+					const st = mine && cal.phase === "done" ? "calibrated" : sensorStatus(what, board);
+					return (
+						<div key={what} className="py-2.5">
+							<div className="flex items-center gap-3">
+								<span className="w-32 font-medium text-white" title={WHY[what]}>{NAMES[what]}</span>
+								<span className="flex-1">
+									{running ? <span className="text-sky-300">Calibrating… {cal.progress ? `${cal.progress}%` : ""}</span>
+										: mine && cal.phase === "failed" ? <span className="text-red-400" title={cal.said.slice(-4).join("\n")}>Failed: {cal.why}</span>
+										: mine && cal.phase === "cancelled" ? <span className="text-white/50">Cancelled</span>
+										: <Status st={st} />}
+								</span>
+								{running ? (
+									<Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => send("calibrate cancel")}>Cancel</Button>
+								) : st === "absent" ? null : (
+									<Button size="sm" variant={st === "not" ? "default" : "outline"} className={SMALL_BTN} disabled={!!blocked || calRunning(cal)}
+										title={blocked ?? (calRunning(cal) ? "one calibration at a time" : WHY[what] ?? "")} onClick={() => start(what)}>Calibrate</Button>
+								)}
+							</div>
+							{running ? <Prompt step={cal.step} what={what} done={cal.done} progress={cal.progress} /> : null}
 						</div>
-						<ul className={`${CAPTION} mt-1 list-disc pl-4`}>{CAL_STEPS[what].map((s) => <li key={s}>{s}</li>)}</ul>
-						{mine && cal.phase !== "asked" ? (
-							<>
-								{running ? <div className="mt-1 h-1 w-full overflow-hidden rounded bg-white/10"><div className="h-full bg-sky-400" style={{ width: `${cal.progress}%` }} /></div> : null}
-								{cal.pending ? <div className="mt-1 text-amber-200">Sides still wanted: {cal.pending}</div> : null}
-								{cal.why ? <div className="mt-1 text-red-400">Failed: {cal.why}</div> : null}
-								<div className="mt-1 max-h-32 overflow-y-auto font-mono text-[11px] text-white/60">
-									{cal.said.map((t, i) => <div key={i}>{t}</div>)}
-								</div>
-							</>
-						) : null}
+					);
+				})}
+			</div>
+		</div>
+	);
+}
+
+function Status({ st }: { st: ReturnType<typeof sensorStatus> }) {
+	if (st === "calibrated") return <span className="inline-flex items-center gap-1 text-emerald-400"><Check className="h-3.5 w-3.5" />Calibrated</span>;
+	if (st === "not") return <span className="text-amber-300">Not calibrated</span>;
+	if (st === "absent") return <span className="text-white/35">None fitted</span>;
+	return <span className="text-white/35">Not read yet</span>;
+}
+
+/** The one thing to do now, big, with the sides an accelerometer or compass still wants. */
+function Prompt({ step, what, done, progress }: { step: CalStep | null; what: CalWhat; done: Side[]; progress: number }) {
+	const p = calPrompt(step) ?? { big: "Starting…", small: null };
+	const sided = what === "accel" || what === "mag";
+	return (
+		<div className="mt-2 flex items-center gap-5 rounded-md bg-white/[0.04] px-4 py-4">
+			<StepIcon step={step} />
+			<div className="min-w-0 flex-1">
+				<div className="text-[22px] font-semibold leading-tight text-white">{p.big}</div>
+				{p.small ? <div className="mt-0.5 text-[12px] text-white/55">{p.small}</div> : null}
+				<div className="mt-2 h-1 w-full max-w-sm overflow-hidden rounded bg-white/10"><div className="h-full bg-sky-400 transition-all" style={{ width: `${progress}%` }} /></div>
+				{sided ? (
+					<div className="mt-2 flex gap-1.5">
+						{SIDES.map((s) => (
+							<span key={s} title={s} className={`flex h-6 w-6 items-center justify-center rounded ${done.includes(s) ? "bg-emerald-400/20" : step && "side" in step && step.side === s ? "bg-sky-400/25" : "bg-white/5"}`}>
+								<SideGlyph side={s} size={16} />
+							</span>
+						))}
 					</div>
-				);
-			})}
-			{blocked ? <div className={CAPTION}>Calibrations start only when: {blocked}.</div> : null}
+				) : null}
+			</div>
+		</div>
+	);
+}
+
+function StepIcon({ step }: { step: CalStep | null }) {
+	const cls = "h-14 w-14 text-sky-300";
+	if (!step) return <RotateCw className={`${cls} animate-spin [animation-duration:3s]`} />;
+	switch (step.kind) {
+		case "side": return <SideGlyph side={step.side} size={64} />;
+		case "hold": return step.side ? <SideGlyph side={step.side} size={64} /> : <Hand className={cls} />;
+		case "rotate": return <RotateCw className={`${cls} animate-spin [animation-duration:4s]`} />;
+		case "still": case "cover": return <Hand className={cls} />;
+		case "blow": return <Wind className={cls} />;
+	}
+}
+
+/** The aircraft on the side PX4 names, with the ground under it: side view for nose/tail, rear view for wings. */
+function SideGlyph({ side, size }: { side: Side; size: number }) {
+	const rear = side === "left" || side === "right";
+	const turn = { down: 0, up: 180, front: 90, back: -90, left: -90, right: 90 }[side];
+	return (
+		<svg width={size} height={size} viewBox="0 0 64 64" className="shrink-0 text-sky-300" aria-hidden>
+			<g transform={`rotate(${turn} 32 30)`} fill="none" stroke="currentColor" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round">
+				{rear ? (
+					<>
+						<line x1="8" y1="30" x2="56" y2="30" />
+						<circle cx="32" cy="30" r="5" />
+						<line x1="32" y1="25" x2="32" y2="15" />
+					</>
+				) : (
+					<>
+						<path d="M10 30 H50 L56 30" />
+						<path d="M56 30 L50 26 M56 30 L50 34" />
+						<line x1="14" y1="30" x2="12" y2="18" />
+						<line x1="30" y1="30" x2="26" y2="36" />
+					</>
+				)}
+			</g>
+			<line x1="6" y1="58" x2="58" y2="58" stroke="currentColor" strokeOpacity={0.35} strokeWidth={2} />
+		</svg>
+	);
+}
+
+/** The calibration gs kept for this board, against the board: one prompt when they differ, and one click. */
+function CalibrationKept({ board, blocked, busy }: { board: Record<string, number>; blocked: string | null; busy: boolean }) {
+	const copy = useStore($calibrationCopy);
+	const [writing, setWriting] = useState(false);
+	const [result, setResult] = useState<SetResult | null>(null);
+	const [kept, setKept] = useState<string | null>(null);
+	const lost = busy ? null : calLost(copy?.saved?.params, board);
+
+	async function restore() {
+		if (!lost) return;
+		setWriting(true);
+		setResult(await applySet(lost.changes, async (name, value) => {
+			const ack = await telemetryClient.setParam(name, value, $params.get()[name]?.ptype, { setup: true });
+			return ack.ok ? { ok: true, value: ack.value } : { ok: false, text: ack.text || "refused" };
+		}));
+		setWriting(false);
+	}
+	async function keep() {
+		setWriting(true);
+		try { const r = await telemetryClient.keepCalibration(); setKept(r.ok ? "kept" : r.text); } catch (e) { setKept(e instanceof Error ? e.message : "failed"); }
+		setWriting(false);
+	}
+
+	const s = result ? summary(result) : null;
+	if (!lost) return s && !s.ok ? <div className="mb-3 text-[11px] text-red-400">Restore stopped: {s.text}</div> : null;
+	const when = copy?.saved?.at ? new Date(copy.saved.at).toLocaleDateString([], { day: "numeric", month: "short" }) : null;
+	const detail = lost.changes.map((c) => `${c.name}: ${c.before} → ${c.after}`).join("\n");
+	return (
+		<div role="alert" className={`mb-3 flex flex-wrap items-center gap-3 rounded-md px-3 py-2.5 ${lost.wiped ? "bg-red-500/15" : "bg-amber-400/10"}`}>
+			<span className={`text-[13px] font-semibold ${lost.wiped ? "text-red-200" : "text-amber-200"}`}>
+				{lost.wiped ? "Calibration was lost" : "Calibration differs from the saved one"}
+			</span>
+			<span className="text-[11px] text-white/45" title={detail}>saved {when ?? ""} · {lost.changes.length} values</span>
+			<span className="flex-1" />
+			{!lost.wiped ? (
+				<Button size="sm" variant="outline" className={SMALL_BTN} disabled={writing || !!blocked} title={blocked ?? "keep the board's calibration as the saved one"} onClick={() => void keep()}>
+					Keep the board&apos;s
+				</Button>
+			) : null}
+			<Button size="sm" className="h-7 px-3 text-[11px]" disabled={writing || !!blocked} title={blocked ?? `writes the saved values back and reads each one back\n${detail}`} onClick={() => void restore()}>
+				{writing ? "Restoring…" : "Restore"}
+			</Button>
+			{s && !s.ok ? <div className="w-full text-[11px] text-red-400">{s.text}</div> : null}
+			{kept && kept !== "kept" ? <div className="w-full text-[11px] text-red-400">{kept}</div> : null}
 		</div>
 	);
 }
