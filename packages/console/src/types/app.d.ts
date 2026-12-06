@@ -56,6 +56,12 @@ export interface TelemetryFrame extends MpptFrame, PackFrame, RadioFrame {
     batterySource?: "packs" | "px4_instance0" | "feed",
     /** What the vehicle is this session, as gs was told (`--vehicle`). */
     vehicleSource?: "mavlink" | "feed",
+    /** The simulator feed's manifest gs holds: which feed fields this run produces and from where
+     *  (shell/sources.ts reads it). Absent: no simulator feed, so no feed field has a source. */
+    feed?: {
+        run: string | null, rig: string | null, aircraft: string | null,
+        fields: Record<string, { slot: string, variant: "sim" | "hw" }>,
+    },
     // Power decomposition (the sim's JSON feed): solar vs load vs propulsion.
     genW?: number,          // W     solar array output
     loadW?: number,         // W     total electrical load

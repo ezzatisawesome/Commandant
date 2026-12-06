@@ -11,6 +11,7 @@ import { $aircraftStore, hasFix } from "@/link/aircraft.store";
 import { $showClouds } from "@/scene/viewControls.store";
 import { bakeNoise, easeCover, fieldQuantiles, layerFor, thresholdFor } from "@/scene/cloudField";
 import { addCloudSky, type CloudSky, type CloudState } from "@/scene/cloudSky";
+import { itemSourced } from "@/shell/sources";
 import type { TelemetryFrame } from "@/types/app";
 
 // The weather as someone outside sees it: the sim's `cloudCover` (gs SCENE_KEYS) drawn as cloud (cloudSky.ts), lit by `daylight` and the sun's height.
@@ -77,7 +78,11 @@ export default function SkyLayer() {
 			}
 			// The light warms whether or not the sim models cloud.
 			warm();
-			if (f.cloudCover === undefined) return;
+			// No source for cloud in this run (shell/sources.ts), or it has stopped: what was drawn clears.
+			if (!itemSourced("clouds", f) || f.cloudCover === undefined) {
+				if (clouds && target !== 0) { target = 0; scene.requestRender(); }
+				return;
+			}
 			clouds ??= addCloudSky(scene, origin, noise, () => state);
 			// Hidden by the View panel: a clear sky, whatever the sim says.
 			target = $showClouds.get() ? Math.min(1, Math.max(0, f.cloudCover)) : 0;

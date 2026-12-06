@@ -19,6 +19,7 @@ import {
 	NO_VALUE, STALE_DATA_MS, cellHoverText, cellMinRem, fmtNum as fmt, heartbeatStaleMs, isClipped, netAmpsView, batteryTone, sameCellView,
 } from "@/shell/strip";
 import { batterySourceView, packTiles } from "@/packs/packs";
+import { itemSim, itemSourced, sourceText } from "@/shell/sources";
 import { IS_VIEW } from "@/shell/envs";
 import { Sparkline } from "@/shell/Sparkline";
 import { HealthStrip } from "@/shell/HealthStrip";
@@ -56,6 +57,8 @@ interface CellView {
 	minRem?: number;
 	/** Age of this field's MAVLink stream; set only past GROUP_STALE_MS, when the cell is struck through. */
 	staleMs?: number;
+	/** A model made it (the simulator feed's manifest says "sim"): a small SIM mark by the label. */
+	sim?: boolean;
 }
 
 const Cell = memo(function Cell({
@@ -120,6 +123,10 @@ const Cell = memo(function Cell({
 			<span ref={labelRef}
 				className="w-full truncate text-[9px] uppercase leading-none tracking-wide text-white/55">
 				{view.label}
+				{view.sim ? (
+					<span data-sim-mark className="ml-1 rounded-sm bg-sky-400/15 px-0.5 text-[7px] font-semibold
+						tracking-normal text-sky-300/80">SIM</span>
+				) : null}
 			</span>
 			<div className="flex w-full items-baseline gap-1 leading-none">
 				{/* A cold cell keeps its last value, struck through and dimmed so it cannot pass for live. */}
@@ -179,8 +186,17 @@ export function TelemetryStrip() {
 	const age = f?.dataAgeMs;
 	const frozen = isNum(age) && age > STALE_DATA_MS;
 
-	/** Render one key, whether it is a raw MAVLink field or a derived value. */
+	/** Render one key: nothing when this run has no source for it (shell/sources.ts), else marked SIM when a model made it. */
 	function viewFor(key: string): CellView | null {
+		if (!itemSourced(key, f)) return null;
+		const view = rawViewFor(key);
+		if (!view || !itemSim(key, f)) return view;
+		const from = sourceText(key, f);
+		return { ...view, sim: true, title: [view.title, from].filter(Boolean).join("; ") };
+	}
+
+	/** Render one key, whether it is a raw MAVLink field or a derived value. */
+	function rawViewFor(key: string): CellView | null {
 		if (isDerivedKey(key)) {
 			const meta = DERIVED_BY_KEY[key];
 			switch (key) {
