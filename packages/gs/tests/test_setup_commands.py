@@ -13,7 +13,7 @@ import gs.bridge as B
 from gs import mppt
 from gs import protocol as P
 
-from _helpers import RecordingConn, msg as _msg, stub_bridge
+from _helpers import RecordingConn, heartbeat, msg as _msg, stub_bridge
 
 
 # --- what goes out -----------------------------------------------------------------------------------------
@@ -193,6 +193,68 @@ def test_rc_channels_reach_the_frame_raw_with_no_value_as_null():
     assert (L["rcCount"], L["rcRssi"], L["rc1"], L["rc2"], L["rc3"], L["rc4"]) == (3, 200, 1500, 1000, 2000, None)
     b._on_mav(conn, _msg("RC_CHANNELS", chancount=0, rssi=255, **{f"chan{i}_raw": 0 for i in range(1, 19)}))
     assert (b.latest["rcCount"], b.latest["rcRssi"], b.latest["rc1"]) == (0, None, None)
+
+
+def _rc_channels(**over):
+    chans = {f"chan{i}_raw": 0 for i in range(1, 19)}
+    chans.update(over)
+    return _msg("RC_CHANNELS", chancount=8, rssi=90, **chans)
+
+
+def _rc_requests(conn):
+    return [args[5] for args in conn.mav.of("command_long_send")
+            if args[2] == m.MAV_CMD_SET_MESSAGE_INTERVAL and int(args[4]) == m.MAVLINK_MSG_ID_RC_CHANNELS]
+
+
+def test_gs_asks_for_the_radio_at_rc_hz_until_it_arrives(monkeypatch):
+    """PX4 sends a GCS RC_CHANNELS at 5 Hz at most: gs asks for RC_HZ itself, and stops once the sticks arrive."""
+    t = [100_000]
+    monkeypatch.setattr(B, "_mono_ms", lambda: t[0])
+    b = stub_bridge()
+    conn = RecordingConn()
+    b._on_mav(conn, heartbeat(), now=t[0])
+    assert _rc_requests(conn) == [int(1e6 / B.RC_HZ)]
+    for _ in range(5):                       # arriving: no re-ask however many heartbeats follow
+        t[0] += 60_000
+        b._on_mav(conn, _rc_channels(chan1_raw=1500), now=t[0])
+        b._on_mav(conn, heartbeat(), now=t[0])
+    assert len(_rc_requests(conn)) == 1
+
+
+def test_the_radio_requests_ack_is_gss_own_not_an_operators(monkeypatch):
+    """gs's RC_CHANNELS request is a SET_MESSAGE_INTERVAL like an operator's `stream`: its ACK must not answer
+    the operator's command sent after it."""
+    from _helpers import bridge_with_loop
+    t = [100_000]
+    monkeypatch.setattr(B, "_mono_ms", lambda: t[0])
+    b, emitted = bridge_with_loop(mavlink_endpoint="udpin:127.0.0.1:1")
+    conn = RecordingConn()
+    b._on_mav(conn, heartbeat(), now=t[0])
+    assert _rc_requests(conn), "gs did not ask for RC_CHANNELS"
+    own = len(b._internal_sent[m.MAV_CMD_SET_MESSAGE_INTERVAL])
+    t[0] += 10
+    b._cmd_queue.put({"id": "op", "mav_cmd": m.MAV_CMD_SET_MESSAGE_INTERVAL,
+                      "params": [float(m.MAVLINK_MSG_ID_ATTITUDE), 1e5, 0, 0, 0, 0, 0]})
+    b._service_commands(conn)
+    for _ in range(own):
+        b._on_command_ack(conn, t[0], _ack(m.MAV_CMD_SET_MESSAGE_INTERVAL, m.MAV_RESULT_ACCEPTED))
+    assert not _reports(emitted) and "op" in b._pending
+    b._on_command_ack(conn, t[0], _ack(m.MAV_CMD_SET_MESSAGE_INTERVAL, m.MAV_RESULT_ACCEPTED))
+    assert [r["id"] for r in _reports(emitted)] == ["op"]
+
+
+def test_the_sticks_reach_a_console_with_their_age(monkeypatch):
+    """Forwarded: the frame carries every channel raw, the RSSI and the `rc` age a console calls RC lost by."""
+    t = [100_000]
+    monkeypatch.setattr(B, "_mono_ms", lambda: t[0])
+    b = stub_bridge()
+    conn = RecordingConn()
+    b._on_mav(conn, heartbeat(), now=t[0])
+    b._on_mav(conn, _rc_channels(chan1_raw=1100, chan2_raw=1900, chan5_raw=2000), now=t[0])
+    t[0] += 700
+    f = b._frame()
+    assert (f["rc1"], f["rc2"], f["rc5"], f["rc9"], f["rcCount"], f["rcRssi"]) == (1100, 1900, 2000, None, 8, 90)
+    assert f["ages"]["rc"] == 700
 
 
 def test_the_rc_receiver_as_px4_sees_it():

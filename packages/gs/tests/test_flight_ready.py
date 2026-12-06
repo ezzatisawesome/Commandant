@@ -319,9 +319,11 @@ def test_plug_and_play_end_to_end(ports):
         # The extra streams go at the fat-pipe rate on UDP (the radio case is H2).
         assert px4.stream_requests, "no SET_MESSAGE_INTERVAL reached PX4"
         imu = m.MAVLINK_MSG_ID_HIGHRES_IMU      # capped at LOAD_FACTOR_HZ, not the link rate
-        assert all(iv == 40000 for mid, iv in px4.stream_requests.items() if mid != imu), \
+        rc = m.MAVLINK_MSG_ID_RC_CHANNELS       # capped at RC_HZ, the console's drawing rate
+        assert all(iv == 40000 for mid, iv in px4.stream_requests.items() if mid not in (imu, rc)), \
             px4.stream_requests
         assert px4.stream_requests.get(imu) == 100000, px4.stream_requests
+        assert px4.stream_requests.get(rc) == 100000, px4.stream_requests
 
     try:
         run_ws(b, ports, scenario)

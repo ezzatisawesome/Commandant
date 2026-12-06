@@ -145,6 +145,11 @@ FLIGHT_MODE_GROUPS = {
     "Assisted": {1: "Altitude", 2: "Position"},
     "Auto": {3: "Mission", 4: "Hold", 5: "Return", 10: "Takeoff", 11: "Land"},
 }
+#: The mode PX4 reports (HEARTBEAT, the frame's `mode`: mode_name) once a COM_FLTMODE value is selected: PX4's
+#: commander_state numbering. The console says so when the mode switch's mode is not the one PX4 flies.
+FLTMODE_REPORTS = {v: mode_name(main, sub) for v, (main, sub) in {
+    0: (1, 0), 1: (2, 0), 2: (3, 0), 3: (4, 4), 4: (4, 3), 5: (4, 5), 6: (5, 0), 8: (7, 0), 10: (4, 2), 11: (4, 6),
+}.items()}
 RC_IN_MODE_PARAM = "COM_RC_IN_MODE"
 RC_IN_MODES = {0: "RC transmitter only", 1: "joystick (MAVLink) only", 2: "RC and joystick, with fallback",
                3: "RC or joystick, whichever came first", 4: "stick input disabled"}
@@ -350,6 +355,7 @@ def typescript() -> str:
         f"export const FLTMODE_SLOTS = {FLTMODE_SLOTS};",
         f"export const FLTMODE_PARAM = {_js(FLTMODE_PARAM)};",
         f"export const FLIGHT_MODE_GROUPS: Record<string, Record<number, string>> = {_js(FLIGHT_MODE_GROUPS)};",
+        f"export const FLTMODE_REPORTS: Record<number, string> = {_js(FLTMODE_REPORTS)};",
         f"export const RC_IN_MODE_PARAM = {_js(RC_IN_MODE_PARAM)};",
         f"export const RC_IN_MODES: Record<number, string> = {_js(RC_IN_MODES)};",
         f"export const DISARMED_PARAMS_PATTERN = new RegExp({_js(DISARMED_PARAMS_PATTERN)});",

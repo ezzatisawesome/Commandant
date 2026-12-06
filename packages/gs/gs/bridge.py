@@ -662,6 +662,10 @@ MSG_POSITION_TARGET_GLOBAL_INT = M.MAVLINK_MSG_ID_POSITION_TARGET_GLOBAL_INT
 MSG_WIND_COV = M.MAVLINK_MSG_ID_WIND_COV
 MSG_HIGHRES_IMU = M.MAVLINK_MSG_ID_HIGHRES_IMU       # for the load factor
 LOAD_FACTOR_HZ = 10.0
+# The pilot's sticks and switches (RC_CHANNELS) as the console draws them: PX4 sends a GCS 5 Hz at most by
+# default; 10 Hz matches the console's HUD rate (aircraft.store HUD_INTERVAL_MS), more is never drawn.
+MSG_RC_CHANNELS = M.MAVLINK_MSG_ID_RC_CHANNELS
+RC_HZ = 10.0
 LOAD_FACTOR_ALPHA = 0.3          # smoothing per sample: ~0.3 s
 _IMU_ZACC = 1 << 2               # HIGHRES_IMU.fields_updated
 # Streams PX4 sends a GCS that gs never reads: asked to stop, on this channel only.
@@ -710,10 +714,12 @@ _REQUESTED = (
     (MSG_WIND_COV, "wind", REQUEST_HZ_MAX),
     (MSG_POSITION_TARGET_GLOBAL_INT, None, REQUEST_HZ_MAX),
     (MSG_HIGHRES_IMU, "imu", LOAD_FACTOR_HZ),
+    (MSG_RC_CHANNELS, "rc", RC_HZ),
 )
 _REQUESTED_IDS = {
     "HIGHRES_IMU": MSG_HIGHRES_IMU, "ACTUATOR_OUTPUT_STATUS": MSG_ACTUATOR_OUTPUT_STATUS,
     "POSITION_TARGET_GLOBAL_INT": MSG_POSITION_TARGET_GLOBAL_INT, "WIND_COV": MSG_WIND_COV,
+    "RC_CHANNELS": MSG_RC_CHANNELS,
 }
 
 

@@ -626,7 +626,11 @@ contract is mojave-fsw `docs/mppt-px4-integration.md` sections 2-3). console →
   `gs/protocol.py`'s.
 - The frame carries the radio and the outputs for the Setup page: `rc1`..`rc18` (µs, raw), `rcCount`, `rcRssi`
   (null = not reported), `rcReceiver` (`"ok"`, `"fail"`, null = no receiver), age group `rc`; `servo1`..`servo16`
-  (µs, SERVO_OUTPUT_RAW port 0), age group `servo`.
+  (µs, SERVO_OUTPUT_RAW port 0), age group `servo`. gs asks PX4 for RC_CHANNELS at `RC_HZ` (10 Hz) itself,
+  as one of its own stream requests (its ACK never answers an operator's), while the `rc` group is not arriving.
+  The console draws the pilot's sticks and mode switch from these and the board's RC_MAP_*, RC<n>_* and
+  COM_FLTMODE<n> (Flight dock → Radio, and Setup → Radio); `FLTMODE_REPORTS` (gs/protocol.py) is the `mode`
+  PX4 reports for each COM_FLTMODE value, so a switch position whose mode PX4 is not flying is said.
 
 ## Battery pack commands
 A battery pack is switched on or off, or its latched faults cleared, through

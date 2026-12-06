@@ -51,6 +51,7 @@ export const RC_MAP = {"roll": "RC_MAP_ROLL", "pitch": "RC_MAP_PITCH", "yaw": "R
 export const FLTMODE_SLOTS = 6;
 export const FLTMODE_PARAM = "COM_FLTMODE";
 export const FLIGHT_MODE_GROUPS: Record<string, Record<number, string>> = {"Manual": {"0": "Manual", "8": "Stabilized", "6": "Acro"}, "Assisted": {"1": "Altitude", "2": "Position"}, "Auto": {"3": "Mission", "4": "Hold", "5": "Return", "10": "Takeoff", "11": "Land"}};
+export const FLTMODE_REPORTS: Record<number, string> = {"0": "MANUAL", "1": "ALTCTL", "2": "POSCTL", "3": "AUTO.MISSION", "4": "AUTO.LOITER", "5": "AUTO.RTL", "6": "ACRO", "8": "STABILIZED", "10": "AUTO.TAKEOFF", "11": "AUTO.LAND"};
 export const RC_IN_MODE_PARAM = "COM_RC_IN_MODE";
 export const RC_IN_MODES: Record<number, string> = {"0": "RC transmitter only", "1": "joystick (MAVLink) only", "2": "RC and joystick, with fallback", "3": "RC or joystick, whichever came first", "4": "stick input disabled"};
 export const DISARMED_PARAMS_PATTERN = new RegExp("^(CAL_\\w+|SENS_BOARD_[XYZ]_OFF|SENS_DPRES_OFF|RC\\d+_\\w+|RC_\\w+|COM_FLTMODE\\d+|COM_FLTMODE_\\w+|PWM_(MAIN|AUX)_\\w+|HIL_ACT_\\w+|CA_\\w+)$");
