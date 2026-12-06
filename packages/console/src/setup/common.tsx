@@ -17,17 +17,24 @@ import { ackOutcome, applySet, diff, restoreOf, sameValue, summary, tomlLines, t
 // What every Setup tab shares: whether a write may go now, the board's values, the aircraft's own files, who owns
 // each param, and the change set every write goes through.
 
-/** Why nothing can be written from Setup now, or null. gs enforces all of it; this says it before a click. */
-export function useWriteBlocked(): string | null {
+/** Why nothing can be written from Setup now, in a sentence and in one word, or null. gs enforces all of it;
+ *  this says it before a click. */
+export function useWriteBlock(): { why: string; word: string } | null {
 	const link = useStore($linkState);
 	const commander = useStore($commander);
 	const armed = useStore($hudFrame)?.armed;
 	const presence = useStore($presence);
-	if (IS_VIEW) return "the read-only view: setup happens on the hub";
-	if (link !== "alive") return "no link to the vehicle";
-	if (commander === false) return heldBy(presence);
-	if (armed !== false) return armed ? "the vehicle is armed: setup only while disarmed" : "the vehicle has not said it is disarmed";
+	if (IS_VIEW) return { why: "the read-only view: setup happens on the hub", word: "view only" };
+	if (link !== "alive") return { why: "no link to the vehicle", word: "no link" };
+	if (commander === false) return { why: heldBy(presence), word: "not holder" };
+	if (armed !== false) return armed ? { why: "the vehicle is armed: setup only while disarmed", word: "armed" }
+		: { why: "the vehicle has not said it is disarmed", word: "not disarmed" };
 	return null;
+}
+
+/** Why nothing can be written from Setup now, or null. */
+export function useWriteBlocked(): string | null {
+	return useWriteBlock()?.why ?? null;
 }
 
 /** The board's params as plain values; asks for the table once gs is there, if none is held. (Asked before the
@@ -91,6 +98,11 @@ export function Heading({ children, right }: { children: React.ReactNode; right?
 
 const ptypeOf = (name: string) => $params.get()[name]?.ptype;
 
+/** Write a set through gs, each value confirmed only by the board's read-back (paramSet.ts applySet). */
+export function writeSet(set: ParamChange[]): Promise<SetResult> {
+	return applySet(set, async (name, value) => ackOutcome(await telemetryClient.setParam(name, value, ptypeOf(name))));
+}
+
 /** The one way Setup writes: the diff first (board now -> new), written as a set and read back, then confirmed
  *  or failed by name with the values before kept to restore; vehicle-config values offered as px4.toml lines. */
 export function ChangeSet({ title, wanted, files, onWritten, prominent }: {
@@ -108,10 +120,7 @@ export function ChangeSet({ title, wanted, files, onWritten, prominent }: {
 	async function write(set: ParamChange[]) {
 		setBusy(true);
 		setCopied(false);
-		const r = await applySet(set, async (name, value) => {
-			const ack = await telemetryClient.setParam(name, value, ptypeOf(name));
-			return ackOutcome(ack);
-		});
+		const r = await writeSet(set);
 		setResult(r);
 		setBusy(false);
 		onWritten?.(r);

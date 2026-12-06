@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { CAL_IDLE, RC_CHAN_CNT, calReduce, calResult, channelCal, modeSlot, normalise, radioUncalibrated, rcLive, receiverState, type CalState } from "@/setup/radio";
+import { CAL_IDLE, RC_CHAN_CNT, calChecklist, calLoad, calReduce, calResult, calSave, channelCal, modeSlot, normalise, radioUncalibrated, rcLive, receiverState, type CalState } from "@/setup/radio";
 import type { TelemetryFrame } from "@/types/app";
 
 describe("a channel as PX4 reads it", () => {
@@ -43,7 +43,7 @@ describe("the mode switch's slot, as rc_update computes it", () => {
 describe("the radio calibration wizard", () => {
 	const run = (events: Parameters<typeof calReduce>[1][]) => events.reduce(calReduce, CAL_IDLE);
 
-	it("centre, travel, review: trims from the centre, ranges from the travel", () => {
+	it("centre, travel, write: trims from the centre, ranges from the travel", () => {
 		const s = run([
 			{ type: "start" },
 			{ type: "capture_centre", channels: [1500, 1502, 1000, 1500] },
@@ -51,7 +51,7 @@ describe("the radio calibration wizard", () => {
 			{ type: "sample", channels: [2000, 1900, 2000, 1500] },
 			{ type: "finish" },
 		]);
-		expect(s.step).toBe("review");
+		expect(s.step).toBe("write");
 		const r = calResult(s);
 		expect(r.values).toEqual({
 			RC1_MIN: 1000, RC1_MAX: 2000, RC1_TRIM: 1500,
@@ -65,7 +65,7 @@ describe("the radio calibration wizard", () => {
 
 	it("writes the receiver's channel count, without which PX4 ignores the radio", () => {
 		const at = (v: number) => Array.from({ length: 16 }, () => v);
-		const s: CalState = { step: "review", count: 16, trim: at(1500), min: at(1500), max: [2000, ...at(1500).slice(1)], problem: null };
+		const s: CalState = { step: "write", count: 16, trim: at(1500), min: at(1500), max: [2000, ...at(1500).slice(1)], levels: [], problem: null };
 		s.min[0] = 1000;
 		expect(calResult(s).values[RC_CHAN_CNT]).toBe(16);
 		expect(calResult({ ...s, max: at(1500), min: at(1500) }).values).toEqual({});     // nothing calibrated: no count either
@@ -90,7 +90,7 @@ describe("the radio calibration wizard", () => {
 	});
 
 	it("refuses a range outside PX4's bounds rather than clamping it", () => {
-		const s: CalState = { step: "review", count: 1, trim: [1500], min: [700], max: [2000], problem: null };
+		const s: CalState = { step: "write", count: 1, trim: [1500], min: [700], max: [2000], levels: [], problem: null };
 		const r = calResult(s);
 		expect(r.values).toEqual({});
 		expect(r.refused[0]).toMatch(/channel 1: min 700/);
@@ -99,6 +99,38 @@ describe("the radio calibration wizard", () => {
 	it("ignores a channel with no value while sampling", () => {
 		const s = run([{ type: "start" }, { type: "capture_centre", channels: [1500] }, { type: "sample", channels: [0] }]);
 		expect(s.min).toEqual([1500]);
+	});
+});
+
+describe("the calibration checklist and its resume", () => {
+	const run = (events: Parameters<typeof calReduce>[1][]) => events.reduce(calReduce, CAL_IDLE);
+	// throttle ch1, roll ch2, pitch ch3, yaw ch4, mode ch5 (three positions assigned); ch6 unmapped.
+	const params = { RC_MAP_THROTTLE: 1, RC_MAP_ROLL: 2, RC_MAP_PITCH: 3, RC_MAP_YAW: 4, RC_MAP_FLTMODE: 5, COM_FLTMODE1: 0, COM_FLTMODE4: 1, COM_FLTMODE6: 3, COM_FLTMODE2: -1 };
+	const centre = [1000, 1500, 1500, 1500, 1000, 1500];
+	const done = (s: CalState) => Object.fromEntries(calChecklist(s, params).map((c) => [c.fn, c.done]));
+
+	it("ticks a stick once it has covered its travel, and the switch once it has been in every position", () => {
+		let s = run([{ type: "start" }, { type: "capture_centre", channels: centre }]);
+		expect(done(s)).toEqual({ throttle: false, roll: false, pitch: false, yaw: false, mode: false });
+		s = calReduce(s, { type: "sample", channels: [2000, 1000, 1500, 1500, 1500, 1500] });
+		s = calReduce(s, { type: "sample", channels: [1000, 2000, 1800, 1500, 2000, 1500] });
+		expect(done(s)).toEqual({ throttle: true, roll: true, pitch: false, yaw: false, mode: true });
+	});
+
+	it("a switch seen in two positions of three is not done; an unmapped function is not listed", () => {
+		let s = run([{ type: "start" }, { type: "capture_centre", channels: centre }]);
+		s = calReduce(s, { type: "sample", channels: [1000, 1500, 1500, 1500, 2000, 1500] });
+		expect(done(s).mode).toBe(false);
+		expect(calChecklist(s, { ...params, RC_MAP_YAW: 0 }).map((c) => c.fn)).not.toContain("yaw");
+	});
+
+	it("keeps the work in progress across a reload, and nothing else", () => {
+		const s = run([{ type: "start" }, { type: "capture_centre", channels: centre }, { type: "sample", channels: [2000, 1000, 1500, 1500, 1500, 1500] }]);
+		expect(calLoad(calSave(s))).toEqual(s);
+		expect(calSave(CAL_IDLE)).toBeNull();
+		expect(calSave({ ...s, step: "write" })).toBeNull();
+		expect(calLoad("not json")).toEqual(CAL_IDLE);
+		expect(calLoad(JSON.stringify({ step: "travel" }))).toEqual(CAL_IDLE);
 	});
 });
 

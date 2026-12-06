@@ -47,10 +47,11 @@ export function functionMap(params: Params): Record<keyof typeof RC_MAP, number>
 }
 
 // --- the calibration wizard ----------------------------------------------------------------------------------
-// centre the sticks (trims captured) -> move every stick and switch through its full travel (min and max
-// tracked) -> review the result as a diff -> written as a set by setup/paramSet.ts.
+// centre the sticks (trims captured) -> move every stick and flip the switch (min, max and the switch's positions
+// tracked, each mapped function ticked once covered) -> Finish writes the result as a set (setup/paramSet.ts).
+// The state is plain data so the page can keep it across a reload (calSave / calLoad).
 
-export type CalStep = "idle" | "centre" | "travel" | "review";
+export type CalStep = "idle" | "centre" | "travel" | "write";
 
 export interface CalState {
 	step: CalStep;
@@ -59,14 +60,21 @@ export interface CalState {
 	trim: number[];
 	min: number[];
 	max: number[];
+	/** Distinct steady values seen on each channel (a switch's positions), at most LEVELS_KEPT each. */
+	levels: number[][];
 	/** Why the wizard will not offer the result yet, or null. */
 	problem: string | null;
 }
 
-export const CAL_IDLE: CalState = { step: "idle", count: 0, trim: [], min: [], max: [], problem: null };
+export const CAL_IDLE: CalState = { step: "idle", count: 0, trim: [], min: [], max: [], levels: [], problem: null };
 
 /** A channel moved less than this (µs) did not move: its old calibration is kept. */
 export const MIN_TRAVEL_US = 200;
+/** A stick has covered its travel once it has spanned this much (µs): most of a 1000..2000 µs radio's 1000. */
+export const STICK_COVER_US = 700;
+/** Two switch values closer than this (µs) are the same position. */
+export const LEVEL_SEP_US = 100;
+const LEVELS_KEPT = 8;
 /** PX4's bounds on RC<n>_MIN and RC<n>_MAX. */
 export { RC_MIN_RANGE, RC_MAX_RANGE };
 
@@ -85,26 +93,76 @@ export function calReduce(s: CalState, e: CalEvent): CalState {
 			if (s.step !== "centre") return s;
 			const ch = e.channels.slice(0, RC_CHANNELS_MAX);
 			if (ch.length === 0) return { ...s, problem: "no RC channels from PX4: is the receiver bound and its output plugged into RC IN?" };
-			return { step: "travel", count: ch.length, trim: ch.slice(), min: ch.slice(), max: ch.slice(), problem: null };
+			return { step: "travel", count: ch.length, trim: ch.slice(), min: ch.slice(), max: ch.slice(), levels: ch.map((v) => (v > 0 ? [v] : [])), problem: null };
 		}
 		case "sample": {
 			if (s.step !== "travel") return s;
 			const min = s.min.slice();
 			const max = s.max.slice();
+			const levels = s.levels.slice();
 			for (let i = 0; i < s.count && i < e.channels.length; i++) {
 				const v = e.channels[i];
 				if (!(v > 0)) continue;            // 0 / UINT16_MAX: no value on this channel
 				if (v < min[i]) min[i] = v;
 				if (v > max[i]) max[i] = v;
+				const seen = levels[i] ?? [];
+				if (seen.length < LEVELS_KEPT && seen.every((l) => Math.abs(l - v) >= LEVEL_SEP_US)) levels[i] = [...seen, v];
 			}
-			return { ...s, min, max };
+			return { ...s, min, max, levels };
 		}
 		case "finish": {
 			if (s.step !== "travel") return s;
 			const moved = s.min.map((m, i) => s.max[i] - m >= MIN_TRAVEL_US);
 			if (!moved.some(Boolean)) return { ...s, problem: `no channel moved ${MIN_TRAVEL_US} µs: move every stick and switch to both ends` };
-			return { ...s, step: "review", problem: null };
+			return { ...s, step: "write", problem: null };
 		}
+	}
+}
+
+/** The functions the travel step checks off, in the order the card lists them. */
+export const CAL_FUNCTIONS = [["throttle", "Throttle"], ["roll", "Roll"], ["pitch", "Pitch"], ["yaw", "Yaw"], ["mode", "Mode switch"]] as const;
+
+export interface CalCheck { fn: (typeof CAL_FUNCTIONS)[number][0]; label: string; ch: number; done: boolean }
+
+/** The mode switch's positions to see: as many as COM_FLTMODE assigns, 2..3 (a three-position switch by default). */
+export function switchPositions(params: Params): number {
+	let n = 0;
+	for (let i = 1; i <= FLTMODE_SLOTS; i++) { const v = params[`${FLTMODE_PARAM}${i}`]; if (v !== undefined && v !== -1) n++; }
+	return n === 0 ? 3 : Math.max(2, Math.min(3, n));
+}
+
+/** Each mapped function (RC_MAP_*, the board's) and whether the travel so far has covered it: a stick its whole
+ *  travel (STICK_COVER_US), the mode switch its positions. A function mapped to no channel is not listed. */
+export function calChecklist(s: CalState, params: Params): CalCheck[] {
+	const out: CalCheck[] = [];
+	for (const [fn, label] of CAL_FUNCTIONS) {
+		const ch = params[RC_MAP[fn]] ?? 0;
+		if (!ch || ch > s.count) continue;
+		const i = ch - 1;
+		const done = fn === "mode"
+			? (s.levels[i]?.length ?? 0) >= switchPositions(params)
+			: (s.max[i] ?? 0) - (s.min[i] ?? 0) >= STICK_COVER_US;
+		out.push({ fn, label, ch, done });
+	}
+	return out;
+}
+
+/** The wizard as it may be kept across a reload: only the steps that are the operator's work in progress. */
+export function calSave(s: CalState): string | null {
+	return s.step === "centre" || s.step === "travel" ? JSON.stringify(s) : null;
+}
+
+/** A kept wizard, or idle when there is none or it is not one this page wrote. */
+export function calLoad(text: string | null): CalState {
+	if (!text) return CAL_IDLE;
+	try {
+		const s = JSON.parse(text) as CalState;
+		const nums = (a: unknown) => Array.isArray(a) && a.every((v) => typeof v === "number");
+		if ((s.step !== "centre" && s.step !== "travel") || typeof s.count !== "number" || !nums(s.trim) || !nums(s.min) || !nums(s.max)
+			|| !Array.isArray(s.levels) || !s.levels.every(nums)) return CAL_IDLE;
+		return { step: s.step, count: s.count, trim: s.trim, min: s.min, max: s.max, levels: s.levels, problem: null };
+	} catch {
+		return CAL_IDLE;
 	}
 }
 
