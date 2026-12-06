@@ -43,6 +43,7 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 	const [map, setMap] = useState<Record<string, number>>({});
 	const [cal, dispatch] = useReducer(calReduce, CAL_IDLE);
 	const [rev, setRev] = useState<Record<number, boolean>>({});
+	const [calWritten, setCalWritten] = useState(false);
 
 	useEffect(() => { if (cal.step === "travel") dispatch({ type: "sample", channels }); }, [f, cal.step]);   // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -82,21 +83,36 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 			{cal.step === "idle" && radioUncalibrated(board) ? (
 				<div data-radio-uncalibrated className="mt-2 flex items-center gap-3 text-amber-300">
 					<span>Radio not calibrated — PX4 ignores the sticks and mode switch until you calibrate</span>
-					<Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => dispatch({ type: "start" })}>Calibrate</Button>
+					<Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => { setCalWritten(false); dispatch({ type: "start" }); }}>Calibrate</Button>
 				</div>
 			) : null}
 
 			<Heading right={cal.step === "idle"
-				? <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => dispatch({ type: "start" })}>Calibrate</Button>
-				: <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => dispatch({ type: "cancel" })}>Cancel</Button>}>Sticks</Heading>
+				? <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => { setCalWritten(false); dispatch({ type: "start" }); }}>Calibrate</Button>
+				: <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => dispatch({ type: "cancel" })}>{calWritten ? "Close" : "Cancel"}</Button>}>Sticks</Heading>
 			{cal.step === "centre" ? (
 				<BigStep big="Centre the sticks" small="Throttle at rest, switches at normal"
 					action={<Button size="sm" onClick={() => dispatch({ type: "capture_centre", channels })}>Next</Button>} />
 			) : cal.step === "travel" ? (
 				<BigStep big="Move every stick and switch to both ends" small="A few times each"
-					action={<Button size="sm" onClick={() => dispatch({ type: "finish" })}>Done</Button>} />
+					action={<Button size="sm" onClick={() => dispatch({ type: "finish" })}>Next</Button>} />
 			) : null}
 			{cal.problem ? <div className="mb-2 text-amber-300">{cal.problem}</div> : null}
+			{cal.step === "review" && result && calWanted ? (
+				<div className="mt-2">
+					{result.refused.length ? <div className="text-red-400">{result.refused.join("; ")}</div> : null}
+					<div className="flex flex-wrap items-center gap-3 text-white/70">
+						<span title="Tick a channel whose stick moves the wrong way">Reversed:</span>
+						{Object.keys(result.values).filter((k) => k.endsWith("_MIN")).map((k) => {
+							const ch = Number(/^RC(\d+)_/.exec(k)![1]);
+							const on = rev[ch] ?? (board[`RC${ch}_REV`] ?? 1) < 0;
+							return <label key={ch} className="flex items-center gap-1"><input type="checkbox" checked={on} onChange={(e) => setRev((r) => ({ ...r, [ch]: e.target.checked }))} /> ch {ch}</label>;
+						})}
+					</div>
+					<ChangeSet title="Radio calibration" wanted={calWanted} files={files} prominent
+						onWritten={(r) => setCalWritten(r.failed.length === 0)} />
+				</div>
+			) : null}
 			{STICKS.map((s) => {
 				const param = RC_MAP[s];
 				const chosen = map[s] ?? board[param];
@@ -114,20 +130,7 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 					</div>
 				);
 			})}
-			{cal.step === "review" && result && calWanted ? (
-				<div className="mt-2">
-					{result.refused.length ? <div className="text-red-400">{result.refused.join("; ")}</div> : null}
-					<div className="flex flex-wrap items-center gap-3 text-white/70">
-						<span title="Tick a channel whose stick moves the wrong way above">Reversed:</span>
-						{Object.keys(result.values).filter((k) => k.endsWith("_MIN")).map((k) => {
-							const ch = Number(/^RC(\d+)_/.exec(k)![1]);
-							const on = rev[ch] ?? (board[`RC${ch}_REV`] ?? 1) < 0;
-							return <label key={ch} className="flex items-center gap-1"><input type="checkbox" checked={on} onChange={(e) => setRev((r) => ({ ...r, [ch]: e.target.checked }))} /> ch {ch}</label>;
-						})}
-					</div>
-					<ChangeSet title="Radio calibration" wanted={calWanted} files={files} />
-				</div>
-			) : (
+			{cal.step === "review" ? null : (
 				<ChangeSet title="Stick channels" wanted={mapWanted} files={files} onWritten={(r) => { if (!r.failed.length) setMap({}); }} />
 			)}
 

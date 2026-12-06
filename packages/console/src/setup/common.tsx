@@ -93,8 +93,10 @@ const ptypeOf = (name: string) => $params.get()[name]?.ptype;
 
 /** The one way Setup writes: the diff first (board now -> new), written as a set and read back, then confirmed
  *  or failed by name with the values before kept to restore; vehicle-config values offered as px4.toml lines. */
-export function ChangeSet({ title, wanted, files, onWritten }: {
+export function ChangeSet({ title, wanted, files, onWritten, prominent }: {
 	title: string; wanted: Record<string, number>; files: AircraftFiles; onWritten?: (r: SetResult) => void;
+	/** The last step of a wizard: the write is the step, big, and why it cannot go is said, not left to a tooltip. */
+	prominent?: boolean;
 }) {
 	const board = useBoard();
 	const blocked = useWriteBlocked();
@@ -121,8 +123,26 @@ export function ChangeSet({ title, wanted, files, onWritten }: {
 	const restore = result ? restoreOf(result) : [];
 
 	const why = blocked ?? (unknown.length ? "some values are not read from the board yet" : changes.length ? "" : "the board already holds these values");
+	const canWrite = !busy && !blocked && changes.length > 0 && unknown.length === 0;
 	return (
 		<div className="mt-3 border-t border-white/10 pt-2 text-[11px]">
+			{prominent ? (
+				<div data-changeset-step className="mb-2 flex items-center gap-4 rounded-md bg-white/[0.04] px-4 py-3">
+					<div className="min-w-0 flex-1">
+						<div className={`text-[18px] font-semibold ${s?.ok ? "text-emerald-400" : "text-white"}`}>
+							{s?.ok ? `✓ ${title} written and read back` : `Write ${title.toLowerCase()} to the board`}
+						</div>
+						<div className={`text-[12px] ${s && !s.ok ? "text-red-400" : "text-amber-300"}`}>
+							{s && !s.ok ? `✗ ${s.text}` : s?.ok ? "" : busy ? "" : !canWrite ? `Not written: ${why || "nothing to write"}` : "Not written yet"}
+						</div>
+					</div>
+					{s?.ok ? null : (
+						<Button size="sm" disabled={!canWrite} onClick={() => void write(changes)}>
+							{busy ? "writing…" : `Write ${changes.length}`}
+						</Button>
+					)}
+				</div>
+			) : null}
 			<div className="flex items-center gap-2">
 				<span className="text-white/70">{changes.length ? `${changes.length} change${changes.length === 1 ? "" : "s"} to ${title.toLowerCase()}` : title}</span>
 				{changes.length === 0 && unknown.length === 0 && Object.keys(wanted).length ? <span className="text-white/35">· saved on the board</span> : null}

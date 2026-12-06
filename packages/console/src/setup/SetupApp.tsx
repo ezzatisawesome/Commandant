@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
+import { saira } from "@/shell/fonts";
 import { ConfirmBox } from "@/commands/ConfirmBox";
 import { useTypedCommand } from "@/commands/outcome";
 import { useAircraftFiles, useWriteBlocked } from "./common";
@@ -20,6 +21,12 @@ type Tab = (typeof TABS)[number][0];
 // only while disarmed (gs refuses it otherwise), shown as a diff first and read back from the board after.
 export default function SetupApp() {
 	const [tab, setTab] = useState<Tab>("sensors");
+	// `/setup?tab=radio` opens that tab (the Flight dock's Radio panel links its Calibrate here).
+	useEffect(() => {
+		const want = new URLSearchParams(window.location.search).get("tab");
+		const hit = TABS.find(([k]) => k === want);
+		if (hit) setTab(hit[0]);
+	}, []);
 	const files = useAircraftFiles();
 	const blocked = useWriteBlocked();
 	// A confirmation word asked by any tab's button is answered here, once.
@@ -31,12 +38,8 @@ export default function SetupApp() {
 				<div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 border-b border-white/10 pb-2" role="tablist">
 					{TABS.map(([k, label]) => (
 						<button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-							className={`text-[13px] font-medium ${tab === k ? "text-white" : "text-white/40 hover:text-white/75"}`}>{label}</button>
+							className={`${saira.className} text-[15px] font-semibold uppercase tracking-wider ${tab === k ? "text-white" : "text-white/40 hover:text-white/75"}`}>{label}</button>
 					))}
-					<span className="flex-1" />
-					<span className="text-[10px] text-white/35" title={files.reason ?? `px4.toml and airframe.toml of ${files.name}`}>
-						{files.name ?? "no aircraft files"}
-					</span>
 				</div>
 				{blocked ? <div className="mt-2 text-[11px] text-amber-300/90">Read-only: {blocked}</div> : null}
 				<div className="mt-2"><ConfirmBox onSend={send} /></div>
