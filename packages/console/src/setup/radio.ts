@@ -4,6 +4,8 @@
 // live preview is what PX4 will read, not an approximation of it.
 
 import { RC_CHANNELS_MAX, RC_MAP, FLTMODE_SLOTS } from "@/link/protocol.gen";
+import { GROUP_STALE_MS, groupAgeMs } from "@/scene/flightGeometry";
+import type { TelemetryFrame } from "@/types/app";
 
 export type Params = Record<string, number | undefined>;
 
@@ -139,4 +141,22 @@ export function radioUncalibrated(params: Params): boolean {
 /** RC<n>_REV for a channel the operator marked reversed (the stick moves the wrong way in the preview). */
 export function reverseValue(reversed: boolean): number {
 	return reversed ? -1 : 1;
+}
+
+/** RC_CHANNELS are arriving now, with at least one channel. */
+export function rcArriving(f: TelemetryFrame | null | undefined): boolean {
+	const age = groupAgeMs(f?.ages, "rc");
+	return !!f && (f.rcCount ?? 0) > 0 && age !== null && age <= GROUP_STALE_MS;
+}
+
+export interface ReceiverState { kind: "ok" | "fail" | "heard" | "none"; text: string }
+
+/** The receiver in words. PX4 sets its RC receiver sensor (SYS_STATUS, gs rcReceiver) present only once RC is
+ *  valid, i.e. after calibration (RC_CHAN_CNT > 0): channels arriving with no such sensor is a receiver PX4 hears
+ *  and does not use, never "no receiver". */
+export function receiverState(f: TelemetryFrame | null | undefined): ReceiverState {
+	if (f?.rcReceiver === "ok") return { kind: "ok", text: "Receiver OK" };
+	if (f?.rcReceiver === "fail") return { kind: "fail", text: "Receiver failing" };
+	if (rcArriving(f)) return { kind: "heard", text: "Receiver heard — PX4 isn't using it until the radio is calibrated" };
+	return { kind: "none", text: "No receiver" };
 }

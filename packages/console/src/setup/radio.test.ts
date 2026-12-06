@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 
-import { CAL_IDLE, RC_CHAN_CNT, calReduce, calResult, channelCal, modeSlot, normalise, radioUncalibrated, type CalState } from "@/setup/radio";
+import { CAL_IDLE, RC_CHAN_CNT, calReduce, calResult, channelCal, modeSlot, normalise, radioUncalibrated, receiverState, type CalState } from "@/setup/radio";
+import type { TelemetryFrame } from "@/types/app";
 
 describe("a channel as PX4 reads it", () => {
 	const cal = { min: 1000, trim: 1500, max: 2000, rev: false, dz: 0 };
@@ -98,5 +99,24 @@ describe("the radio calibration wizard", () => {
 	it("ignores a channel with no value while sampling", () => {
 		const s = run([{ type: "start" }, { type: "capture_centre", channels: [1500] }, { type: "sample", channels: [0] }]);
 		expect(s.min).toEqual([1500]);
+	});
+});
+
+describe("the receiver, said once", () => {
+	const frame = (over: Partial<TelemetryFrame>) => ({ connected: true, ages: { rc: 100 }, rcCount: 18, rcReceiver: null, ...over }) as TelemetryFrame;
+
+	it("channels arriving with no RC sensor in PX4 is a receiver heard, not none", () => {
+		expect(receiverState(frame({})).kind).toBe("heard");
+	});
+
+	it("no receiver only when no channels arrive, or none in them", () => {
+		expect(receiverState(frame({ rcCount: 0 })).kind).toBe("none");
+		expect(receiverState(frame({ ages: { rc: 60_000 } })).kind).toBe("none");
+		expect(receiverState(frame({ ages: {}, rcCount: undefined })).kind).toBe("none");
+	});
+
+	it("PX4's own verdict stands when it gives one", () => {
+		expect(receiverState(frame({ rcReceiver: "ok" })).text).toBe("Receiver OK");
+		expect(receiverState(frame({ rcReceiver: "fail" })).text).toBe("Receiver failing");
 	});
 });

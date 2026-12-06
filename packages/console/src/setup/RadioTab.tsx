@@ -9,7 +9,7 @@ import { RC_CHANNELS_MAX, RC_MAP } from "@/link/protocol.gen";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 import type { TelemetryFrame } from "@/types/app";
-import { CAL_IDLE, calReduce, calResult, channelCal, normalise, radioUncalibrated, reverseValue } from "./radio";
+import { CAL_IDLE, calReduce, calResult, channelCal, normalise, radioUncalibrated, receiverState, reverseValue } from "./radio";
 import { ChangeSet, Heading, Owner, useBoard, type AircraftFiles } from "./common";
 
 const STICKS = ["roll", "pitch", "yaw", "throttle"] as const;
@@ -63,7 +63,8 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 		if (v !== undefined) mapWanted[RC_MAP[s]] = v;
 	}
 	const fnOf = (ch: number) => (Object.entries(RC_MAP) as [string, string][]).filter(([, p]) => board[p] === ch).map(([fn]) => fn);
-	const receiver = f?.rcReceiver === "ok" ? ["text-emerald-400", "Receiver OK"] : f?.rcReceiver === "fail" ? ["text-red-400", "Receiver failing"] : ["text-white/45", "No receiver"];
+	const rx = receiverState(f);
+	const receiver = [{ ok: "text-emerald-400", fail: "text-red-400", heard: "text-amber-300", none: "text-white/45" }[rx.kind], rx.text];
 
 	return (
 		<div className="text-[12px]">
