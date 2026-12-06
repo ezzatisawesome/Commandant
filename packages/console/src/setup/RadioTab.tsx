@@ -9,7 +9,7 @@ import { RC_CHANNELS_MAX, RC_MAP } from "@/link/protocol.gen";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 import type { TelemetryFrame } from "@/types/app";
-import { CAL_IDLE, calReduce, calResult, channelCal, normalise, reverseValue } from "./radio";
+import { CAL_IDLE, calReduce, calResult, channelCal, normalise, radioUncalibrated, reverseValue } from "./radio";
 import { ChangeSet, Heading, Owner, useBoard, type AircraftFiles } from "./common";
 
 const STICKS = ["roll", "pitch", "yaw", "throttle"] as const;
@@ -77,6 +77,13 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 				) : null}
 				{status ? <span className="text-white/45">{status.text}</span> : null}
 			</div>
+
+			{cal.step === "idle" && radioUncalibrated(board) ? (
+				<div data-radio-uncalibrated className="mt-2 flex items-center gap-3 text-amber-300">
+					<span>Radio not calibrated — PX4 ignores the sticks and mode switch until you calibrate</span>
+					<Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => dispatch({ type: "start" })}>Calibrate</Button>
+				</div>
+			) : null}
 
 			<Heading right={cal.step === "idle"
 				? <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => dispatch({ type: "start" })}>Calibrate</Button>

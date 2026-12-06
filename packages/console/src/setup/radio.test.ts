@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { CAL_IDLE, calReduce, calResult, channelCal, modeSlot, normalise, type CalState } from "@/setup/radio";
+import { CAL_IDLE, RC_CHAN_CNT, calReduce, calResult, channelCal, modeSlot, normalise, radioUncalibrated, type CalState } from "@/setup/radio";
 
 describe("a channel as PX4 reads it", () => {
 	const cal = { min: 1000, trim: 1500, max: 2000, rev: false, dz: 0 };
@@ -56,9 +56,24 @@ describe("the radio calibration wizard", () => {
 			RC1_MIN: 1000, RC1_MAX: 2000, RC1_TRIM: 1500,
 			RC2_MIN: 1100, RC2_MAX: 1900, RC2_TRIM: 1502,
 			RC3_MIN: 1000, RC3_MAX: 2000, RC3_TRIM: 1000,
+			RC_CHAN_CNT: 4,
 		});
 		// Channel 4 never moved: its calibration is not rewritten.
 		expect(Object.keys(r.values).some((k) => k.startsWith("RC4_"))).toBe(false);
+	});
+
+	it("writes the receiver's channel count, without which PX4 ignores the radio", () => {
+		const at = (v: number) => Array.from({ length: 16 }, () => v);
+		const s: CalState = { step: "review", count: 16, trim: at(1500), min: at(1500), max: [2000, ...at(1500).slice(1)], problem: null };
+		s.min[0] = 1000;
+		expect(calResult(s).values[RC_CHAN_CNT]).toBe(16);
+		expect(calResult({ ...s, max: at(1500), min: at(1500) }).values).toEqual({});     // nothing calibrated: no count either
+	});
+
+	it("calls the radio uncalibrated only when the board says RC_CHAN_CNT is 0", () => {
+		expect(radioUncalibrated({ RC_CHAN_CNT: 0 })).toBe(true);
+		expect(radioUncalibrated({ RC_CHAN_CNT: 18 })).toBe(false);
+		expect(radioUncalibrated({})).toBe(false);      // not read yet: no claim either way
 	});
 
 	it("will not finish when nothing moved, and says why", () => {

@@ -122,7 +122,18 @@ export function calResult(s: CalState): { values: Record<string, number>; refuse
 		values[`RC${ch}_MAX`] = max;
 		values[`RC${ch}_TRIM`] = Math.max(min, Math.min(max, trim));
 	}
+	// The receiver's channel count (RC_CHANNELS.chancount) goes with the calibration: without it PX4 reads none of it.
+	if (Object.keys(values).length) values[RC_CHAN_CNT] = s.count;
 	return { values, refused };
+}
+
+/** How many channels PX4 reads. PX4 ignores the radio entirely while it is 0 (rc_update: `_rc_calibrated =
+ *  RC_CHAN_CNT > 0`, and manual_control_input.valid follows it): the sticks and the mode switch do nothing. */
+export const RC_CHAN_CNT = "RC_CHAN_CNT";
+
+/** The board says its radio was never calibrated, so PX4 ignores the sticks and switches. Unread is not "no". */
+export function radioUncalibrated(params: Params): boolean {
+	return params[RC_CHAN_CNT] === 0;
 }
 
 /** RC<n>_REV for a channel the operator marked reversed (the stick moves the wrong way in the preview). */
