@@ -158,7 +158,12 @@ reach an aircraft. See
 [`docs/hosting.md`](docs/hosting.md) and [`packages/relay`](packages/relay).
 
 Set `NEXT_PUBLIC_CESIUM_KEY` (Cesium Ion token) in `packages/console/.env` for
-globe imagery. `NEXT_PUBLIC_MAVLINK_WS_ENDPOINT` overrides the WS endpoint for a
+globe imagery.
+The Airframe panel and the parameter editor's differs-from-px4.toml markers
+read the aircraft's PX4 configuration from AircraftSim
+(`config/aircraft/<name>/px4.toml`), at a path that is declared, never searched
+for: `AIRCRAFTSIM_DIR` (the checkout, absolute) and `AIRCRAFTSIM_AIRCRAFT` (the
+aircraft folder) in the same `.env`. Unset, the panel says so. `NEXT_PUBLIC_MAVLINK_WS_ENDPOINT` overrides the WS endpoint for a
 split dev setup. The console↔gs message contract is `docs/ws-contract.md`.
 
 ## Tests

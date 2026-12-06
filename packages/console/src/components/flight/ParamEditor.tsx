@@ -14,19 +14,7 @@ import {
 import { telemetryClient } from "@/services/telemetry";
 import { loadParamMeta, lookupMeta, parseParamInput, validateParam, type ParamMeta } from "@/lib/paramMeta";
 import { Button } from "@/components/ui/button";
-
-// Parse `param set-default NAME VALUE` from the airframe init script, to flag params that differ from it.
-function parseDefaults(script: string): Record<string, number> {
-	const out: Record<string, number> = {};
-	for (const raw of script.split("\n")) {
-		const m = raw.match(/^\s*param set-default\s+(\S+)\s+(\S+)/);
-		if (m) {
-			const v = Number(m[2]);
-			if (Number.isFinite(v)) out[m[1]] = v;
-		}
-	}
-	return out;
-}
+import { px4TomlParams } from "@/lib/airframePath";
 
 const EPS = 1e-6;
 const ROW_CAP = 400; // cap rendered rows; search narrows beyond this
@@ -89,16 +77,16 @@ export default function ParamEditor() {
 		fetch("/api/airframe")
 			.then((r) => r.json())
 			.then((j) => {
-				if (j?.content) {
-					setDefaults(parseDefaults(j.content as string));
+				if (j?.available) {
+					setDefaults(px4TomlParams(j.content as string));
 					setDefaultsNote(null);
 				} else {
-					setDefaultsNote("airframe defaults unavailable — the ● "
-						+ "changed-from-default markers are off");
+					setDefaultsNote(`the aircraft's px4.toml is unavailable (${j?.reason ?? "no reason given"}) — the ● `
+						+ "differs-from-px4.toml markers are off");
 				}
 			})
-			.catch(() => setDefaultsNote("airframe defaults could not be read — the "
-				+ "● changed-from-default markers are off"));
+			.catch(() => setDefaultsNote("the aircraft's px4.toml could not be read — the "
+				+ "● differs-from-px4.toml markers are off"));
 	}, []);
 
 	const { rows, matched } = useMemo(() => {
@@ -270,7 +258,7 @@ export default function ParamEditor() {
 								return (
 									<div key={p.name} className="flex items-center gap-2 border-b border-white/5 py-1">
 										<span className="flex-1 truncate text-sky-300" title={title}>
-											{changed ? <span className="mr-1 text-amber-400" title={`default ${def}`}>●</span> : null}
+											{changed ? <span className="mr-1 text-amber-400" title={`px4.toml: ${def}`}>●</span> : null}
 											{p.name}
 										</span>
 										<input

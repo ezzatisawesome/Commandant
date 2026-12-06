@@ -1,36 +1,46 @@
 import { describe, it, expect } from "vitest";
 
-import { AIRFRAME_FILE, airframeCandidates } from "@/lib/airframePath";
+import { aircraftConfigPath, px4TomlParams, DIR_ENV, AIRCRAFT_ENV } from "@/lib/airframePath";
 
-describe("finding the airframe config", () => {
-	// The one path broke twice (the monorepo move, then `rev6-artifacts` -> `artifacts`), unnoticed:
-	// the only symptom was a swallowed 404 and missing changed-from-default markers.
-	const CONSOLE_DIR = "/repo/Commandant/packages/console";
-
-	it("looks beside the monorepo, not inside packages/", () => {
-		const c = airframeCandidates(CONSOLE_DIR, undefined);
-		expect(c).toContain(`/repo/AircraftSim/px4/artifacts/${AIRFRAME_FILE}`);
-		// The old, broken resolution — kept as a candidate but no longer first.
-		expect(c[0]).not.toContain("/packages/AircraftSim/");
+describe("the aircraft's px4.toml is declared, never searched for", () => {
+	it("is config/aircraft/<name>/px4.toml in the declared checkout", () => {
+		expect(aircraftConfigPath("/repo/AircraftSim/", "rev7_stand")).toEqual({
+			ok: true, name: "rev7_stand", path: "/repo/AircraftSim/config/aircraft/rev7_stand/px4.toml",
+		});
 	});
 
-	it("tries the current directory name first and the old one as a fallback", () => {
-		const c = airframeCandidates(CONSOLE_DIR, undefined);
-		const artifacts = c.findIndex((p) => p.includes("/px4/artifacts/"));
-		const rev6 = c.findIndex((p) => p.includes("/px4/rev6-artifacts/"));
-		expect(artifacts).toBeGreaterThanOrEqual(0);
-		expect(rev6).toBeGreaterThan(artifacts);
+	it("refuses, naming what to set, when either is unset", () => {
+		const none = aircraftConfigPath(undefined, undefined);
+		expect(none.ok).toBe(false);
+		if (!none.ok) expect(none.reason).toContain(`${DIR_ENV} and ${AIRCRAFT_ENV} not set`);
+		const noName = aircraftConfigPath("/repo/AircraftSim", "");
+		if (!noName.ok) expect(noName.reason).toContain(`${AIRCRAFT_ENV} not set`);
+		expect(noName.ok).toBe(false);
 	});
 
-	it("works when the server is started from the repo root instead", () => {
-		const c = airframeCandidates("/repo/Commandant", undefined);
-		expect(c.some((p) => p === `/repo/AircraftSim/px4/artifacts/${AIRFRAME_FILE}`)).toBe(true);
+	it("refuses a relative checkout or a name that is a path", () => {
+		expect(aircraftConfigPath("AircraftSim", "rev7").ok).toBe(false);
+		expect(aircraftConfigPath("/repo/AircraftSim", "../rev7").ok).toBe(false);
+		expect(aircraftConfigPath("/repo/AircraftSim", "rev7/px4.toml").ok).toBe(false);
 	});
+});
 
-	it("an explicit override wins outright, and is the only candidate", () => {
-		// If someone has said where the file is, trying other places can only
-		// find the wrong one.
-		const c = airframeCandidates(CONSOLE_DIR, "/elsewhere/airframe");
-		expect(c).toEqual(["/elsewhere/airframe"]);
+describe("reading [params] out of px4.toml", () => {
+	const TOML = [
+		"autostart_id = 1102",
+		"[[actuators]]",
+		"name = \"aileron\"",
+		"[params]",
+		"CA_AIRFRAME        = \"@wiring\"",
+		"FW_AIRSPD_TRIM     = 11.0           # EAS",
+		"RWTO_TKOFF         = 1              # kind: vehicle",
+		"# FW_OLD = 3",
+		"SYS_HAS_MAG = false",
+		"[sensors.gps]",
+		"NOT_A_PARAM = 4",
+	].join("\n");
+
+	it("takes the numeric literals of [params] only, comments stripped", () => {
+		expect(px4TomlParams(TOML)).toEqual({ FW_AIRSPD_TRIM: 11, RWTO_TKOFF: 1, SYS_HAS_MAG: 0 });
 	});
 });
