@@ -255,6 +255,8 @@ from typing import Any
 
 import websockets
 
+from gs.presence import Presence
+
 # MAVLink 2, and rebound explicitly: the flag alone does nothing once anything
 # has imported mavutil, and the v2-only messages then vanish without an error.
 # PX4 speaks MAVLink 2; ACTUATOR_OUTPUT_STATUS (375), WIND_COV (231) and other
@@ -298,6 +300,9 @@ if not hasattr(mavutil.mavlink, "MAVLINK_MSG_ID_ACTUATOR_OUTPUT_STATUS"):
 M = mavutil.mavlink
 
 BROADCAST_HZ = 25
+# The websocket ping cycle: a console whose socket stops answering (a closed laptop, a dropped WiFi, a frozen
+# tab) is closed after WS_PING_S + WS_PING_S and leaves the presence record, releasing command if it held it.
+WS_PING_S = 5.0
 STALE_MS = 2000          # no vehicle traffic for this long: the link is "stale"
 LOST_MS = 5000           # ...and for this long: "lost"
 # The vehicle's uptime clock going backward is a reorder, a 49.7-day wrap or a reboot.
@@ -1349,6 +1354,8 @@ class Bridge:
         self.raw_allow_path = raw_allow
         self.raw_allow = _console.load_raw_allow(raw_allow) if raw_allow else None
         self._names: dict[Any, str] = {}     # asyncio only: ws -> the name its claim gave
+        self._presence = Presence()          # asyncio only: who is connected, who holds command (presence.py)
+        self.ws_ping_s = WS_PING_S
         self._cmd_meta: dict[str, dict[str, Any]] = {}     # asyncio only: id -> who asked, until final
         self._cmd_ring: deque[dict[str, Any]] = deque(maxlen=CMD_HISTORY_MAX)
         self._cmd_owner: dict[str, Any] = {}     # asyncio only: id -> the console that sent it, until final
@@ -1902,6 +1909,8 @@ class Bridge:
                 self._clients.discard(ws)
                 self.clients_dropped += 1
                 dropped += 1
+                self._presence.leave(ws)
+                self._presence_changed()
                 if self._commander is ws:
                     self._commander = None
                     print(f"[gs] the COMMANDER's console was dropped for a {buffered} B backlog; "
@@ -3697,14 +3706,18 @@ class Bridge:
             name = _console.label(msg.get("name"), "name")      # a name is kept only by a granted claim
             if name is not None:
                 self._names[ws] = name
+                self._presence.name(ws, name)
             if self._commander is not ws:
                 self._record("commander", text=f"command taken over by {_peer(ws)} from {_peer(displaced)}"
                              if displaced is not None else f"command taken by {_peer(ws)}", peer=_peer(ws))
             self._commander = ws
+            self._presence.take(ws, _now_ms())
+            self._presence_changed()
             if displaced is not None:
-                print("[gs] command authority taken over by another console")
-                await self._send(displaced, {"type": "commander", "held": False,
-                                             "text": "another console took command"})
+                taker = self._presence.who(ws)
+                print(f"[gs] command authority taken over by {taker}")
+                await self._send(displaced, {"type": "commander", "held": False, "by": taker,
+                                             "text": f"{taker} took command"})
             if rid is not None:
                 await self._send(ws, {"type": "ack", "id": rid, "ok": True, "result": 0,
                                       "text": "commander (taken over)" if displaced is not None else "commander"})
@@ -3713,6 +3726,10 @@ class Bridge:
             await self._send_drill_to(ws)
             if displaced is not None:
                 await self._send_drill_to(displaced)
+
+        elif mtype == "hello":      # a console names itself for the presence list; it grants nothing
+            if self._presence.name(ws, _console.label(msg.get("name"), "name")):
+                self._presence_changed()
 
         elif mtype == "command":
             if not isinstance(rid, str) or not rid:
@@ -3906,6 +3923,16 @@ class Bridge:
                 self._mission_queue.put({"kind": "set_current", "id": rid, "seq": seq})
 
     # --- acks, delivered on the asyncio loop to the console that asked ------------------
+    def _presence_changed(self) -> None:
+        """Tell every console the new record, each with which entry is itself. Sent to each socket on its own,
+        never broadcast: addresses stay on the hub's network and never ride the relay."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return      # no loop serving consoles: nobody to tell
+        for ws in list(self._clients):
+            self._spawn(self._send(ws, self._presence.message(ws)))
+
     def _spawn(self, coro: Any) -> None:
         """create_task, with a strong ref: a pending task can otherwise be collected."""
         task = asyncio.create_task(coro)
@@ -4156,7 +4183,9 @@ class Bridge:
             # registered with no await between, so no cmd_log falls in a gap.
             cmd_history = {"type": "cmd_history", "items": list(self._cmd_ring)}
             self._clients.add(ws)
+            self._presence.join(ws, _now_ms())
             await self._send(ws, cmd_history)
+            self._presence_changed()
             peer = _peer(ws)
             self._record("console", text=f"console connected from {peer}", peer=peer,
                          clients=len(self._clients))
@@ -4181,6 +4210,8 @@ class Bridge:
             finally:
                 self._clients.discard(ws)
                 self._names.pop(ws, None)
+                self._presence.leave(ws)
+                self._presence_changed()
                 self._record("console", text=f"console disconnected ({peer})", peer=peer,
                              clients=len(self._clients))
                 if self._commander is ws:
@@ -4194,7 +4225,8 @@ class Bridge:
             # A short ping cycle: a commander tab that vanishes without a FIN
             # releases authority in ~10 s, not websockets' default 40 s.
             server_cm = websockets.serve(handler, self.ws_host, self.ws_port,
-                                         ping_interval=5, ping_timeout=5)
+                                         ping_interval=self.ws_ping_s, ping_timeout=self.ws_ping_s,
+                                         close_timeout=self.ws_ping_s)
             await server_cm.__aenter__()
         except OSError as exc:
             raise SystemExit(

@@ -390,6 +390,26 @@ it.
 Sent to the console that just **lost** authority to a takeover, so its UI can
 grey out immediately rather than leaving the operator to discover it from every
 action being rejected. A client should set its own authority state from `held`.
+`text` names the taker as gs knows it (`"Ezzat's iPad (192.168.1.31) took
+command"`), and `by` carries the same name and address.
+
+### `hello` (a console names itself) and `presence` (who is connected)
+```json
+{ "type": "hello", "name": "Ezzat's MacBook" }
+{ "type": "presence", "you": "k2",
+  "commander": { "id": "k1", "name": "Ezzat's MacBook", "addr": "192.168.1.20", "since": 1796356496789 },
+  "clients": [ { "id": "k1", "name": "Ezzat's MacBook", "addr": "192.168.1.20", "since": 1796356400000, "commanding": true },
+               { "id": "k2", "name": null, "addr": "192.168.1.31", "since": 1796356450000, "commanding": false } ] }
+```
+`hello` is open to any console and grants nothing; a name on a `claim` counts
+too. gs (`presence.py`) keeps one entry per open socket: the address it sees,
+the console's own name, when it connected, and who holds command since when.
+Every change (a connect, a close, a claim, a name) sends each console the whole
+record with `you` set to its own entry, socket by socket: addresses never ride
+the relay. A socket that stops answering gs's pings (`WS_PING_S`, 5 s) is
+closed within about three ping periods and leaves the record, and command with
+it. A page under automation (`navigator.webdriver`) or loaded in a background
+tab does not send the plain claim at connect.
 
 ## gs behavior
 
