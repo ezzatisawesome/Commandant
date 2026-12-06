@@ -79,7 +79,7 @@ describe("the panel says what happened", () => {
 	it("gates Apply on authority, now that the rate change is a command", () => {
 		// gs rejects a non-commander's command; the gate also NAMES why the button is dead.
 		expect(PANEL).toContain('linkState !== "alive" ? "no link to the vehicle"');
-		expect(PANEL).toContain('commander === false ? "another console holds command"');
+		expect(PANEL).toContain('commander === false ? heldBy(presence)');
 		expect(PANEL).toContain("disabled={streamBlocked !== null || streamBusy}");
 	});
 });
