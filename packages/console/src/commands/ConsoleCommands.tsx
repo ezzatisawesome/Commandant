@@ -95,7 +95,7 @@ export function ConsoleCommands() {
 	const scriptWaiting = run?.state === "running" || run?.state === "confirm";
 
 	return (
-		<section aria-label="Commands" className={`${PANE} relative h-[45%] min-h-[260px] overflow-visible`}>
+		<section aria-label="Commands" className={`${PANE} relative h-full min-h-0 overflow-visible`}>
 			<div className={BAR}>
 				<span className={TITLE}>Commands</span>
 				<span className={`${CAPTION} flex-1`}>Yours, other consoles’ and scripts’, with PX4’s answer</span>
