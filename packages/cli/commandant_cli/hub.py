@@ -820,6 +820,22 @@ def cmd_update(args: Any) -> int:
     return rc
 
 
+def router_copy_note(unit_text: str, repo: Path) -> str:
+    """Whether the router.sh the installed unit runs is the repo's own file: "" when it is (or there is no router),
+    else a line saying they differ. A copy edited apart from the repo routes ports nobody reads in router.sh."""
+    exec_line = next((l for l in unit_text.splitlines() if l.startswith("ExecStart=")), "")
+    words = exec_line.removeprefix("ExecStart=").split()
+    installed = Path(words[0]) if words else None
+    ours = repo / "router" / "router.sh"
+    if installed is None or not ours.exists():
+        return ""
+    try:
+        same = installed.read_bytes() == ours.read_bytes()
+    except OSError as exc:
+        return f"   router.sh: cannot read the installed copy {installed} ({exc.strerror})"
+    return "" if same else f"   router.sh: the router runs {installed}, which differs from {ours}"
+
+
 def cmd_status(args: Any) -> int:
     """What is running, and where to look next. Read-only; nonzero if anything is down."""
     o = _opts(args)
@@ -846,6 +862,10 @@ def cmd_status(args: Any) -> int:
         print(f"\n   {o['iface']:7s} {addrs}" if o["iface"]
               else "\n   no WiFi interface declared (--iface) or found")
         print(f"   expect  {o['ap_ip']}/24, and http://{o['hostname']}.local/")
+    unit = Path(f"/etc/systemd/system/{ROUTER_UNIT}")
+    note = router_copy_note(unit.read_text(), Path(o["repo"])) if unit.exists() else ""
+    if note:
+        print("\n" + note)
     # gs's own view is pointed at, not duplicated: one source for that answer.
     print(f"\n   the daemon's own view:  {o['repo']}/packages/gs/.venv/bin/python -m gs --status"
           "\n   recent logs:            commandant logs")

@@ -33,6 +33,9 @@ FLASH_MAX_S = 600.0
 FLASH_STOP_GRACE_S = 30.0
 #: A progress bar redrawn with \r is passed on at most this often.
 PROGRESS_EVERY_S = 0.25
+#: Set in the script's environment by gs's own runner: gs has gated the run (the asker holds command, the board
+#: says it is disarmed), so router/flash.sh does not ask gs again. Run by hand, flash.sh applies the same rule itself.
+BY_GS_ENV = "COMMANDANT_FLASH_BY_GS"
 IMAGE_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.px4$")
 LINES_KEPT = 400
 
@@ -103,6 +106,8 @@ class Firmware:
             raise FlashError(f"no {name} in {self.image_dir}")
         if not self._describe(p).get("valid"):
             raise FlashError(f"{name} is not a PX4 image (no image in its JSON)")
+        if not self._describe(p).get("commit"):
+            raise FlashError(f"{name} has no git_hash: the board's commit could not be checked against it")
         return p
 
     def state(self) -> dict[str, Any]:
@@ -128,7 +133,7 @@ async def run(script: Path, image: Path, on_line: Callable[[str], Awaitable[None
     verdict: {"ok", "text", "code", "commit"}. ok only on exit 0 with the script's OK line."""
     proc = await asyncio.create_subprocess_exec(
         str(script), str(image), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        stderr=asyncio.subprocess.STDOUT, start_new_session=True, env={**os.environ, BY_GS_ENV: "1"})
     assert proc.stdout is not None
     started = time.monotonic()
     said: list[str] = []

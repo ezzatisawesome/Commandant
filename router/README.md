@@ -67,6 +67,15 @@ through the router and ends with `flashed <commit> OK, router running`, or with
 what failed. Do not flash any other way while the router runs: it would reopen
 the device under the uploader.
 
+Before it touches the router it refuses an image with no `git_hash` (the commit
+could not be checked), and applies gs's rule: the board says it is disarmed and
+no console holds command. Run from the Setup page, gs has checked that; run by
+hand, it asks gs (`--status`), else the board's own HEARTBEAT through the router,
+and refuses if armed, held or unknown. A board that says nothing (a bad flash)
+is flashed only with `--not-flying`, the operator's word that it is on the bench.
+It also says when the installed router.sh differs from this one (`commandant
+status` says it too).
+
 ## Notes
 
 - mavp2p reopens a vanished serial port every 2 s, which is what a board reboot

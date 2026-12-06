@@ -178,3 +178,38 @@ def test_one_flash_at_a_time(ports, tmp_path):
         assert done["ok"] is False and "never said it flashed" in done["text"]
 
     run_ws(b, ports, scenario)
+
+
+def test_gs_tells_the_script_it_gated_the_run(tmp_path):
+    body = f'echo "[flash] gate=${F.BY_GS_ENV}" >&2\necho "[flash] flashed a1b2c3d4e5 OK, router running" >&2\n'
+    lines: list[str] = []
+    run(F.run(script(tmp_path, body), tmp_path / "x.px4", lines.append))
+    assert lines[0] == "[flash] gate=1"
+
+
+def test_an_image_without_a_git_hash_is_refused(tmp_path):
+    d = images(tmp_path)
+    (d / "nohash.px4").write_text(json.dumps({**IMAGE, "git_hash": ""}))
+    fw = F.Firmware(str(d), str(script(tmp_path, SUCCESS)))
+    with pytest.raises(F.FlashError, match="no git_hash"):
+        fw.image("nohash.px4")
+
+
+ROUTER = Path(__file__).resolve().parents[3] / "router"
+
+
+def test_flash_sh_refuses_an_image_without_a_git_hash_before_touching_the_router(tmp_path):
+    import subprocess
+    px4 = tmp_path / "px4"
+    (px4 / "Tools").mkdir(parents=True)
+    (px4 / "Tools" / "px_uploader.py").write_text("")
+    image = tmp_path / "nohash.px4"
+    image.write_text(json.dumps({**IMAGE, "git_hash": ""}))
+    r = subprocess.run([str(ROUTER / "flash.sh"), str(image)], capture_output=True, text=True, timeout=30,
+                       env={**os.environ, "PX4_DIR": str(px4), "MAVLINK_BOARD": "/dev/null"})
+    assert r.returncode == 2 and "has no git_hash" in r.stderr
+    assert "stopping the router" not in r.stderr
+
+
+def test_flash_sh_and_gs_name_the_same_gate_variable():
+    assert f"BY_GS_ENV={F.BY_GS_ENV} " in (ROUTER / "flash.sh").read_text()

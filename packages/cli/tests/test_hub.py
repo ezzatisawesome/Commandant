@@ -741,3 +741,14 @@ def test_an_existing_gs_env_gains_the_console_origins(m, capsys):
     m.install(gs_env="GS_MAVLINK=udpin:127.0.0.1:14550\nGS_VEHICLE=mavlink\nGS_COMMAND_TOKEN=k\n")
     out = capsys.readouterr().out
     assert "added GS_CONSOLE_ORIGINS=" in out
+
+
+def test_status_says_when_the_installed_router_sh_differs_from_the_repos(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "router").mkdir(parents=True)
+    (repo / "router" / "router.sh").write_text("exec mavp2p udpc:127.0.0.1:14550\n")
+    assert hub.router_copy_note(f"[Service]\nExecStart={repo}/router/router.sh\n", repo) == ""
+    other = tmp_path / "copy.sh"
+    other.write_text("exec mavp2p udpc:0.0.0.0:14550\n")
+    assert "differs from" in hub.router_copy_note(f"ExecStart={other}\n", repo)
+    assert hub.router_copy_note("[Service]\n", repo) == ""

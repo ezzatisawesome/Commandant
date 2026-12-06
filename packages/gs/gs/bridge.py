@@ -4380,7 +4380,7 @@ class Bridge:
         if self._link_state(_mono_ms(), last) != "alive" or armed is None:
             await self._refuse(ws, "flash_ack", rid, result=None, text=(
                 "refused: the vehicle is not known to be disarmed (no live link to the board). A board that does not "
-                "talk is flashed by hand: router/flash.sh <image>"))
+                "talk is flashed by hand on the bench: router/flash.sh --not-flying <image>"))
             return
         if armed:
             await self._refuse(ws, "flash_ack", rid, "refused: the vehicle is armed; flash only while disarmed",

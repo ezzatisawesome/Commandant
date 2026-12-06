@@ -3,6 +3,11 @@
 #
 #   router/flash.sh ../mojave-px4/build/px4_fmu-v5x_default/px4_fmu-v5x_default.px4
 #
+#   0. refuses unless the board is known to be disarmed and no console holds
+#      command: gs's rule (bridge._on_flash). Run by gs (the Setup page), gs has
+#      checked it; run by hand, it asks gs (--status), else the board's own
+#      HEARTBEAT through the router. A board that says nothing is flashed only
+#      with --not-flying, the operator's declaration that it is on the bench;
 #   1. stops the router service (it owns the board's USB, and the bootloader
 #      enumerates on the same device);
 #   2. flashes with PX4's own uploader ($PX4_DIR/Tools/px_uploader.py, default
@@ -25,11 +30,16 @@ UNIT=mavp2p
 UNIT_ENV=/etc/commandant/mavp2p.env
 VERIFY_PORT=14541        # router.sh's AircraftSim endpoint: free while no HITL run is up
 BACK_TIMEOUT_S=90        # the board's reboot after the flash, plus the router's 2 s reopen
+GS_DIR="$HERE/../packages/gs"
+GS_WS_PORT="${GS_WS_PORT:-8790}"     # gs protocol.WS_PORT (gs tests/test_ports.py holds this to it)
+BY_GS_ENV=COMMANDANT_FLASH_BY_GS     # gs flash.py BY_GS_ENV: set by gs's own runner, which gated the run
 
 say() { echo "[flash] $*" >&2; }
 die() { say "$*"; exit 2; }
 
 # --- refusals, before the router is touched --------------------------------------
+NOT_FLYING=0
+if [ "${1:-}" = --not-flying ]; then NOT_FLYING=1; shift; fi
 [ $# -eq 1 ] || { sed -n '2,4p' "$0" | sed 's/^# //' >&2; exit 2; }
 IMAGE="$1"
 [ -f "$IMAGE" ] || die "no image file $IMAGE"
@@ -39,6 +49,7 @@ UPLOADER="$PX4_DIR/Tools/px_uploader.py"
 command -v uv >/dev/null || die "no uv: the uploader and the readback run with uv (docs.astral.sh/uv)"
 WANT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("git_hash", ""))' "$IMAGE")" \
   || die "$IMAGE is not a PX4 image (not JSON)"
+[ -n "$WANT" ] || die "$IMAGE has no git_hash: the board's commit could not be checked against it after the flash"
 
 OS="$(uname -s)"
 if [ -z "${MAVLINK_BOARD:-}" ]; then
@@ -74,6 +85,66 @@ start_router() {
   loaded
 }
 
+# --- the installed router.sh against the repo's ------------------------------------
+installed_router() {
+  if [ "$OS" = Darwin ]; then
+    [ -f "$PLIST" ] && plutil -extract ProgramArguments.0 raw "$PLIST" 2>/dev/null || true
+  else
+    sed -n 's/^ExecStart=//p' "/etc/systemd/system/$UNIT.service" 2>/dev/null | awk '{print $1}' | tail -1
+  fi
+}
+ROUTER_COPY="$(installed_router)"
+if [ -n "$ROUTER_COPY" ] && [ -f "$ROUTER_COPY" ] && ! cmp -s "$ROUTER_COPY" "$HERE/router.sh"; then
+  say "NOTE: the router runs $ROUTER_COPY, which differs from $HERE/router.sh (copy it again: README.md)"
+fi
+
+# --- who may flash: gs's one rule ------------------------------------------------
+# The board says it is disarmed, and no console holds command. gs's own runner
+# checked both (and that its asker holds command) before it started this.
+gs_status() {
+  uv run --quiet --project "$GS_DIR" python -m gs --status --json --ws-port "$GS_WS_PORT" 2>/dev/null | tail -1
+}
+board_armed() {   # the board's own HEARTBEAT through the router: "armed", "disarmed", or nothing
+  uv run --quiet --no-project --with pymavlink python - "$VERIFY_PORT" <<'PY' 2>/dev/null
+import sys, time
+from pymavlink import mavutil
+m = mavutil.mavlink_connection(f"udpin:127.0.0.1:{int(sys.argv[1])}", source_system=255, source_component=190)
+deadline = time.time() + 5
+while time.time() < deadline:
+    m.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+    hb = m.recv_match(type="HEARTBEAT", blocking=True, timeout=1)
+    if hb is not None and hb.get_srcSystem() == 1 and hb.type != mavutil.mavlink.MAV_TYPE_GCS:
+        print("armed" if hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED else "disarmed")
+        break
+PY
+}
+if [ "${!BY_GS_ENV:-}" = 1 ]; then
+  say "run by gs, which checked the board is disarmed and its asker holds command"
+else
+  status="$(gs_status || true)"
+  if [ -n "$status" ]; then
+    verdict="$(python3 -c 'import json,sys
+s = json.loads(sys.argv[1])
+print("held" if s.get("commanderHeld") else "armed" if s.get("armed") is True
+      else "ok" if s.get("linkState") == "alive" and s.get("armed") is False else "unknown")' "$status")"
+    case "$verdict" in
+      ok) say "gs says the board is disarmed and no console holds command" ;;
+      held) die "refused: a console holds command in gs: flash from its Setup page, or release command first" ;;
+      armed) die "refused: gs says the board is ARMED" ;;
+      *) if [ "$NOT_FLYING" = 1 ]; then say "gs does not know the board is disarmed; flashing on the operator's --not-flying"
+         else die "refused: gs does not know the board is disarmed (no live link); on the bench, run again with --not-flying"; fi ;;
+    esac
+  else
+    armed="$(board_armed || true)"
+    case "$armed" in
+      disarmed) say "no gs answered; the board says it is disarmed" ;;
+      armed) die "refused: the board says it is ARMED" ;;
+      *) if [ "$NOT_FLYING" = 1 ]; then say "neither gs nor the board answered; flashing on the operator's --not-flying"
+         else die "refused: neither gs nor the board (udp $VERIFY_PORT) says it is disarmed; on the bench, run again with --not-flying"; fi ;;
+    esac
+  fi
+fi
+
 # The commit PX4 reports through the router (AUTOPILOT_VERSION: the first 10 hex
 # digits; AircraftSim px4/firmware.py board_git reads it the same way).
 readback() {
@@ -81,7 +152,7 @@ readback() {
 import sys, time
 from pymavlink import mavutil
 port, timeout = int(sys.argv[1]), float(sys.argv[2])
-m = mavutil.mavlink_connection(f"udpin:0.0.0.0:{port}", source_system=255, source_component=190)
+m = mavutil.mavlink_connection(f"udpin:127.0.0.1:{port}", source_system=255, source_component=190)
 deadline = time.time() + timeout
 hb = None
 while time.time() < deadline and hb is None:
@@ -122,7 +193,7 @@ finish() {
     say "FAILED: flashed, but PX4 did not answer through the router: is the board plugged in? (logs: README.md)"
     exit 1
   fi
-  if [ -n "$WANT" ] && [ "$got" != "${WANT:0:10}" ]; then
+  if [ "$got" != "${WANT:0:10}" ]; then
     say "FAILED: the board runs $got, and the image was built at ${WANT:0:10}"
     exit 1
   fi

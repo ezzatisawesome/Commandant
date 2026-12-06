@@ -23,6 +23,7 @@ def test_the_files_that_cannot_import_the_ports_name_the_same_ones():
     assert f"udpc:127.0.0.1:{P.MAVLINK_GCS_PORT}" in _read("router/router.sh")
     assert f"\nGS_WS_PORT={P.WS_PORT}\n" in _read("packages/cli/commandant_cli/templates/gs.env")
     assert f"next dev -p {P.CONSOLE_DEV_PORT}" in _read("packages/console/package.json")
+    assert f'GS_WS_PORT="${{GS_WS_PORT:-{P.WS_PORT}}}"' in _read("router/flash.sh")
 
 
 def test_the_router_endpoint_is_loopback_only():
