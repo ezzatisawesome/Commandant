@@ -265,7 +265,7 @@ src/
   app/                 # routes: / (→ /flight), /flight, /console
   components/          # Globe (shared) + flight/ and console/ islands
   stores/ services/    # nanostores state + telemetry/satellite data sources
-  services/telemetry.ts  # WebSocket client of the gs daemon
+  link/telemetry.ts  # WebSocket client of the gs daemon
 public/
   models/              # solar-airplane.glb (Commandant's own model of the aircraft)
   cesium/              # Cesium runtime assets (generated, gitignored)

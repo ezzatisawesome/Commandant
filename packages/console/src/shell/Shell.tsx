@@ -7,16 +7,16 @@ import { useStore } from "@nanostores/react";
 import { Shield } from "lucide-react";
 import { Saira_Condensed } from "next/font/google";
 
-import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { IS_VIEW } from "@/lib/envs";
-import { telemetryClient } from "@/services/telemetry";
-import { startConsoleSession, takeCommand } from "@/services/consoleSession";
-import { $commander, $gsReachable, $linkState } from "@/stores/link.store";
-import { TelemetryStrip } from "@/components/flight/TelemetryStrip";
-import Alerts from "@/components/flight/Alerts";
-import TokenPrompt from "@/components/flight/TokenPrompt";
-import ReplayBanner from "@/components/flight/ReplayBanner";
-import PracticeBanner from "@/components/flight/PracticeBanner";
+import { ErrorBoundary } from "@/shell/ErrorBoundary";
+import { IS_VIEW } from "@/shell/envs";
+import { telemetryClient } from "@/link/telemetry";
+import { startConsoleSession, takeCommand } from "@/commands/consoleSession";
+import { $commander, $gsReachable, $linkState } from "@/link/link.store";
+import { TelemetryStrip } from "@/shell/TelemetryStrip";
+import Alerts from "@/log/Alerts";
+import TokenPrompt from "@/link/TokenPrompt";
+import ReplayBanner from "@/link/ReplayBanner";
+import PracticeBanner from "@/ops/PracticeBanner";
 import type { LinkState } from "@/types/app";
 
 const saira = Saira_Condensed({ subsets: ["latin"], weight: ["600"] });

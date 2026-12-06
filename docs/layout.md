@@ -43,7 +43,7 @@ Nothing is pinned to the left edge. No instrument sits in a box.
 
 ## The instruments
 
-`components/flight/Hud.tsx`, with all geometry in `lib/hud.ts` and tested in
+`scene/Hud.tsx`, with all geometry in `scene/hudGeometry.ts` and tested in
 `__tests__/hud.test.ts`.
 
 A full cockpit HUD lived here briefly: a screen-height pitch ladder, horizon and
@@ -84,7 +84,7 @@ background and green text over sunlit dry grass had almost no contrast.
 ## The strip's state cells
 
 Mode and armed are the two words on the strip that must never be clipped, so
-they reserve room for their own longest value (`lib/strip.ts` `CELL_MIN_REM`)
+they reserve room for their own longest value (`shell/strip.ts` `CELL_MIN_REM`)
 and the numeric cells give it up; the width is fixed per field, so a mode change
 does not shift the columns beside it. Armed is a filled amber block, told apart
 by form as well as colour. Both ride the heartbeat, so with the link stale they
@@ -93,7 +93,7 @@ are struck through like any other cold reading, and the failsafe chip says
 bar sits under its number, in the slot a charted cell gives its sparkline.
 
 The numeric cells' floor is 4.125 rem, the widest at which the default sixteen
-cells fit a 1280 px laptop (`lib/strip.ts` `stripRowMinPx`, held by a test): at
+cells fit a 1280 px laptop (`shell/strip.ts` `stripRowMinPx`, held by a test): at
 4.5 the row needed 1337 px, scrolled sideways and lost its last cell. "Solar Gen"
 and "Irradiance" were shortened to "Solar" and "Irrad." for the same row; the
 picker still lists them by channel. Past the floor, with more cells than fit, the
@@ -107,14 +107,14 @@ Next's dev-mode badge is off (`devIndicators: false`): it sat on the link column
 
 ## Nothing to fly
 
-`components/flight/LinkEmptyState.tsx`. With no vehicle on screen, one card says
+`link/LinkEmptyState.tsx`. With no vehicle on screen, one card says
 which of two things is missing: the ground station (the socket is not open) or
 the vehicle (gs is up and has heard nothing). It is not drawn once a vehicle has
 been placed on the globe; a dropped link mid-flight is the strip's job.
 
 ## Alerts
 
-`lib/alerts.ts` decides what interrupts; `components/flight/Alerts.tsx` draws it.
+`log/alertPolicy.ts` decides what interrupts; `log/Alerts.tsx` draws it.
 
 Moving the status log behind the dock opened a safety hole: PX4 announces
 failsafes, geofence breaches and refused mode changes through `STATUSTEXT`, and a
@@ -128,7 +128,7 @@ log remains the full record.
 
 ## The dock
 
-`components/flight/Dock.tsx`. Instruments and health, view and overlays, status
+`shell/Dock.tsx`. Instruments and health, view and overlays, status
 log, and on the cockpit build mission, geofence, parameters and airframe.
 
 One panel at a time, because two open panels is a rail again. It closes on
@@ -137,7 +137,7 @@ listens in the capture phase: Cesium stops propagation on its canvas, so a
 bubbling listener never sees the click and the panel would stay open exactly
 where it is most in the way.
 
-With one exception, in `stores/authoring.store.ts`: while mission or geofence
+With one exception, in `mission/authoring.store.ts`: while mission or geofence
 map-edit mode is on, a click on the globe is the panel being *used*, not
 dismissed. Placing a waypoint means clicking the globe, so dismissing on it
 closed the panel holding Upload on every single point placed. Escape and the
@@ -151,8 +151,8 @@ like it had done nothing.
 
 ## Editing a plan on the globe
 
-`components/flight/MissionLayer.tsx`, `components/flight/GeoLayer.tsx`, with the
-drag arithmetic in `lib/grabbers.ts` and the hit-testing in `lib/pickTag.ts`.
+`mission/MissionLayer.tsx`, `geo/GeoLayer.tsx`, with the
+drag arithmetic in `mission/grabbers.ts` and the hit-testing in `scene/pickTag.ts`.
 
 A waypoint is drawn at **its own altitude**, on a vertical stem down to the
 terrain. Markers used to sit at the aircraft's current altitude, which made every
@@ -252,7 +252,7 @@ retracted measurement is more useful than a quietly deleted one.
 ### Render settings: real, 2x headroom
 
 Cesium's defaults are tuned for a demo on an idle machine, and for a scene that
-might be viewed from orbit. `lib/renderQuality.ts` chooses instead.
+might be viewed from orbit. `scene/renderQuality.ts` chooses instead.
 
 | | Cesium defaults | shipped |
 |---|---|---|
@@ -277,7 +277,7 @@ atmosphere and the day/night lighting are untouched.
 
 ### Render rate: real, 31% less CPU
 
-`lib/driveRendering.ts` caps data-driven renders. Lowering that cap from 30 to 15
+`scene/driveRendering.ts` caps data-driven renders. Lowering that cap from 30 to 15
 per second, with the CPU throttled 4x to stand in for the simulator next door:
 
 | | 30 fps cap | 15 fps cap |

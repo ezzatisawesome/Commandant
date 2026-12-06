@@ -750,7 +750,7 @@ refuses to transmit. See `packages/relay/README.md`.
 
 The day's plan -- who stands where, the VLOS limit, and the faults a practice
 session throws -- and the session that runs it. gs: `practice.py`. Console:
-`lib/ops.ts`, `components/flight/OpsPanel.tsx`.
+`ops/ops.ts`, `ops/OpsPanel.tsx`.
 
 console → gs (all commander-only):
 ```json

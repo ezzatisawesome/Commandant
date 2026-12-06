@@ -2,10 +2,10 @@ import { readFile } from "node:fs/promises";
 
 import { NextResponse } from "next/server";
 
-import { aircraftConfigPath } from "@/lib/airframePath";
+import { aircraftConfigPath } from "@/params/airframePath";
 
 // The aircraft's PX4 configuration from AircraftSim (config/aircraft/<name>/px4.toml), at the path the
-// env declares (lib/airframePath.ts). Read per request, so an edit there shows on the next open.
+// env declares (params/airframePath.ts). Read per request, so an edit there shows on the next open.
 export const dynamic = "force-dynamic";
 
 export async function GET() {

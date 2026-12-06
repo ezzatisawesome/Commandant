@@ -212,7 +212,7 @@ Control verbs. Small, high-value, and the prerequisite for missions.
 - [x] Diff vs airframe defaults (reuse the airframe init script already read via
       `/api/airframe`); highlight changed-from-default.
 - [x] Param snapshots: save / load / compare sets to file (local persistence).
-      *(Done 2026-10-18. `lib/paramSnapshot.ts` + the Save/Compare buttons in the
+      *(Done 2026-10-18. `params/paramSnapshot.ts` + the Save/Compare buttons in the
       param editor.)*
 
       This is the one place Commandant deliberately keeps state on disk, and the
@@ -270,7 +270,7 @@ Create, edit, upload, and watch missions execute. All Commandant.
 - [x] Later: geofence + rally points (`MAV_MISSION_TYPE_FENCE` / `_RALLY`).
 - [x] **Mission files in PX4's format** — Open / Save a QGroundControl `.plan`
       (mission + geofence + rally) from the Mission panel
-      (`console/src/lib/planFile.ts`). The same file QGC edits, a real aircraft
+      (`console/src/mission/planFile.ts`). The same file QGC edits, a real aircraft
       flies and AircraftSim reads from its `missions/`. Strict on open: survey /
       complex items, terrain-relative legs and non-PX4 plans are refused with a
       reason, never partially loaded.
@@ -280,7 +280,7 @@ Create, edit, upload, and watch missions execute. All Commandant.
 "Seeing data and adjusting what's shown." Pure viewer-side, no control stakes.
 The solar/power/MPPT dashboard already exists; this generalizes the rest.
 
-- [x] Add/remove/reorder HUD panels & fields (`components/flight/Hud.tsx` + store).
+- [x] Add/remove/reorder HUD panels & fields (`scene/Hud.tsx` + store).
 - [x] Chart any telemetry field, not a fixed set — generalize the `series()`
       sparkline helper over the whole frame.
 - [x] On-demand stream control: turn MAVLink messages on/off and set rate from
@@ -476,10 +476,10 @@ UI paths are under `packages/console/`; the daemon lives in `packages/gs/`.
 |---|---|
 | The daemon (replaced the RX-only bridge that lived in Next) | `packages/gs/gs/bridge.py` |
 | Reuse: existing pymavlink link (arm/mode/takeoff/battery) | `../AircraftSim/packages/sim/src/aircraftsim/px4/mavlink_io.py` |
-| WS client → store (repoint at the daemon) | `src/services/telemetry.ts` |
-| Telemetry state | `src/stores/aircraft.store.ts` |
+| WS client → store (repoint at the daemon) | `src/link/telemetry.ts` |
+| Telemetry state | `src/link/aircraft.store.ts` |
 | Frame type | `src/types/app.d.ts` |
-| HUD / instruments | `src/components/flight/Hud.tsx` (geometry in `src/lib/hud.ts`), `TelemetryStrip.tsx`, `HealthStrip.tsx` |
-| Globe scene (waypoints go here) | `src/components/flight/Aircraft.tsx`, `src/components/Globe.tsx` |
+| HUD / instruments | `src/scene/Hud.tsx` (geometry in `src/scene/hudGeometry.ts`), `TelemetryStrip.tsx`, `HealthStrip.tsx` |
+| Globe scene (waypoints go here) | `src/scene/Aircraft.tsx`, `src/scene/Globe.tsx` |
 | Airframe config (→ live param editor) | `src/app/api/airframe/route.ts` |
-| Ports / endpoints | `src/lib/envs.ts` |
+| Ports / endpoints | `src/shell/envs.ts` |

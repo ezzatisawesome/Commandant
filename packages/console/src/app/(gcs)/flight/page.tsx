@@ -3,39 +3,39 @@
 import dynamic from "next/dynamic";
 import { Terminal, Eye, Route, Sliders, Users } from "lucide-react";
 
-import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { IS_VIEW } from "@/lib/envs";
-import { Dock, type DockItem } from "@/components/flight/Dock";
-import { PanelTabs } from "@/components/flight/PanelTabs";
+import { ErrorBoundary } from "@/shell/ErrorBoundary";
+import { IS_VIEW } from "@/shell/envs";
+import { Dock, type DockItem } from "@/shell/Dock";
+import { PanelTabs } from "@/shell/PanelTabs";
 import { useStore } from "@nanostores/react";
-import { $missionItems, $vehicleMission, draftDiffersFromVehicle } from "@/stores/mission.store";
+import { $missionItems, $vehicleMission, draftDiffersFromVehicle } from "@/mission/mission.store";
 
 // Cesium touches the DOM, so every island is client-only (no SSR).
-const Globe = dynamic(() => import("@/components/Globe"), { ssr: false });
-const Aircraft = dynamic(() => import("@/components/flight/Aircraft"), { ssr: false });
-const CommandsPanel = dynamic(() => import("@/components/flight/CommandsPanel"), { ssr: false });
-const Hud = dynamic(() => import("@/components/flight/Hud"), { ssr: false });
-const MapStatus = dynamic(() => import("@/components/flight/MapStatus"), { ssr: false });
-const ViewControls = dynamic(() => import("@/components/flight/ViewControls"), { ssr: false });
-const AirframeConfig = dynamic(() => import("@/components/flight/AirframeConfig"), { ssr: false });
-const ParamEditor = dynamic(() => import("@/components/flight/ParamEditor"), { ssr: false });
-const MissionLayer = dynamic(() => import("@/components/flight/MissionLayer"), { ssr: false });
-const MissionPanel = dynamic(() => import("@/components/flight/MissionPanel"), { ssr: false });
-const MissionView = dynamic(() => import("@/components/flight/MissionView"), { ssr: false });
-const GeoLayer = dynamic(() => import("@/components/flight/GeoLayer"), { ssr: false });
-const RadiusEntry = dynamic(() => import("@/components/flight/RadiusEntry"), { ssr: false });
-const SituationLayer = dynamic(() => import("@/components/flight/SituationLayer"), { ssr: false });
-const GeoPanel = dynamic(() => import("@/components/flight/GeoPanel"), { ssr: false });
-const CursorGround = dynamic(() => import("@/components/flight/CursorGround"), { ssr: false });
-const OpsLayer = dynamic(() => import("@/components/flight/OpsLayer"), { ssr: false });
-const SkyLayer = dynamic(() => import("@/components/flight/SkyLayer"), { ssr: false });
-const PhotorealLayer = dynamic(() => import("@/components/flight/PhotorealLayer"), { ssr: false });
-const NavLights = dynamic(() => import("@/components/flight/NavLights"), { ssr: false });
-const OpsPanel = dynamic(() => import("@/components/flight/OpsPanel"), { ssr: false });
-const EyeView = dynamic(() => import("@/components/flight/EyeView"), { ssr: false });
-const FaultPalette = dynamic(() => import("@/components/flight/FaultPalette"), { ssr: false });
-const LinkEmptyState = dynamic(() => import("@/components/flight/LinkEmptyState"), { ssr: false });
-const LogFeed = dynamic(() => import("@/components/flight/LogFeed").then((m) => m.LogFeed), { ssr: false });
+const Globe = dynamic(() => import("@/scene/Globe"), { ssr: false });
+const Aircraft = dynamic(() => import("@/scene/Aircraft"), { ssr: false });
+const CommandsPanel = dynamic(() => import("@/commands/CommandsPanel"), { ssr: false });
+const Hud = dynamic(() => import("@/scene/Hud"), { ssr: false });
+const MapStatus = dynamic(() => import("@/scene/MapStatus"), { ssr: false });
+const ViewControls = dynamic(() => import("@/scene/ViewControls"), { ssr: false });
+const AirframeConfig = dynamic(() => import("@/params/AirframeConfig"), { ssr: false });
+const ParamEditor = dynamic(() => import("@/params/ParamEditor"), { ssr: false });
+const MissionLayer = dynamic(() => import("@/mission/MissionLayer"), { ssr: false });
+const MissionPanel = dynamic(() => import("@/mission/MissionPanel"), { ssr: false });
+const MissionView = dynamic(() => import("@/mission/MissionView"), { ssr: false });
+const GeoLayer = dynamic(() => import("@/geo/GeoLayer"), { ssr: false });
+const RadiusEntry = dynamic(() => import("@/mission/RadiusEntry"), { ssr: false });
+const SituationLayer = dynamic(() => import("@/scene/SituationLayer"), { ssr: false });
+const GeoPanel = dynamic(() => import("@/geo/GeoPanel"), { ssr: false });
+const CursorGround = dynamic(() => import("@/scene/CursorGround"), { ssr: false });
+const OpsLayer = dynamic(() => import("@/ops/OpsLayer"), { ssr: false });
+const SkyLayer = dynamic(() => import("@/scene/SkyLayer"), { ssr: false });
+const PhotorealLayer = dynamic(() => import("@/scene/PhotorealLayer"), { ssr: false });
+const NavLights = dynamic(() => import("@/scene/NavLights"), { ssr: false });
+const OpsPanel = dynamic(() => import("@/ops/OpsPanel"), { ssr: false });
+const EyeView = dynamic(() => import("@/ops/EyeView"), { ssr: false });
+const FaultPalette = dynamic(() => import("@/ops/FaultPalette"), { ssr: false });
+const LinkEmptyState = dynamic(() => import("@/link/LinkEmptyState"), { ssr: false });
+const LogFeed = dynamic(() => import("@/log/LogFeed").then((m) => m.LogFeed), { ssr: false });
 
 const ICON = "h-4 w-4";
 
@@ -44,7 +44,7 @@ const ICON = "h-4 w-4";
 export default function FlightPage() {
 	// A draft that differs from the vehicle's plan is flagged on the dock, visible with the panel closed.
 	const planDiffers = draftDiffersFromVehicle(useStore($missionItems), useStore($vehicleMission));
-	// One dock for both builds (lib/envs.ts). The cockpit flies the aircraft; the hosted view
+	// One dock for both builds (shell/envs.ts). The cockpit flies the aircraft; the hosted view
 	// (IS_VIEW) only watches: its Mission panel is the vehicle's plan and current step, read-only,
 	// and the cockpitOnly panels (parameters, the crew and practice plan) are not in it at all.
 	const all: (DockItem & { cockpitOnly?: true })[] = [

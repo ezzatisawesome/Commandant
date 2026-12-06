@@ -126,7 +126,7 @@ export type LinkState = "connecting" | "alive" | "stale" | "lost";
 // Commands the UI can issue: gs's named commands (gs/protocol.py COMMANDS).
 export type { CommandName } from "@/link/protocol.gen";
 
-// The console -> gs messages are built in services/telemetry.ts; their shapes
+// The console -> gs messages are built in link/telemetry.ts; their shapes
 // are docs/ws-contract.md's.
 /** Whether this console holds command authority; sent unprompted to the one
  *  that just LOST it to a takeover. */
