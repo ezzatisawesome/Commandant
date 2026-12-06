@@ -33,7 +33,8 @@ def test_cancelling_a_calibration_is_all_zeros_and_an_unknown_one_is_refused():
 
 @pytest.mark.parametrize("kind,n,func", [("motor", 1, 1), ("motor", 8, 8), ("servo", 1, 33), ("servo", 6, 38)])
 def test_an_actuator_test_names_the_mavlink_output_function(kind, n, func):
-    cmd, p = B.build_command("actuator_test", {"kind": kind, "n": n, "value": 0.5, "seconds": 2})
+    cmd, p = B.build_command("actuator_test", {"kind": kind, "n": n, "value": 0.5, "seconds": 2,
+                                               "confirm": P.MOTOR_TEST_CONFIRM})
     assert (cmd, p) == (310, [0.5, 2.0, 0, 0, float(func), 0, 0])
 
 
@@ -243,3 +244,37 @@ def test_param_set_while_armed_is_refused_without_any_client_flag():
         assert b._param_queue.get_nowait()["name"] == "FW_AIRSPD_TRIM"
 
     asyncio.run(scenario())
+
+
+def test_a_motor_test_needs_its_confirmation_from_gs_itself():
+    with pytest.raises(ValueError, match="PROPOFF"):
+        B.build_command("actuator_test", {"kind": "motor", "n": 1, "value": 0.2, "seconds": 2})
+    with pytest.raises(ValueError, match="PROPOFF"):
+        B.build_command("actuator_test", {"kind": "motor", "n": 1, "value": 0.2, "seconds": 2, "confirm": "yes"})
+    B.build_command("actuator_test", {"kind": "servo", "n": 1, "value": 0.2, "seconds": 2})    # a servo needs none
+
+
+def test_a_resent_actuator_test_asks_only_for_what_is_left_of_its_one_hold(monkeypatch):
+    b = stub_bridge()
+    conn = RecordingConn()
+    clock = [10_000]
+    monkeypatch.setattr(B, "_mono_ms", lambda: clock[0])
+    cmd, params = B.build_command("actuator_test", {"kind": "motor", "n": 1, "value": 0.2, "seconds": 3,
+                                                    "confirm": P.MOTOR_TEST_CONFIRM})
+    b._cmd_queue.put({"id": "t1", "mav_cmd": cmd, "params": params})
+    sent = lambda: [c for c in conn.mav.of("command_long_send")]
+    b._service_commands(conn)
+    clock[0] += B.CMD_RETRY_MS
+    b._service_commands(conn)
+    clock[0] += B.CMD_RETRY_MS
+    b._service_commands(conn)
+    holds = [c[4 + 1] for c in sent()]           # param2 (seconds) of each send
+    assert len(holds) >= 2 and holds[0] == 3.0
+    assert all(h <= 3.0 - (i * B.CMD_RETRY_MS) / 1000 + 1e-9 for i, h in enumerate(holds))
+    # Past the one hold nothing more goes out, and the command times out.
+    clock[0] += 5_000
+    b._service_commands(conn)
+    n = len(sent())
+    clock[0] += B.CMD_RETRY_MS
+    b._service_commands(conn)
+    assert len(sent()) == n and "t1" not in b._pending

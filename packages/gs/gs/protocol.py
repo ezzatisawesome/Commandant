@@ -122,6 +122,9 @@ OUTPUT_FUNC_MOTOR1, OUTPUT_FUNC_SERVO1 = 101, 201
 ACTUATOR_FUNC_MOTOR1 = int(M.ACTUATOR_OUTPUT_FUNCTION_MOTOR1)
 ACTUATOR_FUNC_SERVO1 = int(M.ACTUATOR_OUTPUT_FUNCTION_SERVO1)
 ACTUATOR_TEST_SLOTS = 8                       # Motor1..8, Servo1..8
+#: A motor test spins the propeller: gs sends one only with args.confirm equal to this word, which the console
+#: asks the operator to type ("is the propeller OFF?").
+MOTOR_TEST_CONFIRM = "PROPOFF"
 #: Commands gs refuses while the vehicle is armed: they move or disturb what flies it.
 DISARMED_ONLY = ("calibrate", "calibrate_cancel", "actuator_test")
 #: CA_SV_CS<k>_TYPE -> the surface it is (PX4's control-allocation types the airframe uses).
@@ -308,6 +311,7 @@ def typescript() -> str:
         f"export const ACTUATOR_TEST_SLOTS = {ACTUATOR_TEST_SLOTS};",
         f"export const ACTUATOR_FUNC_MOTOR1 = {ACTUATOR_FUNC_MOTOR1};",
         f"export const ACTUATOR_FUNC_SERVO1 = {ACTUATOR_FUNC_SERVO1};",
+        f"export const MOTOR_TEST_CONFIRM = {_js(MOTOR_TEST_CONFIRM)};",
         f"export const DISARMED_ONLY = {_js(list(DISARMED_ONLY))} as const;",
         f"export const SURFACE_TYPES: Record<number, string> = {_js(SURFACE_TYPES)};",
         f"export const RC_CHANNELS_MAX = {RC_CHANNELS_MAX};",

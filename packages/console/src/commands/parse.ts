@@ -7,7 +7,7 @@ import type { PlannedFault } from "@/ops/ops";
 import { parseDuration, parseScript, parseSlash } from "@/ops/faultScript";
 import {
 	ACTUATOR_FUNC_MOTOR1, ACTUATOR_FUNC_SERVO1, ACTUATOR_TEST_MAX_S, ACTUATOR_TEST_SLOTS, CALIBRATIONS, COMMANDS, FORCE_ARM_MAGIC, MAV_CMD_NAMES, MESSAGE_IDS,
-	MODE_WORDS, MPPT_FIELDS, MPPT_UNITS, STICK_MODES, type Px4Mode,
+	MODE_WORDS, MOTOR_TEST_CONFIRM, MPPT_FIELDS, MPPT_UNITS, STICK_MODES, type Px4Mode,
 } from "@/link/protocol.gen";
 
 /** A mode by any of its names: "loiter", "HOLD", "AUTO.LOITER", "auto.rtl". */
@@ -307,7 +307,7 @@ function parseWait(w: string[]): Action {
 }
 
 /** Every word a confirmation can ask for. */
-export const CONFIRM_WORDS: ReadonlySet<string> = new Set(["ARM", "FORCE", "DISARM", "SEND", "OFF", "SET", "PROPOFF", ...Object.values(STICK_MODES)]);
+export const CONFIRM_WORDS: ReadonlySet<string> = new Set(["ARM", "FORCE", "DISARM", "SEND", "OFF", "SET", MOTOR_TEST_CONFIRM, ...Object.values(STICK_MODES)]);
 
 /** True for a line that is exactly a confirmation's word: never kept in the prompt's history, so ↑ Enter cannot
  *  answer a later question. */
@@ -351,7 +351,7 @@ export function dangerOf(action: Action, ctx: ParseContext): Confirm | null {
 				why: "The MPPT does not report its setpoint, so this cannot be shown against the value it holds now; PX4 refuses what is out of range." };
 		case "actuator_test":
 			return a.kind === "motor"
-				? { word: "PROPOFF", title: `motor ${a.n} at ${a.value} for ${a.seconds} s`, why: "The motor spins. Is the propeller OFF?" }
+				? { word: MOTOR_TEST_CONFIRM, title: `motor ${a.n} at ${a.value} for ${a.seconds} s`, why: "The motor spins. Is the propeller OFF?" }
 				: null;
 		default:
 			return null;
@@ -377,7 +377,10 @@ export function parseCommand(input: string, ctx: ParseContext = {}): Parsed {
 export function toWire(action: Action, id: string, via?: string | null): ({ type: string; id: string } & Record<string, unknown>) | null {
 	const v = via ? { via: via.slice(0, 80) } : {};
 	switch (action.kind) {
-		case "command": return { type: "command", id, name: action.name, args: action.args, ...v };
+		// A motor test goes out only once its word was typed (the runner holds it until then), and gs itself
+		// refuses one without the word: it carries it.
+		case "command": return { type: "command", id, name: action.name, ...v,
+			args: action.name === "actuator_test" && action.args.kind === "motor" ? { ...action.args, confirm: MOTOR_TEST_CONFIRM } : action.args };
 		case "raw": return { type: "command_raw", id, command: action.command, params: action.params, ...v };
 		case "param_set": return { type: "param_set", id, name: action.name, value: action.value, ...(action.ptype !== undefined ? { ptype: action.ptype } : {}), ...v };
 		case "param_refresh": return { type: "param_refresh", id };

@@ -577,7 +577,10 @@ contract is mojave-fsw `docs/mppt-px4-integration.md` sections 2-3). console →
 ```
 - `calibrate` is MAV_CMD_PREFLIGHT_CALIBRATION with PX4's params for `gyro`, `mag`, `accel`, `level`,
   `airspeed`; its progress is PX4's `[cal] ...` STATUSTEXT. `actuator_test` is MAV_CMD_ACTUATOR_TEST on
-  Motor n / Servo n (1..8), a motor 0..1, a servo -1..1, at most 3 s.
+  Motor n / Servo n (1..8), a motor 0..1, a servo -1..1, at most 3 s. A motor test needs
+  `"confirm": "PROPOFF"` (`MOTOR_TEST_CONFIRM`) in its args, or gs refuses it, whichever console sent it. A
+  resend (no ack yet) asks only for what is left of the one hold, and none once it has run out: PX4 restarts
+  the hold on every one it takes.
 - gs refuses all three unless the vehicle is known to be disarmed (`refused: the vehicle is armed; ...`), and
   so any `param_set` whose NAME is a calibration, radio, flight-mode or output param
   (`DISARMED_PARAMS_PATTERN`), from whichever page or command line: gs decides from the name, never a flag. Commander-only, like every command. The names and numbers are

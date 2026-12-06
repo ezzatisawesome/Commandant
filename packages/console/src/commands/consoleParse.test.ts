@@ -218,6 +218,9 @@ describe("the Setup verbs: calibrate, actuator, mppt", () => {
 		expect(m.action).toEqual({ kind: "command", name: "actuator_test", args: { kind: "motor", n: 1, value: 0.1, seconds: 2 } });
 		expect(m.confirm?.word).toBe("PROPOFF");
 		expect(describeAction(m.action)).toBe("MAV_CMD_ACTUATOR_TEST (310) p1=0.1 p2=2 p5=1");
+		// gs refuses a motor test without the word, so the wire carries it; a servo's does not.
+		expect(toWire(m.action!, "i1")?.args).toEqual({ kind: "motor", n: 1, value: 0.1, seconds: 2, confirm: "PROPOFF" });
+		expect((toWire(cmd("actuator servo 6 -0.5").action!, "i2")?.args as Record<string, unknown>).confirm).toBeUndefined();
 		const s = cmd("actuator servo 6 -0.5");
 		expect(s.confirm ?? null).toBeNull();
 		expect(describeAction(s.action)).toBe("MAV_CMD_ACTUATOR_TEST (310) p1=-0.5 p2=3 p5=38");

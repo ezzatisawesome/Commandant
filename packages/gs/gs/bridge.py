@@ -427,6 +427,8 @@ TARGET_SYSTEM = 1                # until a vehicle is locked (Bridge._vehicle)
 TARGET_COMPONENT = 1
 GCS_SYSTEM = 255                 # our own identity on the wire (QGC convention)
 GCS_COMPONENT = 190              # MAV_COMP_ID_MISSIONPLANNER
+# A resend of an actuator test with less than this left of its hold is not sent.
+ACTUATOR_TEST_RESEND_MIN_S = 0.2
 CMD_MAX_TRIES = 3                # COMMAND_LONG sends before "timeout"
 CMD_RETRY_MS = 1000
 CMD_IN_PROGRESS_MS = P.CMD_IN_PROGRESS_MS   # after MAV_RESULT_IN_PROGRESS, the wait for the final ack
@@ -798,6 +800,9 @@ def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
             raise ValueError(f"actuator_test {kind} value must be {lo:g}..1, got {value!r}")
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds <= P.ACTUATOR_TEST_MAX_S:
             raise ValueError(f"actuator_test seconds must be above 0 and at most {P.ACTUATOR_TEST_MAX_S:g}")
+        if kind == "motor" and args.get("confirm") != P.MOTOR_TEST_CONFIRM:
+            raise ValueError(f"a motor test spins the propeller: it needs confirm {P.MOTOR_TEST_CONFIRM!r} "
+                             "(the propeller is off)")
         func = (P.ACTUATOR_FUNC_MOTOR1 if kind == "motor" else P.ACTUATOR_FUNC_SERVO1) + n - 1
         return M.MAV_CMD_ACTUATOR_TEST, [float(value), float(seconds), 0, 0, float(func), 0, 0]
     raise ValueError(f"unknown command '{name}'")
@@ -1922,8 +1927,21 @@ class Bridge:
                 # ACKs were lost, and owing them all would eat the retry's replies.
                 self._ack_echoes[e["mav_cmd"]] = {"n": 1, "until": now + LATE_ACK_WINDOW_MS, "late": 1}
                 continue
+            params = e["params"]
+            if e["mav_cmd"] == M.MAV_CMD_ACTUATOR_TEST:
+                # PX4 restarts the hold on every ACTUATOR_TEST it takes: a resend asks only for what is left of
+                # the one hold the operator asked for, and none once that has run out.
+                if e["tries"] == 0:
+                    e["hold_ends_ms"] = now + params[1] * 1000
+                left = (e["hold_ends_ms"] - now) / 1000
+                if left < ACTUATOR_TEST_RESEND_MIN_S:
+                    del self._pending[cid]
+                    self._report(cid, ok=False, result=-1, text="timeout: no answer within the one hold asked for")
+                    self._ack_echoes[e["mav_cmd"]] = {"n": 1, "until": now + LATE_ACK_WINDOW_MS, "late": 1}
+                    continue
+                params = [params[0], left, *params[2:]]
             try:
-                self._send_command_long(conn, e["mav_cmd"], e["params"], e["tries"])
+                self._send_command_long(conn, e["mav_cmd"], params, e["tries"])
             except Exception as exc:
                 del self._pending[cid]
                 self._report(cid, ok=False, result=-1, text=f"send error: {exc}")
