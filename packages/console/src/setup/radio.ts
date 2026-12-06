@@ -152,7 +152,7 @@ export interface ReceiverState { kind: (typeof RC_STATES)[number]; text: string 
 
 const RECEIVER_WORDS: Record<ReceiverState["kind"], string> = {
 	ok: "Receiver OK", fail: "Receiver failing",
-	heard: "Receiver heard — PX4 isn't using it until the radio is calibrated", none: "No receiver",
+	heard: "Receiver heard", none: "No receiver",
 };
 
 /** The receiver in words. The rule is gs's (protocol.py rc_state, the frame's `rcState`): PX4 sets its RC receiver

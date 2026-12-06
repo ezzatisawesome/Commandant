@@ -27,15 +27,16 @@ function Gimbal({ x, y, xFn, yFn, board, size = SIZE, caption = true }: { x: RcA
 	const SIZE = size;
 	const px = x?.pos ?? null;
 	const py = y?.pos ?? null;
-	const cx = px === null ? null : ((px + 1) / 2) * SIZE;
-	const cy = py === null ? null : (1 - (py + 1) / 2) * SIZE;
+	const r = size < 60 ? 3.5 : 5;
+	const cx = px === null ? null : r + ((px + 1) / 2) * (SIZE - 2 * r);
+	const cy = py === null ? null : r + (1 - (py + 1) / 2) * (SIZE - 2 * r);
 	return (
 		<div className="flex flex-col items-center gap-1" title={`${axisText(xFn, x, board)}\n${axisText(yFn, y, board)}`}>
 			<svg data-gimbal={`${xFn}-${yFn}`} width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`}
 				className="rounded border border-white/15 bg-white/[0.03]">
 				<line x1={SIZE / 2} y1={0} x2={SIZE / 2} y2={SIZE} stroke="rgba(255,255,255,0.08)" />
 				<line x1={0} y1={SIZE / 2} x2={SIZE} y2={SIZE / 2} stroke="rgba(255,255,255,0.08)" />
-				{cx !== null && cy !== null ? <circle cx={cx} cy={cy} r={size < 60 ? 3.5 : 5} className="fill-emerald-400" />
+				{cx !== null && cy !== null ? <circle cx={cx} cy={cy} r={r} className="fill-emerald-400" />
 					: cx !== null ? <line x1={cx} y1={4} x2={cx} y2={SIZE - 4} strokeWidth={2} className="stroke-emerald-400/70" />
 					: cy !== null ? <line x1={4} y1={cy} x2={SIZE - 4} y2={cy} strokeWidth={2} className="stroke-emerald-400/70" />
 					: null}
@@ -45,20 +46,26 @@ function Gimbal({ x, y, xFn, yFn, board, size = SIZE, caption = true }: { x: RcA
 	);
 }
 
-function ModeSwitch({ m, compact = false }: { m: RcModeSwitch; compact?: boolean }) {
+/** The pilot's word for a PX4 mode on the switch: Altitude is this aircraft's "Assisted" position (px4.toml COM_FLTMODE). */
+function modeLabel(mode: string): string {
+	return mode === "Altitude" ? "Assisted" : mode;
+}
+
+function ModeSwitch({ m, compact = false, quiet = false }: { m: RcModeSwitch; compact?: boolean; quiet?: boolean }) {
 	const here = m.positions.find((p) => p.slot === m.slot);
 	const differs = m.px4 !== null && m.expected !== null && m.px4 !== m.expected;
 	return (
-		<div data-mode-switch className={`flex flex-col ${compact ? "min-w-0 gap-0 text-[9px] leading-tight" : "min-w-[7rem] gap-0.5"}`} title={`mode switch: ch ${m.ch}${m.slot ? ` · slot ${m.slot}` : ""}`}>
+		<div data-mode-switch className={`flex flex-col ${compact ? "min-w-[4.25rem] gap-px rounded border border-white/10 p-px text-[9px] leading-tight" : "min-w-[7rem] gap-0.5"}`} title={`mode switch: ch ${m.ch}${m.slot ? ` · slot ${m.slot}` : ""}`}>
 			{m.positions.map((p) => (
-				<div key={p.slot} className={`flex items-center gap-1 rounded ${compact ? "px-1" : "px-1.5 py-0.5"} ${p.slot === m.slot ? "bg-emerald-400/15 text-emerald-300" : "text-white/40"}`}>
-					<span className="text-[9px]">{p.slot === m.slot ? "●" : "○"}</span>{p.mode}
+				<div key={p.slot} title={p.mode === modeLabel(p.mode) ? undefined : `PX4 ${p.mode} mode`}
+					className={`flex items-center gap-1 rounded-sm ${compact ? "px-1 py-px" : "px-1.5 py-0.5"} ${p.slot === m.slot ? "bg-emerald-400/20 text-emerald-200" : "text-white/40"}`}>
+					{compact ? null : <span className="text-[9px]">{p.slot === m.slot ? "●" : "○"}</span>}{modeLabel(p.mode)}
 				</div>
 			))}
 			{m.slot !== null && !here ? <div className="px-1.5 text-amber-300">{compact ? `pos ${m.slot}: none` : `position ${m.slot}: unassigned`}</div> : null}
 			{m.slot === null && !compact ? <div className="px-1.5 text-white/35">switch calibration not read</div> : null}
 			{m.px4 !== null ? (
-				compact ? (differs ? <div className="mt-0.5 px-1 text-amber-300">PX4: {m.px4}</div> : null) : (
+				compact ? (differs && !quiet ? <div className="px-1 text-amber-300">PX4: {m.px4}</div> : null) : (
 				<div className={`mt-1 px-1.5 text-[11px] ${differs ? "text-amber-300" : "text-white/50"}`}>
 					{differs ? <>PX4 flies <b>{m.px4}</b>, not {m.expected}</> : <>PX4 {m.px4}</>}
 				</div>)
@@ -128,15 +135,16 @@ export function RcMini() {
 		const word = v.tone === "lost" ? "RC lost" : "No RC";
 		return <div data-rc-mini="none" className={`text-right text-[10px] ${v.tone === "lost" ? "text-red-400" : "text-white/40"}`} style={{ width: RC_MINI_W }}>{word}</div>;
 	}
-	const word = v.uncalibrated ? "not calibrated" : v.receiver.kind === "heard" ? "RC not used" : null;
+	const word = v.uncalibrated ? "Radio not calibrated" : v.receiver.kind === "heard" ? "RC not used" : null;
 	return (
-		<div data-rc-mini="live" className="flex flex-col items-end gap-0.5 text-white" style={{ width: RC_MINI_W }}>
-			<div className="flex items-start gap-1.5">
-				<Gimbal x={v.sticks.yaw} y={v.sticks.throttle} xFn="yaw" yFn="throttle" board={board} size={40} caption={false} />
-				<Gimbal x={v.sticks.roll} y={v.sticks.pitch} xFn="roll" yFn="pitch" board={board} size={40} caption={false} />
-				{v.mode ? <ModeSwitch m={v.mode} compact /> : null}
+		<div data-rc-mini="live" className="flex flex-col items-stretch gap-1 rounded-md bg-black/45 p-1.5 text-white backdrop-blur-sm"
+			style={{ width: RC_MINI_W }}>
+			<div className="flex items-center justify-between gap-1.5">
+				<Gimbal x={v.sticks.yaw} y={v.sticks.throttle} xFn="yaw" yFn="throttle" board={board} size={38} caption={false} />
+				<Gimbal x={v.sticks.roll} y={v.sticks.pitch} xFn="roll" yFn="pitch" board={board} size={38} caption={false} />
+				{v.mode ? <ModeSwitch m={v.mode} compact quiet={word !== null} /> : null}
 			</div>
-			{word ? <div className="text-[10px] text-amber-300">{word}</div> : null}
+			{word ? <div className="text-center text-[9px] font-medium uppercase tracking-wide text-amber-300">{word}</div> : null}
 		</div>
 	);
 }

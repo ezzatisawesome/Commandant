@@ -81,7 +81,7 @@ export function RadioTab({ files }: { files: AircraftFiles }) {
 			) : null}
 
 			<Heading right={cal.step === "idle"
-				? <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => { setCalWritten(false); dispatch({ type: "start" }); }}>Calibrate</Button>
+				? radioUncalibrated(board) ? null : <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => { setCalWritten(false); dispatch({ type: "start" }); }}>Calibrate</Button>
 				: <Button size="sm" variant="outline" className={SMALL_BTN} onClick={() => dispatch({ type: "cancel" })}>{calWritten ? "Close" : "Cancel"}</Button>}>Sticks</Heading>
 			{cal.step === "centre" ? (
 				<BigStep big="Centre the sticks" small="Throttle at rest, switches at normal"
