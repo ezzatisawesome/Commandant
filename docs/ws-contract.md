@@ -583,7 +583,11 @@ contract is mojave-fsw `docs/mppt-px4-integration.md` sections 2-3). console →
 { "type": "param_set", "id": "<uuid>", "name": "RC1_MIN", "value": 1000, "ptype": 9 }
 ```
 - `calibrate` is MAV_CMD_PREFLIGHT_CALIBRATION with PX4's params for `gyro`, `mag`, `accel`, `level`,
-  `airspeed`; its progress is PX4's `[cal] ...` STATUSTEXT. `actuator_test` is MAV_CMD_ACTUATOR_TEST on
+  `airspeed`; its progress is PX4's `[cal] ...` STATUSTEXT. A `calibrate_cancel` sent while one runs is told
+  `TEMPORARILY_REJECTED` by Commander before the calibration's own cancel check says `ACCEPTED`: gs sends the
+  first as an interim ack (`final: false`, "cancel pending") and the second, or PX4's `[cal] calibration
+  cancelled`, as the verdict. gs's own requests (stream rates, AUTOPILOT_VERSION) are noted, so their acks
+  never answer an operator's command of the same number. `actuator_test` is MAV_CMD_ACTUATOR_TEST on
   Motor n / Servo n (1..8), a motor 0..1, a servo -1..1, at most 3 s. A motor test needs
   `"confirm": "PROPOFF"` (`MOTOR_TEST_CONFIRM`) in its args, or gs refuses it, whichever console sent it. A
   resend (no ack yet) asks only for what is left of the one hold, and none once it has run out: PX4 restarts

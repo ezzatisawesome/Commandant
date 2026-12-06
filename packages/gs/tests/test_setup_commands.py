@@ -278,3 +278,59 @@ def test_a_resent_actuator_test_asks_only_for_what_is_left_of_its_one_hold(monke
     clock[0] += B.CMD_RETRY_MS
     b._service_commands(conn)
     assert len(sent()) == n and "t1" not in b._pending
+
+
+# --- whose ack is it --------------------------------------------------------------------------------------
+def _ack(cmd, result):
+    return _msg("COMMAND_ACK", command=cmd, result=result, target_system=255, target_component=190)
+
+
+def _reports(emitted):
+    return [args[0] for fn, args in emitted if fn == "_emit_ack"]
+
+
+def test_a_cancel_told_busy_by_commander_waits_for_the_calibrations_own_answer():
+    from _helpers import bridge_with_loop
+    b, emitted = bridge_with_loop()
+    conn = RecordingConn()
+    b._emit_statustext(6, "[cal] calibration started: 2 accel")
+    b._cmd_queue.put({"id": "cancel", "mav_cmd": 241, "params": [0.0] * 7})
+    b._service_commands(conn)
+    b._on_command_ack(conn, 0, _ack(241, m.MAV_RESULT_TEMPORARILY_REJECTED))
+    reports = _reports(emitted)
+    assert reports[-1]["final"] is False and "cancel pending" in reports[-1]["text"]
+    assert "cancel" in b._pending
+    b._on_command_ack(conn, 0, _ack(241, m.MAV_RESULT_ACCEPTED))
+    reports = _reports(emitted)
+    assert reports[-1]["ok"] is True and reports[-1]["final"] is True and "cancel" not in b._pending
+
+
+def test_a_cancel_is_done_when_px4_says_the_calibration_was_cancelled():
+    from _helpers import bridge_with_loop
+    b, emitted = bridge_with_loop()
+    conn = RecordingConn()
+    b._emit_statustext(6, "[cal] calibration started: 2 gyro")
+    b._cmd_queue.put({"id": "cancel", "mav_cmd": 241, "params": [0.0] * 7})
+    b._service_commands(conn)
+    b._on_command_ack(conn, 0, _ack(241, m.MAV_RESULT_TEMPORARILY_REJECTED))
+    b._emit_statustext(6, "[cal] calibration cancelled")
+    reports = _reports(emitted)
+    assert reports[-1] == {"id": "cancel", "ok": True, "result": 0, "text": "calibration cancelled", "final": True}
+
+
+def test_gs_own_stream_requests_do_not_answer_an_operators_command(monkeypatch):
+    from _helpers import bridge_with_loop
+    b, emitted = bridge_with_loop()
+    conn = RecordingConn()
+    clock = [5_000]
+    monkeypatch.setattr(B, "_mono_ms", lambda: clock[0])
+    b._request_message(conn, 1, 1, 33)                 # gs's own SET_MESSAGE_INTERVAL
+    clock[0] += 10
+    mav_cmd, params = B.build_command("set_message_interval", {"msgId": 30, "hz": 10})
+    b._cmd_queue.put({"id": "op", "mav_cmd": mav_cmd, "params": params})
+    b._service_commands(conn)
+    b._on_command_ack(conn, clock[0], _ack(mav_cmd, m.MAV_RESULT_DENIED))      # gs's own request's answer
+    assert "op" in b._pending
+    b._on_command_ack(conn, clock[0], _ack(mav_cmd, m.MAV_RESULT_ACCEPTED))
+    reports = _reports(emitted)
+    assert reports[-1]["id"] == "op" and reports[-1]["ok"] is True

@@ -427,6 +427,8 @@ TARGET_SYSTEM = 1                # until a vehicle is locked (Bridge._vehicle)
 TARGET_COMPONENT = 1
 GCS_SYSTEM = 255                 # our own identity on the wire (QGC convention)
 GCS_COMPONENT = 190              # MAV_COMP_ID_MISSIONPLANNER
+# gs's own sends of one command number remembered at most (their acks are told apart from an operator's).
+INTERNAL_SENT_MAX = 64
 # A resend of an actuator test with less than this left of its hold is not sent.
 ACTUATOR_TEST_RESEND_MIN_S = 0.2
 CMD_MAX_TRIES = 3                # COMMAND_LONG sends before "timeout"
@@ -1551,6 +1553,11 @@ class Bridge:
         self.broadcast_errors = 0
         # mav_cmd -> {"n": stale ACKs still owed, "until": mono ms}
         self._ack_echoes: dict[int, dict[str, int]] = {}
+        # gs's own COMMAND_LONGs (stream rates, AUTOPILOT_VERSION), by command: when each went out. Their acks are
+        # gs's, and must not answer an operator's command of the same number sent after them.
+        self._internal_sent: dict[int, deque[int]] = {}
+        # PX4 is running a calibration ("[cal] calibration started" until done, failed or cancelled).
+        self._cal_running = False
         # cid -> {"expect": mode, "until": mono ms, "reason": str | None}
         self._mode_verify: dict[str, dict[str, Any]] = {}
         self._text_runs: dict[int, dict[str, Any]] = {}    # chunked STATUSTEXTs, by id
@@ -1689,6 +1696,7 @@ class Bridge:
         board."""
         self._board.clear()
         self._failing.clear()
+        self._cal_running = False
         self._board_commit = None
         self._uid_tries = 0
         self._uid_asked_at = -UID_ASK_MS
@@ -1889,6 +1897,26 @@ class Bridge:
     def _send_command_long(self, conn: Any, mav_cmd: int, params: list[float], confirmation: int) -> None:
         conn.mav.command_long_send(self.tsys, self.tcomp, mav_cmd, confirmation, *params)
 
+    def _send_internal(self, conn: Any, tsys: int, tcomp: int, mav_cmd: int, params: list[float]) -> None:
+        """A COMMAND_LONG gs sends for itself, nobody waiting on it: noted, so its ack is not taken as the answer
+        to an operator's command of the same number (_internal_ack)."""
+        conn.mav.command_long_send(tsys, tcomp, mav_cmd, 0, *params)
+        self._internal_sent.setdefault(mav_cmd, deque(maxlen=INTERNAL_SENT_MAX)).append(_mono_ms())
+
+    def _internal_ack(self, mav_cmd: int, now: int) -> bool:
+        """Is this ack the answer to one of gs's own sends? The oldest of them, if it went out before every
+        operator command of this number now pending: acks come back in order. Lost ones age out."""
+        sent = self._internal_sent.get(mav_cmd)
+        while sent and now - sent[0] > CMD_RETRY_MS * CMD_MAX_TRIES:
+            sent.popleft()
+        if not sent:
+            return False
+        firsts = [e.get("first_sent_ms") for e in self._pending.values() if e["mav_cmd"] == mav_cmd]
+        if any(f is not None and f < sent[0] for f in firsts):
+            return False
+        sent.popleft()
+        return True
+
     # Mav-thread: announce ourselves to PX4 as a ground station, 1 Hz.
     #
     # This is not cosmetic. Without it PX4's commander never sees a data link
@@ -1961,6 +1989,8 @@ class Bridge:
                     self._ack_echoes[e["mav_cmd"]] = {"n": 1, "until": now + LATE_ACK_WINDOW_MS, "late": 1}
                     continue
                 params = [params[0], left, *params[2:]]
+            if e["tries"] == 0:
+                e["first_sent_ms"] = now
             try:
                 self._send_command_long(conn, e["mav_cmd"], params, e["tries"])
             except Exception as exc:
@@ -2181,7 +2211,7 @@ class Bridge:
                 print(f"[gs] ignoring malformed stream request: {item} ({exc})")
                 continue
             try:
-                self._send_command_long(conn, mav_cmd, params, 0)
+                self._send_internal(conn, self.tsys, self.tcomp, mav_cmd, params)    # the legacy message waits for nothing
             except Exception as exc:
                 print(f"[gs] stream request failed: {exc}")
         self._ask_board_uid(conn)
@@ -2197,8 +2227,8 @@ class Bridge:
         self._uid_asked_at = now
         self._uid_tries += 1
         try:
-            self._send_command_long(conn, M.MAV_CMD_REQUEST_MESSAGE,
-                                    [M.MAVLINK_MSG_ID_AUTOPILOT_VERSION, 0, 0, 0, 0, 0, 0], 0)
+            self._send_internal(conn, self.tsys, self.tcomp, M.MAV_CMD_REQUEST_MESSAGE,
+                                [M.MAVLINK_MSG_ID_AUTOPILOT_VERSION, 0, 0, 0, 0, 0, 0])
         except Exception as exc:
             print(f"[gs] AUTOPILOT_VERSION request failed: {exc}")
 
@@ -2860,8 +2890,7 @@ class Bridge:
         if not self._backoff_due(self._last_req_at, self._req_tries, msg_id):
             return
         hz = min(hz_max, budgeted_hz(self.link_budget_bps, msg_id, shares=len(_REQUESTED_IDS)))
-        conn.mav.command_long_send(tsys, tcomp, M.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
-                                   msg_id, int(1e6 / hz), 0, 0, 0, 0, 0)
+        self._send_internal(conn, tsys, tcomp, M.MAV_CMD_SET_MESSAGE_INTERVAL, [msg_id, int(1e6 / hz), 0, 0, 0, 0, 0])
 
     # Ask the vehicle to stop sending a message gs never reads.
     #
@@ -2883,8 +2912,8 @@ class Bridge:
                 or not self._backoff_due(self._trim_at, self._trim_tries, msg_id)):
             return
         try:
-            conn.mav.command_long_send(self._vehicle[0], self._vehicle[1],
-                                       M.MAV_CMD_SET_MESSAGE_INTERVAL, 0, msg_id, -1, 0, 0, 0, 0, 0)
+            self._send_internal(conn, self._vehicle[0], self._vehicle[1], M.MAV_CMD_SET_MESSAGE_INTERVAL,
+                                [msg_id, -1, 0, 0, 0, 0, 0])
         except Exception as exc:
             print(f"[gs] could not trim {t}: {exc}")
 
@@ -3401,6 +3430,16 @@ class Bridge:
         if self._mode_verify and severity <= M.MAV_SEVERITY_ERROR:
             for v in self._mode_verify.values():
                 v["reason"] = text
+        if text.startswith(P.CAL_PREFIX + "calibration started"):
+            self._cal_running = True
+        elif text.startswith(tuple(P.CAL_PREFIX + w for w in ("calibration done", "calibration failed",
+                                                              "calibration cancelled"))):
+            self._cal_running = False
+            if "cancelled" in text:     # the cancel's verdict, whatever its acks said
+                for cid, e in list(self._pending.items()):
+                    if e["mav_cmd"] == M.MAV_CMD_PREFLIGHT_CALIBRATION and not any(e["params"]):
+                        del self._pending[cid]
+                        self._report(cid, ok=True, result=M.MAV_RESULT_ACCEPTED, text="calibration cancelled")
         if text.startswith(P.CAL_PREFIX + "calibration done"):
             # PX4 has written a new calibration: read the table back, then keep it (_after_param_table).
             self._cal_snapshot_due = True
@@ -3526,6 +3565,8 @@ class Bridge:
         # A command that needed a retry is owed one ACK per extra send. The
         # first ACK resolves it; the rest are echoes, and an echo of a
         # retried ARM must not resolve the DISARM sent next (both are 400).
+        if self._internal_ack(msg.command, now):
+            return      # gs's own stream or version request: nobody's command
         echo = self._ack_echoes.get(msg.command)
         if echo is not None:
             if now > echo["until"] or echo["n"] <= 0:
@@ -3559,6 +3600,18 @@ class Bridge:
         cid = next((c for c, e in self._pending.items() if e["mav_cmd"] == msg.command), None)
         if cid is None:
             return
+        if (msg.command == M.MAV_CMD_PREFLIGHT_CALIBRATION and self._cal_running
+                and msg.result == M.MAV_RESULT_TEMPORARILY_REJECTED):
+            # PX4's Commander answers a 241 sent during a calibration "busy", and the calibration's own cancel
+            # check then answers ACCEPTED: the busy is not the cancel's verdict. Not final; the next ack (or PX4's
+            # "[cal] calibration cancelled") is.
+            cancel = next((c for c, e in self._pending.items() if e["mav_cmd"] == msg.command
+                           and not any(e["params"])), None)
+            if cancel is not None:
+                self._pending[cancel]["in_progress_ms"] = now
+                self._report(cancel, ok=True, result=msg.result, final=False,
+                             text="cancel pending: PX4 is stopping the calibration")
+                return
         if msg.result == M.MAV_RESULT_IN_PROGRESS:
             # Not final: stop retrying, and tell the console so its own timeout re-arms.
             self._pending[cid]["in_progress_ms"] = now
