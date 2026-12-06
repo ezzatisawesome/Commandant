@@ -151,6 +151,17 @@ BOARD_OWNED_PATTERN = r"^(RC\d+_(MIN|MAX|TRIM|REV|DZ)|CAL_\w+|SENS_BOARD_[XYZ]_O
 #: The calibration gs keeps a copy of per board (calstore.py): each sensor slot's values, the level offsets and
 #: the airspeed offset. CAL_MAG_SIDES and the like are settings, not a calibration, and stay out.
 CALIBRATION_SET_PATTERN = r"^(CAL_(ACC|GYRO|MAG|BARO)\d_\w+|SENS_BOARD_[XY]_OFF|SENS_DPRES_OFF)$"
+# --- who may open gs's socket -------------------------------------------------------------
+#: The console's dev server port (packages/console package.json `next dev -p`).
+CONSOLE_DEV_PORT = 4300
+#: The page origins a browser may open gs's socket from when none are declared (--console-origin,
+#: GS_CONSOLE_ORIGINS): the console's dev server on this machine. A browser always sends Origin; a page on any
+#: other site is refused, so a web page in the operator's browser cannot claim command. A client that is not a
+#: browser sends none and is let in: it cannot be driven by a web page.
+DEFAULT_CONSOLE_ORIGINS = (f"http://localhost:{CONSOLE_DEV_PORT}", f"http://127.0.0.1:{CONSOLE_DEV_PORT}")
+#: Bind addresses that reach only this machine: the only ones gs serves without a command token.
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+
 #: The params gs writes only while the vehicle is known disarmed, decided from the NAME alone (never a client
 #: flag): the calibration (each sensor's, the level and airspeed offsets), the radio (each channel's calibration,
 #: the RC_* maps and settings), the flight-mode table, and the outputs (each bank's function, limits and disarmed

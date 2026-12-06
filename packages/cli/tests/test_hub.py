@@ -554,7 +554,8 @@ def test_update_leaves_hand_edits_to_gs_env_alone(m, capsys):
     """The relay token and GS_EVENTS_META are set by editing gs.env, and the
     command token is what operators know: re-rendering on update wiped them."""
     written = m.install(gs_env="GS_MAVLINK=udpin:0.0.0.0:14550\nGS_VEHICLE=mavlink\n"
-                               "GS_COMMAND_TOKEN=keepme-0123456789\nCOMMANDANT_RELAY_TOKEN=abc\n")
+                               "GS_COMMAND_TOKEN=keepme-0123456789\nCOMMANDANT_RELAY_TOKEN=abc\n"
+                               "GS_CONSOLE_ORIGINS=http://commandant.local\n")
     assert str(m.gs_env) not in written
     out = capsys.readouterr().out
     assert "COMMAND TOKEN:" not in out and "No GS_COMMAND_TOKEN" not in out
@@ -563,14 +564,15 @@ def test_update_leaves_hand_edits_to_gs_env_alone(m, capsys):
 def test_an_older_gs_env_gains_the_vehicle_declaration_and_nothing_else(m, capsys):
     """gs exits without GS_VEHICLE: a gs.env from before it existed gains the one
     line, install says so, and every hand edit stays."""
-    edited = "GS_MAVLINK=serial:/dev/ttyUSB0:57600\nGS_WS_PORT=8790\nCOMMANDANT_RELAY_TOKEN=abc123\n"
+    edited = ("GS_MAVLINK=serial:/dev/ttyUSB0:57600\nGS_WS_PORT=8790\nCOMMANDANT_RELAY_TOKEN=abc123\n"
+              "GS_CONSOLE_ORIGINS=http://commandant.local\n")
     text, mode = m.install(gs_env=edited)[str(m.gs_env)]
     assert text == edited + "GS_VEHICLE=mavlink\n" and mode == "0600"
     assert "added GS_VEHICLE=mavlink" in capsys.readouterr().out
 
 
 def test_radio_flag_changes_only_its_own_line(m):
-    edited = "GS_MAVLINK=auto\nGS_WS_PORT=8790\nCOMMANDANT_RELAY_TOKEN=abc123\n"
+    edited = "GS_MAVLINK=auto\nGS_WS_PORT=8790\nCOMMANDANT_RELAY_TOKEN=abc123\nGS_CONSOLE_ORIGINS=http://x\n"
     text, mode = m.install(["--radio", "serial:/dev/ttyUSB0:57600"], gs_env=edited)[str(m.gs_env)]
     assert text == edited.replace("auto", "serial:/dev/ttyUSB0:57600") + "GS_VEHICLE=mavlink\n"
     assert mode == "0600"
@@ -727,3 +729,15 @@ def test_the_gs_endpoint_is_router_sh_s():
     """The port table is written once, in router.sh: gs's default link must be in it."""
     port = hub.ROUTER_GS_LINK.rsplit(":", 1)[1]
     assert f"udpc:127.0.0.1:{port}" in (ROUTER / "router.sh").read_text()
+
+
+def test_gs_is_told_the_consoles_own_origins():
+    """gs refuses a browser socket from any page it was not told about: the hub's names and its AP address."""
+    env = hub._render("gs.env", dict(hub.DEFAULTS, hostname="field1", ap_ip="10.0.0.1"))
+    assert hub._env_value(env, "GS_CONSOLE_ORIGINS") == "http://field1.local,http://field1,http://10.0.0.1"
+
+
+def test_an_existing_gs_env_gains_the_console_origins(m, capsys):
+    m.install(gs_env="GS_MAVLINK=udpin:127.0.0.1:14550\nGS_VEHICLE=mavlink\nGS_COMMAND_TOKEN=k\n")
+    out = capsys.readouterr().out
+    assert "added GS_CONSOLE_ORIGINS=" in out

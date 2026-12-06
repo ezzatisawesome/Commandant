@@ -237,7 +237,7 @@ def test_radio_flag_lands_in_a_gs_env_that_has_no_radio_line(m):
     """--radio rewrote the GS_MAVLINK= line and only that: with the line deleted
     or commented out, install passed its radio check on the flag, wrote nothing,
     and left a gs.service that starts with an empty --mavlink for ever."""
-    edited = "#GS_MAVLINK=serial:/dev/ttyUSB0:57600\nGS_VEHICLE=mavlink\nGS_COMMAND_TOKEN=k\n"
+    edited = "#GS_MAVLINK=serial:/dev/ttyUSB0:57600\nGS_VEHICLE=mavlink\nGS_COMMAND_TOKEN=k\nGS_CONSOLE_ORIGINS=http://x\n"
     text, mode = m.install(RADIO, gs_env=edited)[str(m.gs_env)]
     assert text == edited + "GS_MAVLINK=udpin:0.0.0.0:14550\n" and mode == "0600"
 

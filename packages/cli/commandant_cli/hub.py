@@ -286,6 +286,12 @@ def _dhcp_pool(ap_ip: str) -> str:
     return f"{net}.{lo},{net}.{lo + 90}"
 
 
+def console_origins(o: dict[str, str]) -> str:
+    """The page origins the hub serves the console from (console.service, :80): its names and its access-point
+    address. gs refuses a browser socket from any other page (GS_CONSOLE_ORIGINS)."""
+    return ",".join(f"http://{h}" for h in (f"{o['hostname']}.local", o["hostname"], o["ap_ip"]))
+
+
 def _render(rel: str | Path, o: dict[str, str]) -> str:
     """A template (or a file in the repo, by its Path), its default literals
     replaced by the chosen values."""
@@ -300,6 +306,7 @@ def _render(rel: str | Path, o: dict[str, str]) -> str:
             ("192.168.50.1", o["ap_ip"]),
             ("@POOL@", _dhcp_pool(o["ap_ip"])),
             ("\nGS_MAVLINK=\n", f"\nGS_MAVLINK={o['radio']}\n"),
+            ("\nGS_CONSOLE_ORIGINS=\n", f"\nGS_CONSOLE_ORIGINS={console_origins(o)}\n"),
             ("/opt/commandant/", f"{o['repo'].rstrip('/')}/"),
             ("User=commandant", f"User={o['user']}"),
             ("Group=commandant", f"Group={o['user']}"),
@@ -564,8 +571,8 @@ def cmd_install(args: Any) -> int:
         print(f"\n   COMMAND TOKEN: {new_token}\n   The console asks for it before "
               f"anyone can arm. Shown once; it is kept in {GS_ENV}.")
     elif not _env_value(_read(GS_ENV, elevate=True), "GS_COMMAND_TOKEN"):
-        print(f"\n!! No GS_COMMAND_TOKEN in {GS_ENV}: anyone on the hub's "
-              "WiFi can arm the aircraft. Set one there and restart gs.")
+        print(f"\n!! No GS_COMMAND_TOKEN in {GS_ENV}: gs refuses to serve the hub's "
+              "WiFi without one (anyone on it could arm the aircraft). Set one there and restart gs.")
     print(f"\n== done ==\nReview {GS_ENV} (radio), then: sudo reboot")
     if hotspot:
         print(f"After reboot: join WiFi '{o['ssid']}' and open http://{o['hostname']}.local/")
@@ -698,6 +705,13 @@ def _install_gs_env(o: dict[str, str], radio_given: bool) -> str:
         lines.append("GS_VEHICLE=mavlink")
         print(f"   added GS_VEHICLE=mavlink to {GS_ENV}: gs must be told what the vehicle "
               "is, and this hub's is the autopilot on its declared radio")
+    # gs refuses a browser socket from a page it was not told about: a file from before the setting existed
+    # gains the hub's own origins, said once.
+    if not _env_value(current, "GS_CONSOLE_ORIGINS"):
+        lines = [l for l in lines if not l.startswith("GS_CONSOLE_ORIGINS=")] + [f"GS_CONSOLE_ORIGINS={console_origins(o)}"]
+        print(f"   added GS_CONSOLE_ORIGINS={console_origins(o)} to {GS_ENV}: gs refuses a console page "
+              "served from anywhere else")
+        added = True
     if radio_given:
         if not any(l.startswith("GS_MAVLINK=") for l in lines):
             lines.append("GS_MAVLINK=")     # deleted or commented out: --radio still lands

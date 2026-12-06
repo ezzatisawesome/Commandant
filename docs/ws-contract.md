@@ -4,6 +4,13 @@ Status: **draft** · The single interface between the `console` UI and the `gs`
 daemon over `ws://localhost:8790`. Both sides build against this. All messages are
 JSON. Messages are discriminated by a `type` field.
 
+**Who may connect.** gs binds 127.0.0.1 unless told otherwise, and refuses to
+start on any other address without a command token. A browser socket is refused
+(HTTP 403, before the upgrade) unless its `Origin` is a declared console origin
+(`--console-origin`, `GS_CONSOLE_ORIGINS`; default the dev console on this
+machine): a web page in the operator's browser cannot claim command. A client
+that is not a browser sends no `Origin` and is let in.
+
 ## gs → console
 
 ### `telemetry` (every ~40 ms, 25 Hz)

@@ -17,7 +17,8 @@ from typing import Any
 from . import __version__
 from . import console as _console
 from . import endpoint as _endpoint
-from .bridge import VEHICLE_SOURCES, Bridge, parse_mppts
+from . import protocol as P
+from .bridge import VEHICLE_SOURCES, Bridge, exposure_refusal, parse_mppts
 from .packs import parse_packs
 from .replay import recorded_session, replay_owner as _replay_owner
 
@@ -265,7 +266,14 @@ def main() -> int:
                              "token, so on a shared flight-line WiFi "
                              "127.0.0.1 is the safer choice when the sim "
                              "runs on the hub itself")
-    parser.add_argument("--ws-host", default="0.0.0.0", help="WebSocket bind host")
+    parser.add_argument("--ws-host", default="127.0.0.1",
+                        help="WebSocket bind host (default 127.0.0.1: this machine only). Any other "
+                             "address needs a command token: gs refuses to start without one")
+    parser.add_argument("--console-origin", action="append", default=None, metavar="ORIGIN",
+                        help="a page origin the console is served from, e.g. http://commandant.local "
+                             "(repeatable; env GS_CONSOLE_ORIGINS, comma-separated). A browser socket from "
+                             "any other page is refused. Default: the dev console on this machine, "
+                             + ", ".join(P.DEFAULT_CONSOLE_ORIGINS))
     parser.add_argument("--ws-port", type=int, default=8790,
                         help="WebSocket port for the console UI")
     parser.add_argument("--relay", default=os.environ.get("COMMANDANT_RELAY", ""),
@@ -397,6 +405,12 @@ def main() -> int:
         sys.stdout = _StampedLines(sys.stdout)
         sys.stderr = _StampedLines(sys.stderr)
 
+    origins = tuple(args.console_origin or [o.strip() for o in os.environ.get("GS_CONSOLE_ORIGINS", "").split(",")
+                                            if o.strip()] or P.DEFAULT_CONSOLE_ORIGINS)
+    why = exposure_refusal(args.ws_host, args.command_token)
+    if why:
+        parser.error(why)
+
     relay = None
     if args.relay:
         if not args.relay_token:
@@ -423,7 +437,8 @@ def main() -> int:
               f"{'the simulator feed' if owner == 'feed' else 'MAVLink'} (vehicle {owner})")
         Bridge(
             ws_host=args.ws_host, ws_port=args.ws_port, json_port=args.json_port,
-            json_host=args.json_host, vehicle=owner, mppts=mppts,
+            json_host=args.json_host, vehicle=owner, mppts=mppts, console_origins=origins,
+            command_token=args.command_token,
         ).run_replay(args.replay, args.replay_speed, args.replay_loop)
         return 0
     Bridge(
@@ -452,6 +467,7 @@ def main() -> int:
         sim_api=args.sim_api,
         scripts_dir=args.scripts,
         raw_allow=args.raw_allow,
+        console_origins=origins,
     ).run()
     return 0
 

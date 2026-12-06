@@ -194,3 +194,39 @@ def test_status_names_the_streams_gs_asked_the_vehicle_to_stop():
     out = _printed(b.status())
     assert "ODOMETRY" in out
     assert "reads none of these" in out
+
+
+# --- who may open the socket at all ---------------------------------------------------
+
+def test_gs_refuses_to_serve_beyond_this_machine_without_a_token():
+    from gs.bridge import exposure_refusal
+    assert exposure_refusal("127.0.0.1", "") is None
+    assert exposure_refusal("::1", "") is None
+    assert exposure_refusal("0.0.0.0", TOKEN) is None
+    assert "no command token" in exposure_refusal("0.0.0.0", "")
+    with pytest.raises(ValueError, match="no command token"):
+        _b(ws_host="0.0.0.0")
+    assert _b().ws_host == "127.0.0.1"          # the default reaches this machine only
+
+
+def test_a_page_from_another_origin_cannot_open_the_socket(ports):
+    import websockets
+    from _helpers import run_served, ws_bridge, ws_url
+    from gs import protocol as P
+    from gs.bridge import origin_allowed
+    assert origin_allowed(None, P.DEFAULT_CONSOLE_ORIGINS)         # not a browser
+    assert origin_allowed("http://localhost:4300/", P.DEFAULT_CONSOLE_ORIGINS)
+    assert not origin_allowed("https://evil.example", P.DEFAULT_CONSOLE_ORIGINS)
+    bridge = ws_bridge(ports, loops=(), console_origins=("http://commandant.local",))
+
+    async def scenario():
+        with pytest.raises(websockets.InvalidStatus) as refused:
+            async with websockets.connect(ws_url(ports), origin="https://evil.example"):
+                pass
+        assert refused.value.response.status_code == 403
+        async with websockets.connect(ws_url(ports), origin="http://commandant.local") as ws:
+            await ws.send(json.dumps({"type": "claim", "id": "c1"}))
+            assert json.loads(await asyncio.wait_for(ws.recv(), 2))
+        assert bridge.origin_refused == 1
+
+    run_served(bridge, scenario)

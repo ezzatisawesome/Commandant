@@ -32,7 +32,8 @@ uv run python -m gs --help
 | `--mavlink` | none: **required** with `--vehicle mavlink` (`$GS_MAVLINK`) | `udpin`/`udpout`/`tcp:host:port`, `serial:<dev>[:baud]`, or a bare `/dev/…`. Declared, never searched for: see below |
 | `--baud` | 57600 | Serial only |
 | `--json-port` | 14555 | The sim's flightlink JSON feed. Optional: a port clash disables it rather than killing the daemon |
-| `--ws-host` / `--ws-port` | `0.0.0.0` / 8790 | The console endpoint |
+| `--ws-host` / `--ws-port` | `127.0.0.1` / 8790 | The console endpoint. Any address beyond this machine needs `--command-token`: gs refuses to start without one |
+| `--console-origin` | the dev console, `http://localhost:4300`, `http://127.0.0.1:4300` (`$GS_CONSOLE_ORIGINS`, comma-separated) | The page origins a browser may open the socket from; any other page is refused (403), so a web page in the operator's browser cannot claim command. A client that is not a browser sends no Origin and is let in |
 | `--relay` / `--relay-token` | off | Outbound-only publish to the public relay (`COMMANDANT_RELAY`, `COMMANDANT_RELAY_TOKEN`) |
 | `--relay-hz` | 5 | Telemetry rate republished to the relay |
 | `--flight-id` | UTC timestamp | Label for this flight on the relay |

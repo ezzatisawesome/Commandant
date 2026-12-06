@@ -1315,13 +1315,28 @@ _PRACTICE_VERBS = {
 }
 
 
+def exposure_refusal(ws_host: str, command_token: str) -> str | None:
+    """Why gs will not serve its command socket like this, or None: beyond this machine, anyone who can reach the
+    port could take command and arm the vehicle unless a token is required."""
+    if ws_host in P.LOOPBACK_HOSTS or command_token:
+        return None
+    return (f"refusing to serve on {ws_host} with no command token: anyone who can reach it could arm the "
+            f"vehicle. Set GS_COMMAND_TOKEN (or --command-token), or bind --ws-host 127.0.0.1.")
+
+
+def origin_allowed(origin: str | None, allowed: tuple[str, ...]) -> bool:
+    """May a socket opened from this page origin talk to gs? No Origin is not a browser (a browser always sends
+    one), so no web page drives it; otherwise only a declared console origin."""
+    return origin is None or origin.rstrip("/") in allowed
+
+
 class Bridge:
     def __init__(
         self,
         mavlink_endpoint: str | None = None,
         json_port: int = 14555,
         json_host: str = "0.0.0.0",
-        ws_host: str = "0.0.0.0",
+        ws_host: str = "127.0.0.1",
         ws_port: int = 8790,
         baud: int = DEFAULT_SERIAL_BAUD,
         relay: Any = None,
@@ -1338,6 +1353,7 @@ class Bridge:
         mppts: tuple[int, ...] = (),
         scripts_dir: str | None = None,
         raw_allow: str | None = None,
+        console_origins: tuple[str, ...] = P.DEFAULT_CONSOLE_ORIGINS,
         packs: tuple[int, ...] | None = None,
         aircraftsim_dir: str | None = None,
         aircraft: str | None = None,
@@ -1376,10 +1392,15 @@ class Bridge:
         # once the feed is quiet for P.FEED_QUIET_MS. Under self._lock.
         self._feed_manifest: dict[str, Any] | None = None
         self._manifest_at = 0       # when it last came (not link evidence: no values in it)
+        why = exposure_refusal(ws_host, command_token)
+        if why:
+            raise ValueError(why)
         self.ws_host = ws_host
         self.ws_port = ws_port
         self.baud = baud
-        self.command_token = command_token   # empty: unsecured, announced at every start
+        self.command_token = command_token   # empty: allowed only on loopback (exposure_refusal)
+        self.console_origins = tuple(o.rstrip("/") for o in console_origins)
+        self.origin_refused = 0
         self.trim_streams = trim_streams
         # PX4's events, decoded against the firmware's own metadata. Only an
         # operator's explicit file outranks the vehicle's own copy; one found
@@ -3946,6 +3967,18 @@ class Bridge:
         await self._send(ws, {"type": reply, "id": rid, **more, "ok": False,
                               **({} if result is None else {"result": result}), "text": text})
 
+    def _check_origin(self, connection: Any, request: Any) -> Any:
+        """Refuse a socket opened from a page that is not a declared console (origin_allowed), before it is
+        upgraded: a web page in the operator's browser must not be able to claim command."""
+        origin = request.headers.get("Origin")
+        if origin_allowed(origin, self.console_origins):
+            return None
+        self.origin_refused += 1
+        if self.origin_refused == 1 or self.origin_refused % 100 == 0:
+            print(f"[gs] refused a socket from page origin {origin!r} ({self.origin_refused} so far): not a "
+                  f"declared console origin ({', '.join(self.console_origins)}; --console-origin)")
+        return connection.respond(403, f"origin {origin} is not a declared console origin\n")
+
     def _token_ok(self, offered: Any) -> bool:
         """Constant-time: a timing-variable compare leaks the secret to anyone
         who can reach the port."""
@@ -4707,7 +4740,7 @@ class Bridge:
             # releases authority in ~10 s, not websockets' default 40 s.
             server_cm = websockets.serve(handler, self.ws_host, self.ws_port,
                                          ping_interval=self.ws_ping_s, ping_timeout=self.ws_ping_s,
-                                         close_timeout=self.ws_ping_s)
+                                         close_timeout=self.ws_ping_s, process_request=self._check_origin)
             await server_cm.__aenter__()
         except OSError as exc:
             raise SystemExit(
