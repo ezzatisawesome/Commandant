@@ -723,7 +723,27 @@ await check("the first console is told it lost command", async () => {
 await tab2.close();
 await second.close();
 
-// --- 8. nothing broke along the way ---------------------------------------
+// --- 8. one shell: the pages share one connection ------------------------
+// Flight, Console and Setup sit in one layout that owns the socket. Moving
+// between them must not drop and reopen it: a reopen is a new claim, and the
+// command log and in-flight commands would start over.
+console.log("\n one shell");
+await check("moving between pages keeps the one connection to gs", async () => {
+	const opened = [];
+	const onWs = (ws) => opened.push(ws.url());
+	page.on("websocket", onWs);
+	await page.click('nav a[href="/console"]');
+	await page.waitForURL(/\/console$/);
+	await until(() => page.textContent("body").then((t) => /Logs/.test(t)), { timeout: 20000 });
+	await page.click('nav a[href="/flight"]');
+	await page.waitForURL(/\/flight$/);
+	await until(() => page.evaluate(() => Boolean(window.__cesiumViewer)), { timeout: 40000 });
+	page.off("websocket", onWs);
+	if (opened.length) throw new Error(`reopened: ${opened.join(", ")}`);
+	return true;
+}, () => "no socket reopened across /console and back");
+
+// --- 9. nothing broke along the way ---------------------------------------
 console.log("\n over the whole run");
 step("no uncaught page errors", pageErrors.length === 0,
 	pageErrors.length ? pageErrors.slice(0, 2).join(" | ") : "none");

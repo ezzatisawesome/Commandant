@@ -5,7 +5,8 @@ import { readSrc } from "./helpers/source";
 
 // Every panel is a hole in the 3D view the operator reads; these tests hold the screen budget in place.
 
-const PAGE = readSrc("app", "flight", "page.tsx");
+const PAGE = readSrc("app", "(gcs)", "flight", "page.tsx");
+const SHELL = readSrc("shell", "Shell.tsx");
 const DOCK = readSrc("components", "flight", "Dock.tsx");
 
 const PANELS = [
@@ -17,18 +18,19 @@ const FEED = readSrc("components", "flight", "LogFeed.tsx");
 const STRIP = readSrc("components", "flight", "TelemetryStrip.tsx");
 
 describe("flight page screen budget", () => {
-	it("pins nothing to the left edge but the wordmark", () => {
-		// A `fixed` element with `left-` is how a left-hand panel gets built; the wordmark is the one allowance.
-		const leftAnchored = [...PAGE.matchAll(/className="([^"]*\bfixed\b[^"]*\bleft-[^"]*)"/g)]
+	it("pins nothing to the left edge but the shell's bar", () => {
+		// A `fixed` element with `left-` is how a left-hand panel gets built; the shell's bar (wordmark, pages,
+		// link, claim) is the one allowance, and it passes clicks through except on its own controls.
+		const leftAnchored = [...SHELL.matchAll(/className="([^"]*\bfixed\b[^"]*\bleft-[^"]*)"/g)]
 			.map((m) => m[1]);
 		expect(leftAnchored).toHaveLength(1);
 		expect(leftAnchored[0]).toContain("pointer-events-none");
 	});
 
-	it("pins nothing on the page but the wordmark", () => {
-		// The page places only the wordmark; everything else reaches the screen through the dock or an overlay.
+	it("pins nothing on the flight page itself", () => {
+		// Everything reaches the screen through the shell, the dock or an overlay.
 		const fixedBlocks = [...PAGE.matchAll(/className="[^"]*\bfixed\b[^"]*"/g)];
-		expect(fixedBlocks).toHaveLength(1);
+		expect(fixedBlocks).toHaveLength(0);
 		expect(PAGE).toContain("<Dock items={items} />");
 		expect(PAGE).toContain("<Hud />");
 	});

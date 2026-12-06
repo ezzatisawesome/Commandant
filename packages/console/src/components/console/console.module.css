@@ -11,7 +11,7 @@
 	--f-title: var(--font-space-grotesk), sans-serif;
 	--f-mono: var(--font-chivo-mono), ui-monospace, monospace;
 	position: fixed;
-	inset: 0;
+	inset: 56px 0 var(--strip-h, 0px) 0;   /* between the shell's bar and its telemetry strip */
 	overflow: auto;
 	box-sizing: border-box;
 	padding: 12px;
@@ -28,7 +28,7 @@
 .root a:hover { color: #4db2ff; }
 
 .left { flex: 1 1 260px; max-width: 300px; min-width: 0; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
-.right { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding-top: 44px; min-height: 0; }
+.right { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 @media (min-width: 900px) {
 	.root { flex-wrap: nowrap; }
 	.left, .right { height: 100%; }

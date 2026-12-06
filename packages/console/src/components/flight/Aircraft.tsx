@@ -72,12 +72,6 @@ export default function Aircraft() {
 	const axesRef = useRef<Entity[]>([]);
 	const horizPlaneRef = useRef<Entity | null>(null);
 
-	// The telemetry client is a shared singleton, so the command controls send over the same socket.
-	useEffect(() => {
-		telemetryClient.connect();
-		return () => telemetryClient.disconnect();
-	}, []);
-
 	useEffect(() => {
 		if (!$viewer) return;
 

@@ -428,7 +428,7 @@ export async function saveSession(name: string, lines: string[]): Promise<Outcom
 
 // --- the session ------------------------------------------------------------------------
 
-/** Connect and listen. Returns the teardown. */
+/** Listen to gs for the shell's lifetime (shell/Shell.tsx owns the connection). Returns the teardown. */
 export function startConsoleSession(): () => void {
 	$clientName.set(readName());
 	loadPastRuns();
@@ -488,11 +488,9 @@ export function startConsoleSession(): () => void {
 		else runner().abort("lost the link to gs");
 	});
 	cmdSocketOpened();
-	telemetryClient.connect();
 	return () => {
 		offMsg(); offCmd(); offFrame(); offUp();
 		clearConfirm();
 		runner().abort("the page closed");
-		telemetryClient.disconnect();
 	};
 }

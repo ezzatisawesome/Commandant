@@ -1,0 +1,125 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useStore } from "@nanostores/react";
+import { Shield } from "lucide-react";
+import { Saira_Condensed } from "next/font/google";
+
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { IS_VIEW } from "@/lib/envs";
+import { telemetryClient } from "@/services/telemetry";
+import { startConsoleSession } from "@/services/consoleSession";
+import { $commander, $gsReachable, $linkState } from "@/stores/link.store";
+import { TelemetryStrip } from "@/components/flight/TelemetryStrip";
+import Alerts from "@/components/flight/Alerts";
+import TokenPrompt from "@/components/flight/TokenPrompt";
+import ReplayBanner from "@/components/flight/ReplayBanner";
+import PracticeBanner from "@/components/flight/PracticeBanner";
+import type { LinkState } from "@/types/app";
+
+const saira = Saira_Condensed({ subsets: ["latin"], weight: ["600"] });
+
+// The chrome every page shares: ONE connection to gs, opened here and nowhere else, so moving between Flight,
+// Console and Setup keeps the socket, the claim and the logs. Pages draw only their own content.
+
+const PAGES: ReadonlyArray<{ href: string; label: string; cockpitOnly?: true }> = [
+	{ href: "/flight", label: "Flight" },
+	{ href: "/console", label: "Console", cockpitOnly: true },
+];
+
+const LINK: Record<LinkState, { dot: string; word: string }> = {
+	connecting: { dot: "bg-amber-400 animate-pulse", word: "connecting" },
+	alive: { dot: "bg-emerald-400", word: "link" },
+	stale: { dot: "bg-amber-400", word: "stale" },
+	lost: { dot: "bg-red-500", word: "link lost" },
+};
+
+function Claim() {
+	const commander = useStore($commander);
+	const reachable = useStore($gsReachable);
+	const [asking, setAsking] = useState(false);
+	if (IS_VIEW) {
+		return (
+			<span className="rounded border border-sky-400/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-sky-300"
+				title="Read-only view of a live flight. Commanding happens only on the ground-station hub.">watching</span>
+		);
+	}
+	if (commander === true) {
+		return <span className="text-[10px] font-semibold text-emerald-400" title="This console holds command authority">● in command</span>;
+	}
+	return (
+		<button
+			disabled={!reachable || asking}
+			onClick={() => { setAsking(true); void telemetryClient.takeCommand().catch(() => false).finally(() => setAsking(false)); }}
+			className="rounded border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-400/10 disabled:opacity-40"
+			title={commander === false ? "Another console holds command: ask gs to hand it to this one" : "Ask gs for command authority"}
+		>
+			{asking ? "…" : commander === false ? "another console commands · take" : "take command"}
+		</button>
+	);
+}
+
+function TopBar() {
+	const path = usePathname();
+	const link = LINK[useStore($linkState)];
+	return (
+		<div className="cmd-inset-top cmd-inset-left pointer-events-none fixed left-4 top-4 z-50 flex flex-wrap items-center gap-x-3 gap-y-1">
+			<span className="flex items-center gap-2">
+				<Shield className="h-[22px] w-[22px] text-white" />
+				<span className={`${saira.className} text-lg font-semibold uppercase tracking-wide text-white`}>Commandant</span>
+			</span>
+			<nav className="pointer-events-auto flex rounded-md border border-white/15 bg-black/50 text-[11px] backdrop-blur">
+				{PAGES.filter((p) => !(IS_VIEW && p.cockpitOnly)).map((p) => {
+					const here = path?.startsWith(p.href);
+					return (
+						<Link key={p.href} href={p.href}
+							className={`px-2 py-1 ${here ? "bg-white/15 text-white" : "text-white/60 hover:text-white"}`}>
+							{p.label}
+						</Link>
+					);
+				})}
+			</nav>
+			<span className="flex items-center gap-1.5 text-[10px] text-white/60">
+				<span className={`h-2 w-2 rounded-full ${link.dot}`} />{link.word}
+			</span>
+			<span className="pointer-events-auto"><Claim /></span>
+		</div>
+	);
+}
+
+export default function Shell() {
+	useEffect(() => {
+		// The session first: it sets this console's name, which rides on the claim sent when the socket opens.
+		const stopSession = IS_VIEW ? () => {} : startConsoleSession();
+		telemetryClient.connect();
+		return () => { stopSession(); telemetryClient.disconnect(); };
+	}, []);
+
+	// Pages that are not the globe lay out between the bar and the strip: the strip's height, as a CSS variable.
+	useEffect(() => {
+		const el = document.querySelector<HTMLElement>("[data-telemetry-strip]");
+		if (!el) return;
+		const set = () => document.documentElement.style.setProperty("--strip-h", `${el.offsetHeight}px`);
+		const ro = new ResizeObserver(set);
+		ro.observe(el);
+		set();
+		return () => ro.disconnect();
+	}, []);
+
+	return (
+		<>
+			<TopBar />
+			<ErrorBoundary name="Telemetry strip"><TelemetryStrip /></ErrorBoundary>
+			{/* Autopilot warnings and failsafes, in front of everything. */}
+			<ErrorBoundary name="Alerts"><Alerts /></ErrorBoundary>
+			{/* Only renders when gs has refused a claim for want of its token. */}
+			<ErrorBoundary name="TokenPrompt"><TokenPrompt /></ErrorBoundary>
+			{/* Only renders while gs is serving a recorded flight. */}
+			<ErrorBoundary name="ReplayBanner"><ReplayBanner /></ErrorBoundary>
+			{/* Only renders while gs runs with --practice. */}
+			<ErrorBoundary name="PracticeBanner"><PracticeBanner /></ErrorBoundary>
+		</>
+	);
+}
