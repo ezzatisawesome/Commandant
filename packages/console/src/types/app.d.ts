@@ -1,18 +1,3 @@
-export interface ClassicalOrbitalElements {
-    semiMajorAxis: number,
-    eccentricity: number,
-    inclination: number,
-    longitudeAscendingNode: number,
-    argumentOfPeriapses: number,
-    trueAnomaly: number,
-}
-
-export interface Satellite extends ClassicalOrbitalElements {
-    _id: string,
-    name: string,
-    sensorRadius?: number,
-}
-
 // The Packet Digital MPPTs PX4 hears on DroneCAN (gs MPPT_FIELDS), slot 1..4 in
 // the order gs was told (`--mppts 124,125`: slot 1 is node 124, on every run).
 // `Faults` is a bitmask (1 over-voltage, 2 under-voltage, 4 over-current, 8

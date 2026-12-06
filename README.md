@@ -3,7 +3,7 @@
 Flight/ops visualization for the solar airplane — a QGroundControl-style UI that
 renders the aircraft as a 3D model on a Cesium globe, driven by live telemetry.
 Built with **Next.js + React + Cesium + nanostores** (matching the Guppi platform
-stack). The satellite-tracking view lives at `/satellites`.
+stack).
 
 ## How it runs
 
@@ -257,11 +257,11 @@ find .next/static/chunks -name '*.js' -exec node --check {} \;   # must be silen
 
 ```
 src/
-  app/                 # routes: / (→ /flight), /flight, /satellites
-  components/          # Globe (shared) + flight/ and satellites/ islands
+  app/                 # routes: / (→ /flight), /flight, /console
+  components/          # Globe (shared) + flight/ and console/ islands
   stores/ services/    # nanostores state + telemetry/satellite data sources
   services/telemetry.ts  # WebSocket client of the gs daemon
 public/
-  models/              # solar-airplane.glb (placeholder until real airframe export)
+  models/              # solar-airplane.glb (Commandant's own model of the aircraft)
   cesium/              # Cesium runtime assets (generated, gitignored)
 ```

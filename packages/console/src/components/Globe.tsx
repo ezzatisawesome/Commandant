@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect } from "react";
-import { useStore } from "@nanostores/react";
 import { $mapImagery, $mapTerrain } from "@/stores/map.store";
 import { Viewer, Ion, createWorldTerrainAsync, ArcGisMapServerImageryProvider } from "cesium";
 
@@ -10,11 +9,9 @@ import { $viewerStore } from "@/stores/cesium.store";
 import { driveRendering } from "@/lib/driveRendering";
 import { applyQuality, QUALITY } from "@/lib/renderQuality";
 import { applyTouchCamera } from "@/lib/touchCamera";
-import { $timeStore } from "@/stores/states.store";
 
 // Generic Cesium globe: owns only the Viewer and container; domain layers add entities via $viewerStore.
 export default function Globe() {
-	const $time = useStore($timeStore);
 
 	useEffect(() => {
 		// Two Viewers on one element throws (React dev remounts / Strict Mode).
@@ -89,9 +86,6 @@ export default function Globe() {
 
 		// What makes requestRenderMode safe with CallbackProperty-driven entities.
 		const stopDriving = driveRendering(viewer);
-
-		viewer.clock.startTime = $time.clone();
-		viewer.clock.currentTime = $time.clone();
 
 		// Cleanup: destroy THIS viewer and clear the shared store.
 		return () => {
