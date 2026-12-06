@@ -47,7 +47,7 @@ function useNow(ms: number): number {
 	return now;
 }
 
-const POP = "w-80 border-white/15 bg-black/90 p-3 text-[11px] text-white backdrop-blur";
+const POP = "w-[26rem] border-white/15 bg-black/90 p-3 text-[11px] text-white backdrop-blur";
 
 // Who holds command, named as gs records it (link/presence.store.ts), and the one way to take it: a click, then a
 // confirmation that names who it is taken from. The holder's name opens the list of who is connected.

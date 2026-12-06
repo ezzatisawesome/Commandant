@@ -67,7 +67,7 @@ export function boardOwned(name: string): boolean {
 	return BOARD_OWNED_PATTERN.test(name);
 }
 
-const BADGE = "rounded px-1 py-px text-[9px] font-medium";
+const BADGE = "w-fit justify-self-start whitespace-nowrap rounded px-1 py-px text-[9px] font-medium";
 
 /** Beside a param, as a small badge: a calibration is the board's; anything else is compared with the aircraft's
  *  px4.toml (the full story is in the badge's title). */

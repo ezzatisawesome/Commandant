@@ -162,13 +162,13 @@ export function sensorStatus(what: CalWhat, board: Record<string, number>): Sens
 }
 
 /** The board against the calibration gs kept for it: the writes that put it back, or null when there is nothing
- *  to say (no copy, the board's table not read in full yet, or it already matches). `wiped`: the board holds no
- *  sensor calibration at all, which is a reset, not a recalibration elsewhere. */
+ *  to say (no copy, the board's table not read in full yet, or it already matches). `wiped`: a value the copy
+ *  holds is back at 0 on the board (a reset), not merely different (a calibration made elsewhere). */
 export function calLost(saved: Record<string, number> | null | undefined, board: Record<string, number>):
 	{ changes: ParamChange[]; wiped: boolean } | null {
 	if (!saved || Object.keys(saved).length === 0) return null;
 	const { changes, unknown } = diff(board, saved);
 	if (unknown.length > 0 || changes.length === 0) return null;
-	const wiped = !Object.entries(board).some(([k, v]) => /^CAL_(ACC|GYRO|MAG)\d_ID$/.test(k) && v !== 0);
+	const wiped = changes.some((c) => c.before === 0 && c.after !== 0);
 	return { changes, wiped };
 }

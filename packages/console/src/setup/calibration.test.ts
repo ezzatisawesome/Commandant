@@ -103,6 +103,9 @@ describe("the board against the copy gs kept", () => {
 		expect(lost?.wiped).toBe(true);
 		expect(lost?.changes.map((c) => c.name)).toEqual(["CAL_GYRO0_ID", "CAL_GYRO0_XOFF", "SENS_BOARD_X_OFF"]);
 	});
+	it("one sensor reset to 0 is lost too", () => {
+		expect(calLost(saved, { ...saved, CAL_GYRO0_ID: 0 })).toMatchObject({ wiped: true });
+	});
 	it("a recalibrated board differs but is not wiped", () => {
 		expect(calLost(saved, { ...saved, CAL_GYRO0_XOFF: 0.02 })).toMatchObject({ wiped: false });
 	});

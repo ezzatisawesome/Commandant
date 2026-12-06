@@ -153,10 +153,10 @@ function SideGlyph({ side, size }: { side: Side; size: number }) {
 					</>
 				) : (
 					<>
-						<path d="M10 30 H50 L56 30" />
-						<path d="M56 30 L50 26 M56 30 L50 34" />
-						<line x1="14" y1="30" x2="12" y2="18" />
-						<line x1="30" y1="30" x2="26" y2="36" />
+						<path d="M10 30 H48 Q56 30 56 30" />
+						<circle cx="54" cy="30" r="3.5" fill="currentColor" />
+						<path d="M10 30 L8 17 H15 L20 30" />
+						<line x1="30" y1="30" x2="36" y2="30" strokeWidth={6} />
 					</>
 				)}
 			</g>
