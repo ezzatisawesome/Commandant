@@ -261,12 +261,22 @@ find .next/static/chunks -name '*.js' -exec node --check {} \;   # must be silen
 ## Layout
 
 ```
-src/
-  app/                 # routes: / (→ /flight), /flight, /console
-  components/          # Globe (shared) + flight/ and console/ islands
-  stores/ services/    # nanostores state + telemetry/satellite data sources
-  link/telemetry.ts  # WebSocket client of the gs daemon
-public/
-  models/              # solar-airplane.glb (Commandant's own model of the aircraft)
-  cesium/              # Cesium runtime assets (generated, gitignored)
+packages/
+  gs/gs/               # the daemon: bridge.py (the link, the state machines, the socket),
+                       #   protocol.py (what gs and the console share; writes the console's copy),
+                       #   mission.py and params.py (the plans and params on the wire), packs.py, practice.py, ...
+  console/src/         # the UI, one folder per feature, each test beside its code
+    app/               #   routes: / (→ /flight); (gcs)/ flight and console share one shell
+    shell/             #   the shell: the one connection, top bar, telemetry strip, dock
+    link/              #   the WebSocket client of gs, the frame stores, protocol.gen.ts
+    log/  commands/    #   the one log; the one command path, the console page, the command bar
+    scene/             #   the globe, the aircraft, the HUD and what is drawn over them
+    mission/ geo/      #   the plan and its editing; the geofence and rally points
+    params/ packs/     #   the parameter editor and the airframe viewer; battery packs
+    ops/               #   crew, practice faults, the drill timeline
+  console/public/
+    models/            #   solar-airplane.glb: Commandant's own model of the aircraft
+    cesium/            #   Cesium runtime assets (generated, gitignored)
+  cli/  relay/         # the hub installer; the public viewer's relay
+router/                # the MAVLink router service
 ```

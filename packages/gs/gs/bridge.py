@@ -5,8 +5,237 @@
 
 gs cannot tell a simulated PX4 from the aircraft, which is what makes "sim ==
 real aircraft" hold. Why each constant and rule below is what it is, with the
-failure that taught it, is in docs/gs-notes.md under the same name.
+failure that taught it, is in the comment above it (folded in from the old docs/gs-notes.md).
 """
+
+# --- notes kept from docs/gs-notes.md: the module as first written, and lines since rewritten (each under
+# the line it was filed on) ---
+# [module]
+# MAVLink + JSON -> WebSocket telemetry bridge (Phase 0).
+#
+# Faithful Python/pymavlink port of the TypeScript bridge that previously ran
+# inside the Next server (console/src/lib/bridge/bridge.ts). Browsers can't open
+# raw UDP, so this attaches to PX4's GCS MAVLink stream (via mavlink-router) and
+# re-serves a decoded JSON telemetry frame over a WebSocket the Cesium UI reads.
+# It is blind to whether PX4 is driven by the sim or a real airframe -- that is
+# what makes "sim == real aircraft" hold.
+#
+#     PX4 ──MAVLink/UDP──► [gs] ──JSON/WS:8790──► console (Cesium)
+#          flightlink JSON/UDP:14555 ─┘  (the sim's power model and scene: FEED_KEYS)
+#
+# The emitted frame shape is identical to the old bridge so the console needs no
+# change beyond no longer starting its own in-process bridge.
+# [Bridge._start_param_set: `name = str(item.get("name") or "")`]
+# The type the VEHICLE reported for this parameter beats the one the
+# client offered. PX4 compares the type on a PARAM_SET and silently
+# IGNORES a write whose type does not match -- no refusal, no ack,
+# nothing. gs then retried, timed out, and told the operator
+# "timeout", which points at the radio for what is actually a type
+# mismatch. MEASURED against real PX4: writing the int parameter
+# MAV_SYS_ID as REAL32 produced exactly that.
+#
+# This is not the value cache gs deliberately does not keep. A
+# value is state that a reboot invalidates; a parameter's TYPE is a
+# property of the firmware, and gs has already seen it on every
+# PARAM_VALUE it forwarded. Using it costs a dict and removes a
+# whole class of silent failure, including for clients that cannot
+# know the type -- a script, or a console that has not read the
+# table yet, where `ptype` is optional and defaults to REAL32.
+# [Bridge._service_missions: `text = "timeout (restart loop)"`]
+# Backstop against a restart LOOP, which the ordinary `tries`
+# check cannot catch: `tries` resets to 0 on every bit of
+# progress -- right for bounding a stall, and exactly how the
+# pre-fix retry livelocked. Re-sending MISSION_COUNT made the
+# autopilot restart at seq 0, that request counted as progress,
+# the budget reset, and round it went. MEASURED at 5 % loss on a
+# 3.4 kB/s link: 39 restarts, no completion in 90 s, and no
+# timeout ever reported -- the console sits on "uploading"
+# forever, which is worse than a clean failure. Retransmitting
+# one item (below) removes the cause; this bounds the class.
+# [Bridge._service_missions: `if op.get("last_seq") is None:`]
+# A stall mid-transfer means ONE packet was lost: either
+# the autopilot's MISSION_REQUEST_INT or our
+# MISSION_ITEM_INT answering it. Re-sending MISSION_COUNT
+# makes the autopilot discard everything and restart from
+# seq 0, so a single lost frame costs the whole mission
+# again -- and MISSION_MAX_TRIES gets spent retransmitting
+# items that already arrived. MEASURED on a 3.4 kB/s /
+# 120 ms link at 5 % loss: a 40-item upload burned all
+# three kickoffs and took 9.4 s, with no margin left.
+# So re-send the last item instead, and keep MISSION_COUNT
+# for the one case it is right for -- the autopilot never
+# answered the kickoff at all.
+# [Bridge._note_boot_ms: `suspect = self._boot_suspect`]
+# Ambiguous: a reordered frame, or a reboot that happened
+# within REBOOT_GAP_MS of the last report. One frame cannot
+# say which, so a candidate is held and confirmed only when
+# the next frame continues from it. See BOOT_REBOOT_RATIO.
+# [Bridge._on_mav_state: `if (getattr(msg, "coordinate_frame", 0) not in _GLOBAL_FRAMES`]
+# Two checks that were missing, and whose absence put the commanded
+# path (orange) far away from the actual path (cyan) on the globe.
+#
+# 1. coordinate_frame. lat_int/lon_int are only degrees*1e7 for the
+#    GLOBAL frames. In MAV_FRAME_LOCAL_NED they are local metres, so
+#    dividing by 1e7 yields a point near null island — metres of
+#    offset become tens of degrees.
+# 2. type_mask. The mask declares which components are VALID. PX4
+#    frequently publishes a velocity or acceleration setpoint with the
+#    position bits set to IGNORE, in which case lat_int/lon_int carry
+#    nothing meaningful and plotting them draws a line to noise.
+#
+# When either check fails the setpoint is dropped AND cleared, so the
+# overlay disappears instead of freezing at a wrong position — the
+# same "stale data must not look live" rule as the link state.
+# [Bridge._on_mav_state: `wx, wy = msg.wind_x, msg.wind_y`]
+# PX4's EKF2 estimates wind as part of its state, fusing airspeed
+# with GPS velocity and a sideslip model, and reports it with
+# variances. The console used to solve its own wind triangle from
+# position differences; this is the estimator's answer, which has
+# strictly more information (and an uncertainty, which a hand-rolled
+# triangle cannot produce).
+#
+# wind_x/y are NED components of the air's motion, i.e. the
+# direction it blows TOWARD. Aviation reports the direction it
+# blows FROM, so the bearing is the reciprocal.
+# [Bridge._on_mav_state: `f = msg.flags`]
+# Healthy when attitude + horizontal velocity + absolute horizontal
+# position estimates are all valid.
+#
+# Two message names, one bitmask. EKF_STATUS_REPORT is ArduPilot's
+# message; PX4 sends ESTIMATOR_STATUS, and both carry `flags` from
+# the same ESTIMATOR_STATUS_FLAGS enum. gs listened for the ArduPilot
+# one only, so against real PX4 `ekfOk` was never set and the EKF
+# chip read as unknown for the whole flight. MEASURED on the live
+# JSBSim rig (mojave-px4 v1.16.2): ESTIMATOR_STATUS 61, EKF_STATUS_REPORT
+# 0, in a two-minute window. The stand-in sent the ArduPilot one.
+# [Bridge._on_statustext: `if isinstance(raw, bytes):`]
+# PX4 fills a chunk to 50 BYTES; this measured CHARACTERS. One 2-byte
+# character makes a full chunk 49 characters long, so a full chunk read
+# as short and gs flushed the run mid-sentence -- the rest then formed a
+# fresh run starting at chunk_seq=1, which `_flush_text_run` marks
+# gapped. MEASURED: "Mission rejected: altitude >= 120 m above the fence
+# and below" came out as two console lines, the second
+# "...(incomplete)". PX4's own refusal strings carry exactly these
+# characters -- the degree sign, >=, micro, and the units
+# libevents_parse emits -- so this hit the long messages the chunking
+# code exists to reassemble. The existing tests all used ASCII.
+# [Bridge._on_statustext: `on_wire = len(text.rstrip("\x00").encode("utf-8", "replace"))`]
+# pymavlink hands us a str, having already decoded with replacement.
+# Re-encoding can only over-count (a character split across the
+# boundary became one U+FFFD, three bytes), and over-counting means
+# "not terminated", which waits for the next chunk instead of
+# cutting the message short. Erring that way is the safe direction.
+# [Bridge._on_statustext: `complete = (run["last"] is not None and contiguous`]
+# A terminating chunk no longer flushes on arrival. It used to, so the
+# measured PX4 pair arriving in the other order (seq=1 "t" first, then
+# seq=0 "Arming denied: ... failures firs") emitted "t ...(incomplete)"
+# and then the first half as a separate message. The terminator tells us
+# where the run ENDS, not that it is complete: hold until every chunk up
+# to it has arrived, and let `_expire_text_runs` cover the ones that
+# never do. The docstring promised a reordered pair was already correct;
+# it was only correct in one of the two orders.
+# [Bridge._on_mav_protocol: `armed = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARME`]
+# A fence nobody downloaded was drawn nowhere: a console only had one
+# after pressing Download, so a fence another client uploaded (the
+# sim puts one up with its mission) never appeared, least of all on
+# the relay's read-only view, which cannot ask. Read it when the
+# vehicle arms: PX4 checks the fence before it will arm, so by then
+# it is the one being enforced. (MISSION_CURRENT's fence_id would say
+# when it changes, but pymavlink 2.4.50 does not decode it.)
+# [Bridge._apply_json: `feed_vehicle = self.vehicle_source == "feed"`]
+# Validate BEFORE believing any of it, and before the frame counts as
+# evidence of a live link. `last_json_at` was set unconditionally at the
+# top of this method, so a single malformed UDP packet from anyone in
+# WiFi range made `_link_state` report `alive` -- with a fabricated
+# position and armed state -- when no aircraft existed at all. A frame
+# that carries nothing believable is not a telemetry frame.
+# [Bridge._on_ws_message: `cid = msg.get("id")`]
+# A plain claim takes authority only if it is free, and a client
+# re-claiming keeps it. `force` is an explicit takeover.
+#
+# The distinction is the whole point. The hub's premise is "join the
+# WiFi, open the page", so several people do -- and the first to
+# load held command until its socket dropped. A phone in someone's
+# pocket with the page open keeps answering gs's 5 s pings, so its
+# socket never drops, and the pilot at the laptop could not get
+# authority: every command, mission upload and param write refused,
+# with the only cure being to find that person. The console grew a
+# "Take command" button for exactly this and it re-sent a plain
+# claim, which was refused for the same reason -- a button that
+# could not do the thing it was named after.
+#
+# So: a page merely loading must never take command from someone who
+# is flying (that is what a plain claim is, and it still refuses),
+# while an operator who pressed a button that says "Take command"
+# has stated their intent and gets it. The displaced client is told,
+# so its UI can grey out rather than silently have everything
+# rejected.
+# [Bridge._on_ws_message: `if not self._token_ok(msg.get("token")):`]
+# Authority is gated HERE and nowhere else, because this is the only
+# door to it: every privileged path below already refuses anyone who
+# is not the commander, so a token checked once at the claim covers
+# commands, parameter writes, mission and fence uploads, and any
+# future one, without a list to keep in step.
+#
+# Telemetry is deliberately NOT gated. The hub's premise is "join the
+# WiFi, open the page", and someone watching the aircraft fly is the
+# point of it; what needs a secret is arming one.
+# [Bridge._on_ws_message: `cid = msg.get("id")`]
+# Deliberately open to any client, and pinned as such by H22: a
+# refresh is a read, a viewer wanting to see the param table takes
+# nothing from the operator, concurrent requests dedupe, and the
+# walk is paced to a share of the link. Tightening it to the
+# commander was my first instinct and it was wrong -- that test
+# exists to catch exactly that reflex.
+#
+# What the dedupe does NOT cover is REPETITION. A walk is ~10 s on a
+# 57600 radio, and a client that asks again the moment each one
+# finishes holds 30% of the operator's link for as long as it likes,
+# with nothing the operator can do about it. So non-commanders are
+# rate-limited between walks; the commander never is, because a
+# vehicle reboot clears every parameter and re-reading immediately
+# is the correct response to it.
+# [Bridge._on_ws_message: `if cid is not None:`]
+# Only route an ack back when there is an id to route it under. An
+# id-less param_set used to be filed under the key `None`, so two
+# clients sending one would cross-deliver each other's verdicts.
+# (Commander-only, so one client in practice; the mission path
+# already guards this and the two should not differ.)
+# [Bridge._on_ws_message: `cid = msg.get("id")`]
+# Not a display preference, despite how it reads. This sends
+# SET_MESSAGE_INTERVAL, which changes what the VEHICLE transmits,
+# for every client, out of a shared and finite link budget -- and it
+# was open to any phone on the hub's WiFi. That is the H14 failure
+# with a different trigger: a careless tab asking for a fat message
+# at a high rate is the operator's commands competing for a radio
+# they were already measured to lose. The clamp above bounds the
+# damage; the authority question is separate. A write to the
+# aircraft belongs to the console that holds command, exactly like a
+# param write or a mission upload.
+# [Bridge._on_ws_message: `mid = msg.get("id")`]
+# "Jump to waypoint N" changes the flight path, so it answers like
+# one. A non-commander's request was dropped in SILENCE -- the only
+# privileged handler that did not refuse explicitly -- and a `seq`
+# that cannot pack as uint16 was logged on the hub with nothing sent
+# back, so the console showed no result either way.
+# [Bridge._broadcast_tick: `last = mav_at if mav_at else json_at`]
+# A MAVLink vehicle, once seen, is the sole authority on link health:
+# the JSON feed must never keep the link green for a dead autopilot.
+# A pure flightlink run (no PX4) falls back to the JSON feed, which
+# is then genuinely the only source there is.
+# [Bridge._broadcast_tick: `frame["upMs"] = mono - _MONO_ORIGIN_MS`]
+# `upMs` is new, and is the clock a CLIENT should difference.
+# The console was throttling its HUD and sampling its history on
+# `t` -- i.e. on this hub's wall clock -- so a backward NTP step
+# froze the HUD for the length of the step. Monotonic ms since
+# the daemon started cannot step, cannot go backward, and
+# doubles as a daemon-uptime readout.
+# [Bridge._broadcast_tick: `if src_at:`]
+# Per-group ages, so a client can tell a stopped stream from a
+# live one instead of redrawing its last value forever. A group
+# that has never been seen is simply absent -- "no wind estimate
+# yet" and "a wind estimate from four minutes ago" are different
+# things and a client should be able to say which it has.
 
 from __future__ import annotations
 
@@ -17,19 +246,28 @@ import os
 import queue
 import secrets
 import socket
-import struct
 import threading
 import time
 import traceback
 from collections import deque
 from collections.abc import Iterator
-from types import SimpleNamespace
 from typing import Any
 
 import websockets
 
 # MAVLink 2, and rebound explicitly: the flag alone does nothing once anything
 # has imported mavutil, and the v2-only messages then vanish without an error.
+# PX4 speaks MAVLink 2; ACTUATOR_OUTPUT_STATUS (375), WIND_COV (231) and other
+# v2-only messages are absent from pymavlink's default v1.0 dialect.
+#
+# Setting MAVLINK20 only works if nothing has imported mavutil yet, because
+# mavutil binds `mavutil.mavlink` to a dialect module at ITS import time. Any
+# consumer that imports pymavlink before gs -- the rehearsal gateway pulling in
+# AircraftSim, a test module, an interactive session -- silently leaves us on
+# the v1 dialect, and then every v2-only message vanishes: the actuator PWMs,
+# the EKF wind estimate. Nothing errors; the fields are simply never populated,
+# which is the hardest kind of failure to attribute. So: set the flag, then
+# rebind the dialect explicitly, which is order-independent.
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil  # noqa: E402
 
@@ -43,6 +281,13 @@ from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here
 from .events import EventDecoder, find_metadata
 from .flightlog import FlightLog
 from .ftp import FtpRead
+from .mission import (  # noqa: F401  (tests and frame_diff reach these here)
+    _CMD_TO_KIND, _FENCE_CIRCLE_KINDS, _FENCE_POLY_KINDS, _ITEM_PARAMS, _KIND_TO_CMD, _MISSION_PROTOCOL, _PLAN_PLANES,
+    FENCE_POLYGON_MIN_VERTICES, MAV_MISSION_TYPE_FENCE, MAV_MISSION_TYPE_MISSION, MAV_MISSION_TYPE_RALLY,
+    MISSION_TOTAL_UNKNOWN, mission_current_id, mission_item_fields, mission_item_to_console, mission_result_text,
+    plan_difference, sent_item_to_console, validate_fence_plan,
+)
+from .params import _INT_PTYPES, param_decode, param_echo_matches, param_encode, wire_f32 as _wire_f32  # noqa: F401
 from .practice import KIND_NAMES, OpsPlanError, Practice, inject_command, post_json, sim_records, duration_ms
 from .track import RunTrack
 from .watchdog import Watchdog
@@ -56,11 +301,65 @@ STALE_MS = 2000          # no vehicle traffic for this long: the link is "stale"
 LOST_MS = 5000           # ...and for this long: "lost"
 # The vehicle's uptime clock going backward is a reorder, a 49.7-day wrap or a reboot.
 REBOOT_GAP_MS = 5000             # a backward jump this big is a reboot (or the wrap)
+# time_boot_ms is uint32 MILLISECONDS, so the vehicle's uptime counter wraps at
+# 49.7 days. For a solar aircraft meant to stay up for days to weeks that is a
+# flight event, not a theoretical one -- and at the wrap the counter jumps from
+# ~2^32 to near zero, which is indistinguishable from a reboot unless the
+# previous value is taken into account. Calling it a reboot would abandon every
+# in-flight handshake and tell the console to throw away its param cache, with a
+# warning saying the aircraft restarted, 49.7 days into a healthy flight.
 BOOT_MS_WRAP = 2 ** 32           # time_boot_ms is uint32 ms
 BOOT_WRAP_MARGIN_MS = 60_000     # "near" either end of the counter
+# A backward uptime jump is either a REORDERED frame or a REBOOT, and the old
+# rule -- "a gap of at least REBOOT_GAP_MS is a reboot, anything smaller is a
+# reorder" -- gets it wrong whenever the vehicle reboots within 5 s of its last
+# report. MEASURED: up 1.6 s and restarting at 0.2 s gives a 1.4 s gap, so every
+# post-reboot frame is dropped as reordered, `_last_pos_boot_ms` never advances,
+# and the position freezes PERMANENTLY while heartbeats keep linkState green --
+# the stale-aircraft-shown-as-live failure again. It takes a bench power-cycle or
+# a HITL restart to hit, which is to say it happens constantly.
+#
+# Below REBOOT_GAP_MS the two are told apart by two further signals, because one
+# frame is not enough to decide:
+#   * a reorder moves the clock back by a fraction of the uptime (frames in
+#     flight), while a reboot takes it back to near zero -- so a candidate must
+#     have lost more than half of it;
+#   * a reorder is a blip in an otherwise ascending stream, while after a reboot
+#     the stream ASCENDS FROM THE NEW LOW VALUE. So a candidate is dropped and
+#     remembered, and confirmed only when the next frame continues from it.
 BOOT_REBOOT_RATIO = 2            # a smaller jump is a candidate only if it lost half the uptime
+# ...and the vehicle must have been up at least this long for a backward jump to
+# be a reboot candidate at all.
+#
+# Without this the discriminator is far too permissive in the first seconds of a
+# vehicle's life, because every test it applies is trivially satisfied there:
+# 200 ms against 600 ms "loses more than half the uptime", and any later frame
+# "ascends from the suspect". So ordinary jitter -- two interleaved clocks, or
+# UDP frames arriving out of order on loopback -- reads as a reboot. MEASURED in
+# the browser end-to-end test: reboots declared at uptimes 200, 400 and 600 ms,
+# immediately after the vehicle locked, which then tripped the shared-sysid storm
+# warning and left the console believing it did not know the vehicle's mission.
+#
+# Below the floor the frame is simply dropped as a reorder, which costs nothing:
+# a vehicle that really did restart two seconds in has nothing worth
+# invalidating yet, and `_last_pos_boot_ms` catches up on the next frame either
+# way.
 BOOT_REBOOT_MIN_UPTIME_MS = 5_000    # ...and the vehicle had been up this long
 # A run of reboots is two sources sharing a sysid, which gs names instead of obeying.
+# A vehicle cannot reboot repeatedly in a few seconds, so a RUN of reboot
+# conclusions is not a vehicle rebooting -- it is TWO SOURCES sharing a sysid,
+# each with its own uptime clock, and gs reading the alternation as a clock that
+# keeps restarting. MEASURED: two stand-ins at sysid 1 with both clocks
+# ascending produced 40 `vehicle_reboot` events from 80 frames and zero genuine
+# reboots. Each one aborts every in-flight command, param set and mission
+# handshake and tells the console to discard its parameter table, so at that rate
+# nothing completes and the console is unusable.
+#
+# This happens for real: two flight controllers at the factory MAV_SYS_ID on one
+# bench, or mavlink-router merging two streams. It is a misconfiguration gs
+# cannot fix, and therefore one it has to NAME -- an operator can act on "two
+# vehicles are claiming sysid 1", and cannot act on a console that keeps
+# clearing itself.
 POS_PEERS_MAX = 16
 REBOOT_STORM_WINDOW_MS = 10_000
 REBOOT_STORM_MAX = 3
@@ -69,8 +368,29 @@ ASKED_TEXT_MAX = 80
 CMD_HISTORY_MAX = 200             # cmd_log messages a console is sent on connect
 CONSOLE_WRITES = ("command", "command_raw", "param_set")
 NOT_RELAYED = frozenset({"scripts"})      # broadcasts the public viewer is never sent
+# The commanded-path overlay (targetLat/Lon/Alt) is PX4's POSITION_TARGET_GLOBAL_INT
+# and nothing else (see FEED_KEYS). The sim's feed carried a target too, and the
+# two took turns on a 2 s timer: the feed projects the setpoint about ITS OWN
+# home (AircraftSim systems/flightlink.py) while the position on screen is PX4's
+# about PX4's origin, which put the orange path a constant 2310 m from the
+# aircraft whenever the feed had the turn.
 TARGET_STALE_MS = 3000           # re-request POSITION_TARGET once the setpoint stream goes quiet
 # The age group of each message: fields that arrive together go stale together.
+# `dataAgeMs` says how old the newest VEHICLE data is, which is the right answer
+# for "is the aircraft still talking". It is not the right answer for "is this
+# number still true", because the fields in a frame come from different messages
+# arriving at different rates -- and three of them are messages gs had to ASK
+# for, which a rebooted or reconfigured autopilot simply stops sending.
+#
+# When a stream stops, its last value stays in `latest` and is re-broadcast in
+# every frame from then on, indistinguishable from a live reading. So an airspeed
+# sensor failure takes EKF2's wind estimate with it and the operator keeps being
+# shown the last wind the aircraft ever saw, as the current wind, indefinitely.
+# For an aircraft whose whole job is staying up on wind and sun, that is the
+# worst reading on the panel to be quietly wrong.
+#
+# So each message group carries its own age. The groups are by MESSAGE, because
+# that is what actually stops: fields that arrive together go stale together.
 _AGE_GROUPS = {
     "GLOBAL_POSITION_INT": "position", "ATTITUDE": "attitude", "HIGHRES_IMU": "imu",
     "VFR_HUD": "airdata", "WIND_COV": "wind", "GPS_RAW_INT": "gps", "BATTERY_STATUS": "battery",
@@ -78,6 +398,10 @@ _AGE_GROUPS = {
     "SYS_STATUS": "health", "EKF_STATUS_REPORT": "ekf", "ESTIMATOR_STATUS": "ekf",
     "EXTENDED_SYS_STATE": "landed", "HOME_POSITION": "home",
 }
+# EXTENDED_SYS_STATE.landed_state, named. 0 (undefined) is absent, not a guess.
+# gs ignored this message although PX4 streams it on the GCS link, so neither gs
+# nor the console could say whether the aircraft was in the air: a rehearsal
+# that guessed from relative altitude read EKF drift on the runway as flight.
 GPS_SATS_UNKNOWN = 255           # GPS_RAW_INT.satellites_visible: UINT8_MAX = not known
 _LANDED_STATES = {1: "on_ground", 2: "in_air", 3: "takeoff", 4: "landing"}   # 0: absent, not a guess
 
@@ -88,13 +412,30 @@ GCS_COMPONENT = 190              # MAV_COMP_ID_MISSIONPLANNER
 CMD_MAX_TRIES = 3                # COMMAND_LONG sends before "timeout"
 CMD_RETRY_MS = 1000
 CMD_IN_PROGRESS_MS = P.CMD_IN_PROGRESS_MS   # after MAV_RESULT_IN_PROGRESS, the wait for the final ack
+# After a command times out its ACKs can still arrive (a saturated radio). For
+# this long they are owed echoes: never a verdict on the next command of that
+# number, and the first is told to the operator, whose console said "timeout"
+# about a vehicle that may well have acted.
 LATE_ACK_WINDOW_MS = 10000       # an ACK this long after a timeout is that command's echo
+# A mode command's ACK is not its verdict. MEASURED against PX4 1.16 SITL:
+# DO_SET_MODE to AUTO.MISSION with an unflyable plan ACKs MAV_RESULT_ACCEPTED,
+# then commander says "Switching to Mission is currently not available" and the
+# vehicle stays in AUTO.LOITER -- while gs told the console "accepted". The
+# verdict is the mode the vehicle then reports. HEARTBEAT is 1 Hz on a fat pipe
+# and slower on a rate-capped radio, hence the margin.
 MODE_VERIFY_MS = 5000            # a mode command's verdict is the mode PX4 then reports
 HOST_SAMPLE_MS = 5000
 
 LINK_REOPEN_MIN_S = 1.0
 LINK_REOPEN_MAX_S = 10.0
 LINK_RECV_ERRORS_BEFORE_REOPEN = 5
+# A serial write with no timeout blocks until the peer reads. MEASURED on a pty
+# nobody reads: pymavlink's write (pyserial, write_timeout=None) stopped for
+# good after 15 heartbeats, freezing the mav thread -- no GCS heartbeat to PX4,
+# no telemetry, no reopen. 2 s is ~3x the time a 57600 radio takes to drain a
+# full 4 KiB tty buffer, so a write that waits that long is a stuck peer, not a
+# slow one. pymavlink turns the timeout into a -1 return; after a few in a row
+# the link is reopened like any other dead one.
 SERIAL_WRITE_TIMEOUT_S = 2.0     # a serial write that waits this long is a stuck peer
 LINK_WRITE_FAILURES_BEFORE_REOPEN = 3
 
@@ -103,12 +444,48 @@ PARAM_GAP_QUIET_MS = 1500        # the list went quiet: re-request what is missi
 PARAM_SET_TIMEOUT_MS = 2000
 PARAM_SET_MAX_TRIES = 3
 PARAM_GAP_MAX_SWEEPS = 10
+# Gap reads per quiet sweep on a fat pipe (a radio takes the paced path). It was
+# 20, and each sweep waits PARAM_GAP_QUIET_MS after its own replies, so the
+# refill ran at a fixed 13 params/s whatever the link. MEASURED against PX4
+# SITL with gs up before PX4 booted -- the field order, hub first -- PX4
+# answered the list with a fragment and the rest took 72 s instead of 0.8 s.
 PARAM_GAP_READS = 200            # gap reads per quiet sweep on a fat pipe
 PARAM_BATCH_MS = 50              # PARAM_VALUEs are coalesced into one `params` message
 PARAM_BATCH_MAX = 64
+# A full PX4 param set is ~1000 values. PARAM_REQUEST_LIST makes the autopilot
+# send all of them as fast as the link will carry, which on localhost is free
+# and on a radio is the whole link for ten seconds. MEASURED on a 3.4 kB/s /
+# 120 ms SiK link with a 400-param set: an `arm` issued one second into a
+# refresh took 3.02 s and came back ok=False -- it exhausted
+# CMD_MAX_TRIES x CMD_RETRY_MS and reported `timeout` while the link was
+# perfectly healthy. On localhost UDP the same sequence acks in 0.09 s, which is
+# why this never showed: the contention is invisible at 1 MB/s.
+#
+# So on a narrow link gs does not ask for the flood. It walks the indices with
+# PARAM_REQUEST_READ at a rate it chooses, leaving the rest of the link for
+# flight. For 1000 params on that radio the trade is 10.7 s using 100 % of the
+# link (and commands failing) against 35.7 s using 30 % (and commands working),
+# which for a ground station is not a close call.
 PARAM_PACED_BELOW_BPS = 20_000   # a narrower link gets paced reads, not the list flood
+# How long a client that is NOT the commander must wait between full parameter
+# walks. A walk costs ~10 s of 30% of a 57600 link, which is fine occasionally
+# and is a standing tax if anyone may re-trigger it on completion. The commander
+# is exempt: after a vehicle reboot every parameter is stale and re-reading at
+# once is the right thing to do.
 PARAM_REFRESH_COOLDOWN_MS = 60_000   # between a non-commander's parameter walks
+# The same tax, on the mission/fence/rally planes. All three share gs's single
+# `_mission` slot, and a pull holds it for up to MISSION_OP_TIMEOUT_MS *
+# MISSION_MAX_TRIES (~4.5 s) against a vehicle that does not answer -- so a
+# client looping pulls holds it permanently and the operator's geofence upload
+# is refused "busy" for as long as that lasts. Pulls were open to any client
+# with no commander gate and no cooldown, which is the same hole the parameter
+# walk above was given a cooldown for. The commander is exempt for the same
+# reason: re-reading the plan it just changed is the correct response.
 PLAN_PULL_COOLDOWN_MS = 10_000       # ...and plan reads
+# A console whose unsent backlog passes this is closed. See _drop_slow_clients:
+# `websockets.broadcast` has no backpressure, so the backlog is the daemon's
+# own memory. Well past the ~10 s of 25 Hz telemetry the 5 s ping cycle already
+# allows, because dropping a console costs the operator command authority.
 CLIENT_BACKLOG_MAX_BYTES = 512 * 1024    # a console this far behind is closed
 STATUSTEXT_CHUNK = 50
 STATUSTEXT_RUN_TIMEOUT_MS = 2_000    # a chunked run this quiet is flushed as it stands
@@ -123,7 +500,33 @@ PARAM_READ_RETRY_MS = 3000
 PARAM_PACED_STALL_MS = 15000
 
 DEFAULT_SERIAL_BAUD = 57600
+# --- GCS heartbeat (H1) -----------------------------------------------------
+# PX4 decides whether a ground station is connected by RECEIVING heartbeats from
+# one: MavlinkReceiver::handle_message_heartbeat sets telemetry_status
+# .heartbeat_type_gcs, and commander's data_link_check() watches it. A GCS that
+# only listens is, to PX4, a GCS that was never there.
+#
+# What follows from that, checked against the PX4 parameter metadata this repo
+# already bundles (console/public/px4-params.json) rather than assumed:
+#   COM_DL_LOSS_T  default 10   -- the threshold exists precisely for this
+#   NAV_DLL_ACT    default 0    -- "Disabled"
+# So on a STOCK airframe the consequence is the commander reporting the data
+# link lost while the operator sits there watching telemetry flow: wrong, and
+# visible, but not an automatic failsafe. Set NAV_DLL_ACT to any of its other
+# values (Hold / Return / Land / Terminate) -- which is a configuration a BVLOS
+# operator may well choose -- and the failsafe does run, on a healthy link.
+#
+# Either way a GCS that never heartbeats is lying to the autopilot about its own
+# presence, and every real one (QGC, MAVProxy, MP) emits 1 Hz. So do we.
 GCS_HEARTBEAT_MS = 1000          # PX4 believes in a ground station only while it hears one
+# --- Link budget (H2) -------------------------------------------------------
+# On top of PX4's own GCS stream, gs asks for three messages PX4 does not send
+# by default. The rate used to be a hardcoded 25 Hz, which is free on localhost
+# UDP and ruinous on a radio: MEASURED, those three requests alone come to
+# 6675 B/s, i.e. 133 % of a 57600 SiK link's usable goodput, before PX4's own
+# ~1.2 kB/s stream. The link saturates and the radio drops frames -- and what
+# gets dropped is COMMAND_LONG and STATUSTEXT, the two things a GCS exists for.
+# So the rate is derived from what the transport can actually carry.
 SERIAL_GOODPUT_FRACTION = 0.6    # of baud/10: a SiK radio's share after framing/ECC/duty
 NET_BUDGET_BPS = 1_000_000.0     # UDP/TCP/USB: effectively free
 EXTRA_STREAM_SHARE = 0.25        # of the link gs may spend on the streams it asks for
@@ -133,6 +536,22 @@ REQUEST_HZ_MIN = 1.0
 
 _NAN = float("nan")
 _GCS_ID = {"source_system": GCS_SYSTEM, "source_component": GCS_COMPONENT}
+# A USB CDC-ACM device -- which is what a flight controller plugged into a
+# laptop is, on the bench and in HITL -- ignores the baud rate entirely. Line
+# coding is a no-op over USB: both ends accept whatever number is set and move
+# data at bus speed, megabytes per second.
+#
+# Treating the number as real is not a small error. MEASURED on the pre-fix
+# code: `/dev/tty.usbmodem14201` (the macOS name) fell
+# through to the 57600 default and came out at 3456 B/s -- the same budget as a
+# SiK radio -- so gs asked for 1.9 Hz actuator output and switched the param
+# fetch to the paced walk. On the link where everything should be at full rate,
+# the bench and HITL sessions got radio behaviour.
+#
+# The distinction is the device class, not the name's prefix: ttyACM/usbmodem
+# are CDC-ACM, while ttyUSB/usbserial are real UARTs behind an FTDI or CP210x
+# bridge, and ttyAMA/ttyS are the SoC's own UART -- which on a Pi hub is exactly
+# where the telemetry radio lives, so those must stay rate-limited.
 _CDC_ACM_HINTS = ("ttyacm", "usbmodem")     # USB CDC-ACM ignores the baud rate: a fat pipe
 
 
@@ -220,7 +639,40 @@ LOAD_FACTOR_HZ = 10.0
 LOAD_FACTOR_ALPHA = 0.3          # smoothing per sample: ~0.3 s
 _IMU_ZACC = 1 << 2               # HIGHRES_IMU.fields_updated
 # Streams PX4 sends a GCS that gs never reads: asked to stop, on this channel only.
-# LOCAL_POSITION_NED is deliberately not here (docs/gs-notes.md, _TRIMMABLE).
+# LOCAL_POSITION_NED is deliberately not here (the note above).
+# The extras gs asks for, by the type name a decoded message reports. Keyed by
+# name rather than by msg.get_msgId() so that anything shaped like a message
+# works here -- the id is a pymavlink implementation detail and the name is the
+# thing the rest of this file already dispatches on.
+# Messages real PX4 streams to a GCS by default that gs never reads, and that
+# nothing else is known to want. MEASURED against the firmware over a fat pipe,
+# quiet machine, a fresh PX4 for each run:
+#   off: 286 msg/s, 3.41% of a core here (an estimated 17.1% of a Pi 4's)
+#   on:  168 msg/s, 1.14%                                          (5.7%)
+# 41% fewer messages, 67% less CPU, and ~10.9 kB/s of link.
+#
+# NOTE the trim is STICKY: PX4 holds a channel's stream settings until the
+# vehicle reboots, so turning it back off with --keep-all-streams does not
+# restore the streams on an already-running autopilot. Measuring one setting
+# after the other without restarting PX4 in between reads as "no effect",
+# which cost a confused measurement before this was understood.
+# ATTITUDE_QUATERNION duplicates ATTITUDE, which gs does use; the other three
+# are estimator and IMU detail for a simulator or a companion computer, not for
+# a ground station.
+#
+# Trimming them is per-CHANNEL in PX4, so it changes what OUR link carries and
+# nothing else: a companion on another channel keeps its streams. On a radio
+# PX4 is already pacing itself and these mostly will not appear; the case this
+# is for is USB and HITL, where bandwidth is free and the hub's CPU is not.
+# LOCAL_POSITION_NED is NOT here, though gs reads it no more than the
+# others. This airframe's own px4-rc.mavlink carries a deliberate
+#   mavlink stream -r 50 -s LOCAL_POSITION_NED -u $udp_gcs_port_local
+# and nobody now remembers what consumes it. SET_MESSAGE_INTERVAL is scoped
+# to the CHANNEL, not to the client that asked, so switching it off would
+# switch it off for every other tool on that link as well -- silently, and
+# from inside a ground station that has no business deciding what else on
+# the network needs. The CPU this costs is a known quantity; what the trim
+# would break is not, and that asymmetry decides it.
 _TRIMMABLE = {
     "ATTITUDE_QUATERNION": M.MAVLINK_MSG_ID_ATTITUDE_QUATERNION,
     "ODOMETRY": M.MAVLINK_MSG_ID_ODOMETRY,
@@ -261,12 +713,24 @@ def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
         return M.MAV_CMD_DO_SET_MODE, [mode_flag, 4, 3, 0, 0, 0, 0]
     if name == "reposition":     # fixed-wing: loiter at the point. A missing alt keeps the current one
         lat, lon, alt = (float(args.get(k, _NAN)) for k in ("lat", "lon", "alt"))
+        # "Fly to here" with no here. An omitted or non-finite coordinate used to
+        # go out as a NaN position: a fly-to command with no destination, sent to
+        # an aircraft, for PX4 to interpret however it does. A missing altitude
+        # is fine and means "keep the current one"; a missing POSITION is not.
         if not (math.isfinite(lat) and math.isfinite(lon)):
             raise ValueError("reposition needs a finite lat and lon")
         if not -90.0 <= lat <= 90.0 or not -180.0 <= lon <= 180.0:
             raise ValueError(f"reposition lat/lon out of range: {lat}, {lon}")
         return M.MAV_CMD_DO_REPOSITION, [-1, 1, 0, _NAN, lat, lon, alt]
     if name == "set_message_interval":   # the console speaks Hz; PX4 a period in us, -1 = stop
+        # Stream control. The console speaks Hz, because that is the number an
+        # operator picks; PX4 wants a period in microseconds, and -1 is how
+        # "stop sending this" is spelled -- which is what a rate of 0 means.
+        #
+        # This is a COMMAND, not a display preference, and that is the whole
+        # point of it living here: routed through the normal command path it
+        # gets retries, COMMAND_ACK matching and a timeout, so a rate PX4
+        # refuses or does not support says so instead of vanishing.
         raw_id = args.get("msgId")
         try:
             if isinstance(raw_id, bool) or raw_id is None:
@@ -288,304 +752,32 @@ def build_command(name: str, args: dict[str, Any]) -> tuple[int, list[float]]:
     raise ValueError(f"unknown command '{name}'")
 
 
-# PX4 memcpy's an integer param into the float field: decode and encode by bit pattern.
-_INT_PTYPES = {
-    M.MAV_PARAM_TYPE_UINT8, M.MAV_PARAM_TYPE_INT8, M.MAV_PARAM_TYPE_UINT16,
-    M.MAV_PARAM_TYPE_INT16, M.MAV_PARAM_TYPE_UINT32, M.MAV_PARAM_TYPE_INT32,
-}
-
-
-def param_decode(wire: float, ptype: int) -> float:
-    """Wire float -> logical value. Integer types come back as an int."""
-    if ptype in _INT_PTYPES:
-        try:
-            return struct.unpack("<i", struct.pack("<f", wire))[0]
-        except (struct.error, OverflowError):
-            return wire
-    return wire
-
-
-def param_encode(value: float, ptype: int) -> float:
-    """Logical value -> wire float for PARAM_SET."""
-    if ptype in _INT_PTYPES:
-        return struct.unpack("<f", struct.pack("<i", int(round(value))))[0]
-    return float(value)
-
-
 _RESULT_TEXT = {0: "accepted", 1: "temporarily rejected", 2: "denied", 3: "unsupported",
                 4: "failed", 5: "in progress", 6: "cancelled"}
-_MISSION_RESULT_TEXT = {0: "accepted", 1: "error", 2: "unsupported frame", 3: "unsupported", 4: "no space",
-                        5: "invalid", 13: "invalid param", 14: "invalid sequence", 15: "denied", 16: "cancelled"}
 
 
 def result_text(result: int) -> str:
     return _RESULT_TEXT.get(result, f"result {result}")
 
 
-def mission_result_text(result: int) -> str:
-    return _MISSION_RESULT_TEXT.get(result, f"result {result}")
-
-
-# --- the mission, fence and rally planes ---------------------------------------
-MAV_MISSION_TYPE_MISSION = M.MAV_MISSION_TYPE_MISSION
-MAV_MISSION_TYPE_FENCE = M.MAV_MISSION_TYPE_FENCE
-MAV_MISSION_TYPE_RALLY = M.MAV_MISSION_TYPE_RALLY
-MISSION_OP_TIMEOUT_MS = 1500     # no handshake progress: retry
-MISSION_MAX_TRIES = 3
-
-_KIND_TO_CMD = {
-    "takeoff": M.MAV_CMD_NAV_TAKEOFF, "waypoint": M.MAV_CMD_NAV_WAYPOINT,
-    "loiter_unlim": M.MAV_CMD_NAV_LOITER_UNLIM, "loiter_time": M.MAV_CMD_NAV_LOITER_TIME,
-    "loiter_turns": M.MAV_CMD_NAV_LOITER_TURNS, "loiter_to_alt": M.MAV_CMD_NAV_LOITER_TO_ALT,
-    "change_speed": M.MAV_CMD_DO_CHANGE_SPEED, "rtl": M.MAV_CMD_NAV_RETURN_TO_LAUNCH,
-    "land": M.MAV_CMD_NAV_LAND,
-    "fence_inclusion": M.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION,
-    "fence_exclusion": M.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_EXCLUSION,
-    "fence_circle_inclusion": M.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION,
-    "fence_circle_exclusion": M.MAV_CMD_NAV_FENCE_CIRCLE_EXCLUSION,
-    "rally": M.MAV_CMD_NAV_RALLY_POINT,
-}
-_CMD_TO_KIND = {v: k for k, v in _KIND_TO_CMD.items()}
-_FENCE_POLY_KINDS = ("fence_inclusion", "fence_exclusion")
-_FENCE_CIRCLE_KINDS = ("fence_circle_inclusion", "fence_circle_exclusion")
-_COMMAND_ONLY_KINDS = ("rtl", "change_speed")    # a command, not a place: MAV_FRAME_MISSION
-_NO_POSITION_KINDS = _COMMAND_ONLY_KINDS + ("takeoff", "land")   # lat/lon 0 means "here" to PX4
-_ALT_KINDS = ("takeoff", "waypoint", "loiter_unlim", "loiter_time", "loiter_turns", "loiter_to_alt")
-SPEED_TYPE_AIRSPEED = M.SPEED_TYPE_AIRSPEED
-SPEED_TYPE_GROUNDSPEED = M.SPEED_TYPE_GROUNDSPEED
-# kind -> ((console param, MISSION_ITEM param number), ...) for the kinds whose
-# params are plain numbers, in the order a readback lists them. change_speed and
-# loiter_to_alt (whose radius is param2, not param3) are spelled out below.
-_ITEM_PARAMS = {
-    "waypoint": (("acceptRadius", 2),), "takeoff": (("pitch", 1),),
-    "loiter_unlim": (("radius", 3),),
-    "loiter_time": (("radius", 3), ("seconds", 1)), "loiter_turns": (("radius", 3), ("turns", 1)),
-    **{k: (("vertexCount", 1),) for k in _FENCE_POLY_KINDS},
-    **{k: (("radius", 1),) for k in _FENCE_CIRCLE_KINDS},
-}
-# A push/pull message type -> its plane: mission_type on the wire, the download
-# reply's type and the ack's. One handshake serves all three.
-_PLAN_PLANES = {
-    f"{name}_{verb}": {"mtype": mtype, "rtype": name, "ack_type": f"{name}_ack"}
-    for name, mtype in (("mission", MAV_MISSION_TYPE_MISSION), ("fence", MAV_MISSION_TYPE_FENCE),
-                        ("rally", MAV_MISSION_TYPE_RALLY))
-    for verb in ("push", "pull")
-}
-
-
-def mission_item_fields(seq: int, item: dict[str, Any]) -> dict[str, Any]:
-    """Map a console mission item (docs/ws-contract.md) to MISSION_ITEM_INT
-    fields. A missing or impossible coordinate is refused, never sent as 0/0."""
-    if not isinstance(item, dict):
-        raise ValueError("mission item must be an object")
-    kind = item.get("kind", "waypoint")
-    cmd = _KIND_TO_CMD.get(kind)
-    if cmd is None:
-        raise ValueError(f"unknown mission kind '{kind}'")
-    p = item.get("params") or {}
-    if not isinstance(p, dict):
-        raise ValueError("params must be an object")
-    where = f"item {seq} ({kind})"
-
-    def coord(name: str, limit: float, required: bool) -> float:
-        v = item.get(name)
-        if v is None:
-            if required:
-                raise ValueError(f"{where}: {name} is required")
-            return 0.0
-        if isinstance(v, bool) or not isinstance(v, (int, float)):
-            raise ValueError(f"{where}: {name} must be a number")
-        f = float(v)
-        if not math.isfinite(f):
-            raise ValueError(f"{where}: {name} must be a finite number")
-        if abs(f) > limit:
-            raise ValueError(f"{where}: {name} {f:g} is outside +/-{limit:g}")
-        return f
-
-    def num(name: str, default: float) -> float:
-        """A number that decides how the aircraft flies: refused, never coerced."""
-        v = p.get(name)
-        if v is None:
-            return default
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ValueError(f"{where}: {name} must be a finite number")
-        return float(v)
-
-    lat = coord("lat", 90.0, kind not in _NO_POSITION_KINDS)
-    lon = coord("lon", 180.0, kind not in _NO_POSITION_KINDS)
-    alt = coord("alt", 100_000.0, kind in _ALT_KINDS)    # relative metres; the bound stops int32 nonsense
-    if kind == "takeoff" and alt <= 0:
-        raise ValueError(f"item {seq} (takeoff): alt must be above 0, got {alt:g}")
-    n = [0.0] * 5                # param1..param4 at their own index
-    if kind == "change_speed":   # p1 speed type, p2 speed m/s, p3 throttle %; -1 = leave it
-        n[1] = num("speedType", float(SPEED_TYPE_AIRSPEED))
-        if n[1] not in (SPEED_TYPE_AIRSPEED, SPEED_TYPE_GROUNDSPEED):
-            raise ValueError(f"{where}: speedType must be 0 (airspeed) or 1 (groundspeed), got {n[1]:g}")
-        n[3] = num("throttle", -1.0)
-        if n[3] != -1.0 and not 0.0 <= n[3] <= 100.0:
-            raise ValueError(f"{where}: throttle must be 0..100 % or -1 (no change), got {n[3]:g}")
-        if p.get("speed") is None:
-            raise ValueError(f"{where}: speed is required")
-        n[2] = num("speed", -1.0)
-        if not (n[2] > 0.0 or (n[2] == -1.0 and n[3] != -1.0)):    # "no change" only beside a throttle
-            raise ValueError(f"{where}: speed must be above 0 m/s, got {n[2]:g}")
-    elif kind == "loiter_to_alt":    # p1 leave on the heading to the next item, p4 exit from the tangent
-        n[1] = 1.0 if num("headingRequired", 0.0) else 0.0
-        n[2] = num("radius", 0.0)
-        n[4] = 1.0 if num("exitXtrack", 0.0) else 0.0
-    for name, at in _ITEM_PARAMS.get(kind, ()):
-        v = p.get(name, p.get("radius", 0)) if kind == "waypoint" else p.get(name, 0)
-        n[at] = float(v or 0)
-    # PX4 NAKs a whole mission whose command-only item is not MAV_FRAME_MISSION;
-    # fence items carry no altitude.
-    if kind in _COMMAND_ONLY_KINDS:
-        frame, lat, lon, alt = M.MAV_FRAME_MISSION, 0.0, 0.0, 0.0
-    elif kind in _FENCE_POLY_KINDS or kind in _FENCE_CIRCLE_KINDS:
-        frame = M.MAV_FRAME_GLOBAL
-    else:
-        frame = M.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
-    return {"frame": frame, "command": cmd, "current": 1 if seq == 0 else 0, "autocontinue": 1,
-            "param1": n[1], "param2": n[2], "param3": n[3], "param4": n[4],
-            "x": int(round(lat * 1e7)), "y": int(round(lon * 1e7)), "z": alt}
-
-
-FENCE_POLYGON_MIN_VERTICES = P.FENCE_POLYGON_MIN_VERTICES   # two points bound no area
-
-
-def validate_fence_plan(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Check a FENCE plan and return it with each polygon's `vertexCount`
-    DERIVED here (consecutive same-kind vertices are one polygon). A client's
-    count that disagrees is refused, never silently corrected."""
-    out: list[dict[str, Any]] = []
-    for it in items:
-        if not isinstance(it, dict):
-            raise ValueError("fence item must be an object")
-        out.append({**it, "params": dict(it.get("params") or {})})
-    i = 0
-    while i < len(out):
-        kind = out[i].get("kind")
-        if kind in _FENCE_POLY_KINDS:
-            j = i
-            while j < len(out) and out[j].get("kind") == kind:
-                j += 1
-            count = j - i
-            if count < FENCE_POLYGON_MIN_VERTICES:
-                raise ValueError(f"item {i}: a polygon fence needs at least "
-                                 f"{FENCE_POLYGON_MIN_VERTICES} vertices, got {count}")
-            for k in range(i, j):
-                claimed = out[k]["params"].get("vertexCount")
-                if claimed is not None and int(claimed) != count:
-                    raise ValueError(f"item {k}: client says vertexCount {int(claimed)} but this "
-                                     f"polygon run has {count} vertices")
-                out[k]["params"]["vertexCount"] = count
-            i = j
-            continue
-        if kind in _FENCE_CIRCLE_KINDS:
-            try:
-                radius = float(out[i]["params"].get("radius") or 0)
-            except (TypeError, ValueError):
-                raise ValueError(f"item {i}: circle radius must be a number") from None
-            if radius <= 0:
-                raise ValueError(f"item {i}: a circle fence needs a radius > 0, got {radius:g}")
-        i += 1
-    return out
-
-
-def _f32(v: float) -> float:
-    """A float32 off the wire as the decimal it was sent as (9.7, not 9.699999809265137)."""
-    return float(f"{float(v):.7g}")
-
-
-def _wire_f32(v: float) -> float:
-    """A float as MISSION_ITEM_INT and PARAM_VALUE carry it (float32)."""
-    return struct.unpack("<f", struct.pack("<f", float(v)))[0]
-
-
 # gs reads the vehicle's mission itself (on arm, when MISSION_CURRENT says it
 # changed, after another station's upload) and waits out any transfer it hears
 # that is not its own: PX4 serves one at a time.
+# --- The vehicle's plan, read without anyone asking ---------------------------
+# gs reads the mission when the vehicle arms, when PX4 says the mission changed
+# (MISSION_CURRENT's mission_id / total) and when another station finishes an
+# upload on a shared link, and hands it to every console as `vehicle_mission`.
+#
+# PX4 serves ONE mission transfer at a time, and on a shared link (HITL: the
+# AircraftSim host uploads its plan and reads it back at start) gs sees PX4's
+# half of the other station's transfer. gs waits for that traffic to go quiet
+# before asking, so it never interleaves with a transfer that is not its own.
 PLAN_AUTO_QUIET_MS = 3_000
 PLAN_AUTO_RETRY_MS = 5_000
 PLAN_AUTO_TRIES = 3
-MISSION_TOTAL_UNKNOWN = 65535    # MISSION_CURRENT.total when PX4 does not say
-_MISSION_PROTOCOL = frozenset({"MISSION_REQUEST_INT", "MISSION_REQUEST", "MISSION_COUNT",
-                               "MISSION_ITEM_INT", "MISSION_ACK"})
-_MAVLINK2_HEADER = 10
-_MISSION_CURRENT_ID_AT = 6       # seq u16, total u16, state u8, mode u8, mission_id u32
-
-
-def mission_current_id(msg: Any) -> int:
-    """MISSION_CURRENT.mission_id (PX4 1.15+), or 0 when the vehicle sends none.
-    Read from the frame: pymavlink 2.4.50 does not decode the extension, and
-    MAVLink 2 truncates trailing zero bytes."""
-    try:
-        buf = bytes(msg.get_msgbuf())
-    except Exception:
-        return 0
-    if len(buf) < _MAVLINK2_HEADER or buf[0] != 0xFD:
-        return 0
-    payload = buf[_MAVLINK2_HEADER:_MAVLINK2_HEADER + buf[1]]
-    raw = payload[_MISSION_CURRENT_ID_AT:_MISSION_CURRENT_ID_AT + 4]
-    return int.from_bytes(raw.ljust(4, b"\x00"), "little") if raw else 0
-
-
-def sent_item_to_console(seq: int, f: dict[str, Any]) -> dict[str, Any]:
-    """The console item a readback of exactly these wire fields would produce."""
-    return mission_item_to_console(SimpleNamespace(
-        seq=seq, command=f["command"], frame=f["frame"], x=f["x"], y=f["y"], z=_wire_f32(f["z"]),
-        **{f"param{i}": _wire_f32(f[f"param{i}"]) for i in range(1, 5)}))
-
-
-def plan_difference(sent: list[dict[str, Any]], got: list[dict[str, Any]]) -> str | None:
-    """Why the plan read back is not the plan that was sent, or None when it
-    is: compared as console items at the wire's precision."""
-    if len(sent) != len(got):
-        return f"sent {len(sent)} items, the vehicle holds {len(got)}"
-
-    def differs(a: Any, b: Any, tol: float, rel: float = 1e-6) -> bool:
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-            if not (math.isfinite(a) and math.isfinite(b)):
-                return not (math.isnan(a) and math.isnan(b))
-            return abs(a - b) > tol + rel * abs(a)
-        return a != b
-
-    for i, (s, g) in enumerate(zip(sent, got)):
-        if s.get("kind") != g.get("kind"):
-            return f"item {i}: sent {s.get('kind')}, the vehicle holds {g.get('kind')}"
-        sp, gp = s.get("params") or {}, g.get("params") or {}
-        checks = [(s, g, k, tol, rel) for k, tol, rel in (("lat", 2e-7, 0.0), ("lon", 2e-7, 0.0), ("alt", 1e-3, 1e-6))]
-        checks += [(sp, gp, k, 1e-4, 1e-6) for k in sorted(set(sp) | set(gp))]
-        for a, b, key, tol, rel in checks:
-            if differs(a.get(key), b.get(key), tol, rel):
-                return f"item {i} ({s['kind']}): {key} sent {a.get(key)}, read back {b.get(key)}"
-    return None
-
-
-def mission_item_to_console(msg: Any) -> dict[str, Any]:
-    """Reverse-map a downloaded MISSION_ITEM_INT to the console item shape."""
-    kind = _CMD_TO_KIND.get(msg.command, f"cmd_{msg.command}")
-    if kind == "change_speed":   # no position: lat/lon/alt are left out, not sent as 0/0/0
-        params = {"speedType": int(msg.param1), "speed": _f32(msg.param2)}
-        if msg.param3 != -1:
-            params["throttle"] = _f32(msg.param3)
-        return {"seq": msg.seq, "kind": kind, "params": params}
-    item: dict[str, Any] = {"seq": msg.seq, "kind": kind,
-                            "lat": msg.x / 1e7, "lon": msg.y / 1e7, "alt": _f32(msg.z)}
-    params: dict[str, Any] = {}
-    if kind == "loiter_to_alt":
-        if msg.param2:
-            params["radius"] = _f32(msg.param2)
-        if msg.param1:
-            params["headingRequired"] = 1
-        if msg.param4 and math.isfinite(msg.param4):
-            params["exitXtrack"] = 1
-    for name, at in _ITEM_PARAMS.get(kind, ()):
-        v = getattr(msg, f"param{at}")
-        if v:
-            params[name] = int(v) if name == "vertexCount" else _f32(v)
-    if params:
-        item["params"] = params
-    return item
+# The transfer itself (mission.py has the plans it carries).
+MISSION_OP_TIMEOUT_MS = 1500     # no handshake progress: retry
+MISSION_MAX_TRIES = 3
 
 
 # --- PX4 flight modes (custom_mode main/sub) ------------------------------------
@@ -601,6 +793,12 @@ def pwm_pct(us: float) -> float:
 # The vehicle's own output map, read from its params rather than assumed: which
 # channel carries which servo (function 201 + k), and which surface each servo
 # is (CA_SV_CS<k>_TYPE). HIL_ACT_* is HITL's simulated bank, PWM_MAIN_* the real one.
+# The vehicle's own output map, read from its params rather than assumed: which
+# output channel carries which servo function (201 + k = Servo k+1), and which
+# surface each servo is (PX4 control_allocator CA_SV_CS<k>_TYPE). Fixed channel
+# positions read one airframe's wiring on every aircraft; on a HITL board they
+# decoded unmapped outputs (aileron pinned near -50 %). HIL_ACT_* is HITL's
+# simulated bank, PWM_MAIN_* the bank ACTUATOR_OUTPUT_STATUS reports otherwise.
 OUTPUT_MAP_CHANNELS = 16
 OUTPUT_MAP_SERVOS = 8
 SERVO_FUNC_FIRST = 201
@@ -614,6 +812,12 @@ OUTPUT_MAP_TRIES = 10            # per vehicle boot: a param the vehicle lacks n
 
 # The solar MPPTs: PX4 re-sends each one's DroneCAN status as a DEBUG_FLOAT_ARRAY
 # named "MPPT", array_id = its node id, data[0] = the (append-only) layout version.
+# The Packet Digital solar MPPTs. PX4 reads each one's mppt::Stream off DroneCAN
+# and sends it as the standard DEBUG_FLOAT_ARRAY, name "MPPT", array_id = the
+# MPPT's DroneCAN node id, at the 1 Hz the MPPT speaks (mojave-px4
+# src/modules/mavlink/streams/MPPT_STATUS.hpp, whose data[] layout this is).
+# data[0] is the layout version; the layout is append-only, so a newer one still
+# reads here and an older one (or another sender's "MPPT") is refused.
 MPPT_ARRAY_NAME = "MPPT"
 MPPT_LAYOUT_VERSION = 1
 MPPT_SLOTS = 4
@@ -639,6 +843,14 @@ def parse_mppts(text: str) -> tuple[int, ...]:
     return nodes
 
 
+# One MPPT as flat frame keys, `mppt<slot><suffix>`.
+#
+# A slot is the MPPT's position in the DECLARED list (`--mppts`), so the same
+# MPPT is the same slot on every run, whichever speaks first, is missing or
+# is added later. Slots used to be positions among the nodes heard so far, in
+# ascending id: a lower id speaking late moved every other MPPT's readings to
+# another slot mid-flight. Each slot is its own age group (`mppt<slot>`): one
+# MPPT going quiet must not be hidden by the other still talking.
 def mppt_frame(slot: int, node: int, values: dict[str, float]) -> dict[str, Any]:
     """One MPPT as flat frame keys, `mppt<slot><suffix>`. The slot is its place
     in the DECLARED list, so it never moves with who speaks first."""
@@ -679,13 +891,45 @@ def surfaces_pct(channels: dict, value) -> dict:
 # MAVLink has no carrier for; every other key is the vehicle's. Nothing is
 # arbitrated at run time. windN/E/D are the sim's MODELLED wind: never display
 # them as the wind (that is WIND_COV), they are kept to be compared with it.
+# ONE OWNER PER FRAME KEY. A value an operator reads comes from one declared
+# source, always: either the vehicle's MAVLink, or the simulator's flightlink
+# JSON feed. This set is the whole table: the keys below are the feed's, and
+# every other key in the frame is MAVLink's (docs/ws-contract.md, "One owner per
+# key"). Nothing is arbitrated at run time. gs used to hand the battery and the
+# target from one source to the other on freshness timers, and all of flight
+# state to the feed until a vehicle was seen, so a number changed source with
+# nothing on screen saying so.
+#
+# The feed owns exactly what MAVLink has no carrier for.
 FEED_KEYS = frozenset({
     "genW", "loadW", "propW", "motorCurrent", "motorRpm", "irradiance", "sunEpochMs",
+    # The sim's MODELLED wind (NED m/s, direction the air moves toward).
+    #
+    # DO NOT DISPLAY THIS AS THE WIND. It is the environment model's intent, not
+    # what the airframe experienced. MEASURED on a live flight: this feed said
+    # 6.21 m/s while PX4's EKF2, which only knows what the airframe actually
+    # flew in, said 0.14 m/s. The wind the operator is shown comes from WIND_COV
+    # and nowhere else; these are kept so the two can be COMPARED.
     "trackDeg", "windN", "windE", "windD",
     "truthLat", "truthLon", "truthAlt", "daylight", "cloudCover",
 })
 # Who the vehicle is, is declared (--vehicle): with `feed` there is no autopilot
 # and the flight state and battery are the feed's too. The target is MAVLink's in both.
+# Keys a feed has sent that are MAVLink's. They are ignored, and gs says so once
+# per key per session (_apply_json), because a sender still writing them
+# believes it is driving a readout that it is not.
+#   battery: BATTERY_STATUS is what the vehicle itself believes and what flight
+#     uses. In simulation the simulator gives PX4 its modelled pack and PX4
+#     reports it like any battery (id 255, PX4_INSTANCE0_BATTERY_ID).
+#   target: POSITION_TARGET_GLOBAL_INT, the point PX4 is actually tracking.
+#   flight state: PX4's own estimate and mode. AircraftSim's feed never sent it.
+#
+# WHO the vehicle is, is declared too: `--vehicle mavlink` or `--vehicle feed`
+# (VEHICLE_SOURCES), no default. With `feed` there is no autopilot at all (a
+# flight-dynamics-only rig): no MAVLink link is opened, and the flight state and
+# the battery (FEED_VEHICLE_KEYS, the second table) are the feed's. The frame
+# says which in `vehicleSource`, and the session line of the event log records
+# it. The target stays MAVLink's in both: only an autopilot tracks one.
 VEHICLE_SOURCES = ("mavlink", "feed")
 FEED_VEHICLE_KEYS = frozenset({
     "voltage", "current", "batteryRemaining",
@@ -695,6 +939,20 @@ FEED_VEHICLE_KEYS = frozenset({
 # Keys a feed may send that are not its own: ignored, and said once per key.
 FEED_REFUSED_KEYS = FEED_VEHICLE_KEYS | {"targetLat", "targetLon", "targetAlt"}
 # The MAVLink keys two messages could carry, and the ONE that does.
+# The MAVLink keys that two messages could carry, and the ONE that does. gs
+# used to switch between the two on freshness timers.
+#   heading, climb: VFR_HUD. PX4 fills them from attitude and the local
+#     vertical velocity, so they keep arriving with no global position (a
+#     bench, a GPS loss), where GLOBAL_POSITION_INT stops and its copies froze:
+#     a compass stuck at its first reading, the climb rate of the last fix.
+#     The cost is heading in whole degrees. Age group `airdata`.
+#   groundspeed: GLOBAL_POSITION_INT, with the velocity it is made from (vn,
+#     ve) and the track. Without a global position there is none, and it goes
+#     stale with the `position` age group. VFR_HUD's copy is not read.
+#   aileron, elevator, rudder: the outputs that fly the aircraft, by the
+#     vehicle's own SYS_HITL param (HITL_PARAM): set, HIL_ACTUATOR_CONTROLS (the
+#     commands the simulator flies; the board's PWM is then its real, idle
+#     outputs); clear, ACTUATOR_OUTPUT_STATUS. Until the param is read, neither.
 MAVLINK_OWNER = {
     "heading": "VFR_HUD", "climb": "VFR_HUD", "groundspeed": "GLOBAL_POSITION_INT",
     "aileron": HITL_PARAM, "elevator": HITL_PARAM, "rudder": HITL_PARAM,
@@ -711,12 +969,34 @@ def surface_owner(omap: dict) -> str | None:
 
 # BATTERY_STATUS.id 255 is PX4's battery instance 0 (a simulator's pack or a
 # power module: gs cannot tell); a real pack's id is its CAN node id - 1.
+# BATTERY_STATUS.id of the battery that is not a pack on the CAN bus: PX4 sends
+# its instance - 1 (uint8), so 255 is PX4's battery instance 0, whatever feeds
+# it: a simulator's modelled pack, or a power module. gs cannot tell which, so
+# it is named for what it is (batterySource "px4_instance0"). Real packs are
+# their CAN node id - 1.
 PX4_INSTANCE0_BATTERY_ID = 255
 BATTERY_QUIET_MS = 5000          # unreported this long with the link up: off the bus
 BATTERY_KEYS = ("voltage", "current", "batteryRemaining")   # V, A, %: _packs' order
 # The JSON feed is an unauthenticated UDP socket: every value is checked before
 # it is believed. Outside these bounds is a bad sender, not a reading.
+# The JSON feed is an UNAUTHENTICATED UDP socket. The command websocket has a
+# token because, as _serve says, the hub runs an open WiFi on a flight line and
+# anyone in range can reach it; this feed had no equivalent gate AND no type
+# check, so one packet could put `{"nested": [1,2,3]}` in the altitude field or
+# a 200 kB string in `mode` -- which then rode every 25 Hz telemetry frame to
+# every console (measured: a single packet took the frame from ~1 kB to 200 kB,
+# i.e. 5 MB/s per client). Values are now checked before they are believed.
+#
+# What the feed owns includes the scene every console draws and the solar
+# figures, so these checks stand between a stray packet and the display.
+# Physically meaningful bounds. Anything outside is a bad sender, not a reading:
+# a mission upload of lat=500 already overflows int32 on the MAVLink side.
 _JSON_RANGES: dict[str, tuple[float, float]] = {
+    # An epoch in ms is ~1.8e12, past the 1e12 default bound, so the sim's sun
+    # clock was refused on every frame of every HITL run on thror ("unusable
+    # values for sunEpochMs ... Said once") and the console's globe fell back
+    # to the hub's own clock: a run set at noon on the solstice drew whatever
+    # time it was on the bench. 1970 to 2100.
     "trackDeg": (-720.0, 720.0), "sunEpochMs": (0.0, 4.1e12),      # an epoch in ms, 1970..2100
     "truthLat": (-90.0, 90.0), "truthLon": (-180.0, 180.0), "lat": (-90.0, 90.0),
     "lon": (-180.0, 180.0), "daylight": (0.0, 1.0), "cloudCover": (0.0, 1.0),
@@ -741,6 +1021,18 @@ def mav_cmd_name(cmd: int) -> str:
 
 # Messages PX4 addresses to one sender. On a shared link (HITL, a router) gs
 # hears PX4's half of another station's conversation: never answered as its own.
+# Messages PX4 addresses to one sender. PX4 replies on the instance a request
+# came in on, so a link gs shares with another sender carries PX4's half of
+# that sender's conversation too. HITL is such a link: the JSBSim bridge
+# forwards the board's ONE USB instance to both the AircraftSim host (sysid
+# 100) and gs; a radio fanned out by mavlink-router to gs and QGC is another.
+# (On SITL each has its own instance, and gs's tlog shows only its own
+# replies.) MEASURED on thror's HITL tlogs: 44
+# COMMAND_ACKs (21 "arm denied", 14 set-mode) and 11 complete mission uploads
+# with readback, all addressed to the host. gs matched them on command number
+# and mission type alone, so the host's verdict answered an operator's arm, and
+# gs answered the host's MISSION_REQUESTs during its own upload, interleaving
+# two plans into one transfer. Target 0 is a broadcast and stays ours.
 _ADDRESSED = frozenset({"COMMAND_ACK", "FILE_TRANSFER_PROTOCOL"}) | _MISSION_PROTOCOL
 EVENTS_META_FTP_PATH = "/etc/extras/all_events.json.xz"     # absolute: NuttX and SITL alike
 META_RETRY_MIN_MS = 30_000
@@ -753,15 +1045,13 @@ def addressed_to_gs(msg: Any) -> bool:
             and (getattr(msg, "target_component", 0) or 0) in (0, GCS_COMPONENT))
 
 
-def param_echo_matches(echoed: float, sent: float) -> bool:
-    """Is a PARAM_VALUE echo the value we set? Compared as float32, within a few ulps."""
-    try:
-        a, b = _wire_f32(echoed), _wire_f32(sent)
-    except (OverflowError, struct.error, TypeError, ValueError):
-        return False
-    return a == b or abs(a - b) <= 4 * 1.2e-7 * max(abs(a), abs(b))
-
-
+# Is `v` a believable value for feed key `key`? Every value is a number
+# but `armed` (a bool) and `mode` (a short string), which only a feed that is
+# the vehicle sends (FEED_VEHICLE_KEYS).
+#
+# Deliberately strict about type: `bool` is a subclass of `int` in Python, so
+# a numeric key must reject `True` explicitly or `{"alt": true}` becomes an
+# altitude of 1 m.
 def json_value_ok(key: str, v: Any) -> bool:
     """Is `v` a believable value for feed key `key`? A number, but for `armed`
     (a bool) and `mode` (a short string). A bool is never a number here, and a
@@ -771,9 +1061,18 @@ def json_value_ok(key: str, v: Any) -> bool:
     if key == "mode":
         return isinstance(v, str) and len(v) <= MODE_TEXT_MAX
     if isinstance(v, bool) or not isinstance(v, (int, float)):
+        # A JSON integer has no size limit and isfinite() converts to float
+        # first: `{"alt": 1e400}` parses as inf, but `{"alt": 1000...0}` with
+        # 400 digits parses as an int and RAISED here, out of _apply_json and
+        # out of the JSON thread, which then never read another packet.
         return False
     try:
         if not math.isfinite(v):
+            # A NaN is a believable TYPE carrying no reading, which is a different
+            # thing from a wrong type. Let it through and let dumps() render it as
+            # null, which is the contract the console already reads (see
+            # test_nan_from_json_feed_does_not_poison_frames). Rejecting it here
+            # would drop the key entirely and turn "no reading" into "never seen".
             return True
     except OverflowError:        # a JSON integer too big for a float
         return False
@@ -784,11 +1083,40 @@ def json_value_ok(key: str, v: Any) -> bool:
 # In a drill the crew is told what it would know in the air: the sim's values no
 # sensor on board measures (SIM_TRUTH_KEYS) are left out of a crew console's
 # frames. What someone outside would SEE (SCENE_KEYS) goes to every console.
+# A crew drilling against a sim is told what it would know in the air, and no
+# more. That comes by two channels:
+#
+#   instruments -- what the aircraft's sensors measure and send. In the air
+#     there is no truth about the weather beyond them: a gust has to be found
+#     in PX4's wind estimate and the airspeed, a cloud in the solar power, a
+#     jammed surface in an output that runs to its stop while the attitude does
+#     not follow. So the sim's own values that no sensor on board measures
+#     (SIM_TRUTH_KEYS) are left out of a crew console's frames.
+#   eyes -- what someone standing outside sees: where the aircraft really is,
+#     whether it is day, whether cloud has come over (SCENE_KEYS). Every console
+#     gets these, and the console draws them in its 3D scene only, never as a
+#     reading: the ground view shows the aircraft flying on through a GPS loss
+#     that freezes the instruments.
+#
+# The commander, who plants the faults, gets everything. Take a key out of
+# SIM_TRUTH_KEYS once the aircraft carries a sensor that sends it; both sets
+# are the sim's side channel (FEED_KEYS), never anything PX4 reports.
 SIM_TRUTH_KEYS = frozenset({"windN", "windE", "windD", "irradiance"})
 SCENE_KEYS = frozenset({"truthLat", "truthLon", "truthAlt", "sunEpochMs", "daylight", "cloudCover"})
 
 _MONO_EPOCH = time.monotonic()
 # _mono_ms counts from here, not 0: 0 is every watermark's "never", and it must read as long ago.
+# _mono_ms counts from this value rather than from 0, and the reason is a real
+# bug the monotonic switch introduced: `0` is the "never happened" sentinel for
+# every watermark in this file (_hb_at, a command's last_send_ms, _last_req_at,
+# _param_batch_at, a mission op's last). Under the old WALL clock `now - 0` was
+# ~1.7e12 ms, so "never" always read as "long ago" and every
+# `now - last >= TIMEOUT` test fired. Measured from daemon start, `now - 0` is
+# just the uptime -- so for the first second of the daemon's life "never" reads
+# as "just now" and everything is SUPPRESSED: the first GCS heartbeat delayed,
+# a command queued at startup not transmitted, the stream requests skipped. An
+# origin longer than any timeout here restores the old meaning without
+# reintroducing the wall clock.
 _MONO_ORIGIN_MS = 3_600_000
 
 
@@ -797,6 +1125,33 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+# MONOTONIC ms. For every duration: link health, retries, timeouts, TTLs.
+#
+# The field hub is a Raspberry Pi with no RTC. It boots with a stale or zero
+# clock and then steps -- by hours, or by decades -- the moment it gets NTP, a
+# GPS fix, or the operator sets the date. That is not an edge case on a hub;
+# it is what every cold boot without a network does.
+#
+# Computing a duration from the wall clock then goes wrong in both directions,
+# and the backward one is unsafe. MEASURED on the pre-fix code, with a frame
+# that had just arrived: a 1 h backward step produced
+# `linkState="alive", dataAgeMs=-3600000` -- gs telling the console the
+# aircraft is live, and continuing to say so for an hour, which is precisely
+# the "stale aircraft shown as live" failure this daemon is built to prevent.
+# A forward step is merely loud: the link goes `lost` and every in-flight
+# command, param set and mission handshake expires in the same tick.
+#
+# time.monotonic() cannot step and cannot go backward, so every comparison
+# below is against elapsed real time regardless of what the clock does.
+#
+# Measured from daemon start rather than raw, for two reasons. It makes the
+# value a readable uptime (the `upMs` a client sees). And `0` is the "never
+# saw any traffic" sentinel for last_mav_at / last_json_at, while a raw
+# time.monotonic() is since-BOOT on Linux -- on a hub whose systemd unit
+# starts gs at boot that is a single-digit number of seconds, uncomfortably
+# close to the sentinel. The origin offset guarantees the two can never
+# collide, and that a `0` watermark still reads as "long ago" -- see
+# _MONO_ORIGIN_MS, which is a bug this function caused before it had one.
 def _mono_ms() -> int:
     """MONOTONIC ms since gs started (+ _MONO_ORIGIN_MS), for every duration:
     the hub's wall clock steps, and a step must not make a dead link look alive."""
@@ -829,6 +1184,15 @@ def _json_safe(obj: Any) -> Any:
     return obj
 
 
+# Everything waiting in `q` now, without blocking.
+#
+# The mav loop drains four of these once per received message, and they are
+# almost always empty. `get_nowait` on an empty queue takes the mutex and
+# raises; peeking at the underlying deque first does neither. MEASURED on a
+# recorded HITL flight (450 msg/s): 1250 -> 150 ns per empty drain, and the
+# loop's own cost per message 6.1 -> 3.8 us of thread CPU. The peek is
+# unlocked, which is safe here: an item put a moment later is picked up on
+# the next pass, one message or at most 0.5 s away.
 def _drain(q: "queue.Queue[Any]") -> Iterator[Any]:
     """Everything waiting in `q` now, without blocking. The unlocked peek makes
     an empty drain nearly free; an item put a moment later waits one turn."""
@@ -902,6 +1266,12 @@ class Bridge:
             raise ValueError(_endpoint.usage(mavlink_endpoint))
         self.mavlink_endpoint = mavlink_endpoint
         self.json_port = json_port
+        # The JSON feed takes no token, so WHERE it listens is the only
+        # access control it has. `--ws-host` existed for the command socket
+        # and this had no equivalent, so it was pinned to every interface
+        # with no way to narrow it; on a field hub's open WiFi that is the
+        # whole flight line. Still 0.0.0.0 by default (the sim may be on
+        # another machine), but 127.0.0.1 is now expressible.
         self.json_host = json_host           # the feed takes no token: where it listens is its only gate
         self.json_rejected = 0               # feed values that were not believable
         self._feed_refused: set[str] = set()     # FEED_REFUSED_KEYS seen, each said once
@@ -918,6 +1288,10 @@ class Bridge:
         meta = find_metadata(events_meta)
         self._events = EventDecoder(meta) if meta else None
         self._events_missed = 0
+        # Where the metadata came from. Only an operator's explicit choice
+        # outranks the vehicle's own copy (_service_event_metadata); a file
+        # found in a sibling checkout is a guess, and on a laptop with two
+        # builds it guessed the SITL file for the 6X board.
         explicit = bool(events_meta or os.environ.get("GS_EVENTS_META"))
         self._events_source = ("explicit" if explicit else "checkout") if meta else None
         self._meta_fetch: FtpRead | None = None
@@ -938,6 +1312,14 @@ class Bridge:
         self._lock = threading.Lock()        # guards `latest`, `_src_at`, `_vehicle`; never held across a send
         self.latest: dict[str, Any] = {"t": 0, "connected": False}
         # Link health is per source: only MAVLink says the vehicle is alive.
+        # Link freshness is tracked PER SOURCE, deliberately.
+        #
+        # `last_mav_at` is the only thing that says the *vehicle* is alive, because
+        # MAVLink is the flight link. `last_json_at` is the sim's supplementary
+        # flightlink feed (power model, no PX4). Collapsing them into one timestamp
+        # is how a live JSON feed reported `linkState:"alive"` for an hour while
+        # PX4's MAVLink was dead and the console re-drew the same frozen position —
+        # a GCS showing a stale aircraft as live, which is the worst failure it has.
         self.last_mav_at = 0
         self.last_json_at = 0
         self._last_pos_boot_ms = -1
@@ -980,7 +1362,15 @@ class Bridge:
 
         # All pymavlink I/O is on the mav thread. The asyncio thread hands work
         # over through these queues; the state machines below are mav-thread-owned.
+        # --- command path --------------------------------------------------
+        # All pymavlink I/O happens on the mav thread. The WS (asyncio) thread
+        # hands commands off through this thread-safe queue; the mav thread owns
+        # `_pending` (the in-flight COMMAND_ACK registry) exclusively.
         self._cmd_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        # --- param path (Phase 2) ------------------------------------------
+        # Param requests (refresh/set) and fire-and-forget misc sends (stream
+        # control) flow WS-thread -> mav-thread through these queues; all param
+        # state below is mav-thread-owned.
         self._param_queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._misc_queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self._mission_queue: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -1019,7 +1409,17 @@ class Bridge:
         self._mode_verify: dict[str, dict[str, Any]] = {}
         self._text_runs: dict[int, dict[str, Any]] = {}    # chunked STATUSTEXTs, by id
         self._boot_suspect: int | None = None    # a backward uptime jump held for one frame
+        # Where position frames arrive FROM, counted per peer. On a UDP or TCP
+        # link pymavlink exposes the sender's address, and when two sources
+        # share a sysid that address is the only thing that tells them apart --
+        # so the storm report names them instead of asking the operator to go
+        # looking. Bounded: a handful of peers on any real link, and a flood of
+        # spoofed sources would be the finding, not a leak.
         self._pos_peers: dict[str, int] = {}     # where position frames come from, for the storm report
+        # The peer the frame being folded arrived from, or None on a link that
+        # has no such notion (serial). Set by the receive loop, read under the
+        # lock by the folder; a plain attribute is enough since only the one
+        # loop writes it and it is only ever a diagnostic.
         self._mav_peer: str | None = None
         self._reboot_times: list[int] = []
         self._storm_reported = False
@@ -1029,6 +1429,15 @@ class Bridge:
         self._hb_at = 0
         # A pin is the operator saying what is really downstream of a UDP
         # socket (a router in front of a radio); it survives a reopen.
+        # What this transport can carry, and therefore what rate gs may ask PX4
+        # for on its three extra streams. See link_budget_bps / budgeted_hz.
+        # Usable goodput of the link, which sets the stream rates and the param
+        # fetch strategy. Normally inferred from the endpoint -- but a UDP socket
+        # says "fat pipe", and that is a lie exactly when mavlink-router (or any
+        # other proxy) sits between gs and a telemetry radio: gs would then ask a
+        # 57600 link for 25 Hz streams and a PARAM_REQUEST_LIST flood. A pin is
+        # the operator saying what is really downstream. It also survives a
+        # reopen, which a derived value must not.
         self._budget_pin = budget_bps
         self.link_budget_bps = budget_bps or link_budget_bps(mavlink_endpoint or "", baud)
         self.handler_errors = 0
@@ -1057,11 +1466,33 @@ class Bridge:
         self._practice_cmds: dict[str, tuple[str, str]] = {}   # command id -> (fault id, phase)
 
     # --- the link ---------------------------------------------------------------
+    # Reset the per-link state a reopen invalidates (H5).
+    #
+    # `_vehicle` locks onto the first autopilot heartbeat and is never
+    # released on a live link -- that is what keeps a companion computer from
+    # overwriting vehicle state. Across a reopen it is a trap: unplug the USB
+    # autopilot, attach the radio to an aircraft with a different MAV_SYS_ID,
+    # and the `src != self._vehicle` guard silently drops every message from
+    # it. The console shows `connecting` forever with a perfectly healthy
+    # radio, and commands keep going to a sysid that is not there. A reopened
+    # link is a new link, so it starts with nothing locked.
+    #
+    # `_last_pos_boot_ms` goes with it: the new vehicle's uptime clock is
+    # unrelated to the old one's, and a lower value would be rejected as a
+    # reordered frame.
     def _on_reopen(self) -> None:
         """A reopened link is a new link: nothing stays locked, in flight or
         queued to be written, and what described the old vehicle is forgotten."""
         if self._vehicle is not None:
             print(f"[gs] link reopened: releasing vehicle lock on sysid {self._vehicle[0]}")
+        # BEFORE releasing the lock, and before the lock is dropped below: every
+        # in-flight handshake belonged to the link that just went away. This
+        # used to be missing entirely, and the reopen docstring's own scenario
+        # is what made it dangerous -- unplug the autopilot, attach the radio to
+        # a different airframe, and an arm or a PARAM_SET still in `_pending`
+        # was re-sent on the new link, addressed to TARGET_SYSTEM because the
+        # sysid lock had just been dropped. The client was then told
+        # accepted/timeout about an aircraft it never aimed at.
         aborted = (self._abandon_in_flight("link reopened")
                    + self._refuse_queued_writes("not sent: the link was down"))
         if aborted:
@@ -1070,6 +1501,10 @@ class Bridge:
         self._boot_suspect = None
         self._reboot_times.clear()
         self._storm_reported = False
+        # The track, the fence and mission read from the vehicle and the table of
+        # position senders all describe the aircraft that was on the old link.
+        # Kept, a console opened after the radio moved to another airframe was
+        # handed the first one's track and fence as this one's.
         self._forget_run()
         self._pos_peers.clear()
         for table in (self._last_req_at, self._req_tries, self._param_types, self._trim_at, self._trim_tries):
@@ -1079,6 +1514,12 @@ class Bridge:
             self._vehicle = None
             # The packs and their ages are kept: a reopen is usually the same
             # aircraft back. They go only when a different sysid locks.
+            # The packs are NOT forgotten here. A reopen is usually the same
+            # aircraft back after a radio drop, and forgetting them re-announced
+            # every pack as "heard for the first time" and lost a pack that had
+            # gone silent or locked out during the outage. They go only when a
+            # DIFFERENT sysid locks (_forget_packs, from _on_mav). Their ages
+            # are kept with them: a pack's silence clock runs on link time.
             for group in [g for g in self._src_at if not g.startswith("pack")]:
                 del self._src_at[group]
             for slot in range(1, MPPT_SLOTS + 1):
@@ -1114,6 +1555,11 @@ class Bridge:
             self._said_once.add(key)
             self._say(severity, text + " Said once.")
 
+    # Open the DECLARED endpoint, retrying with backoff: the same one every
+    # time, first open and reopen alike. A serial device that is not plugged
+    # in yet, or a TCP peer that is not up, must not kill the daemon; a
+    # serial port another process holds is not opened at all (endpoint.py),
+    # and consoles are told why the link is down.
     def _open_with_retry(self) -> Any:
         """Open the DECLARED endpoint, first open and reopen alike, retrying
         with backoff. A serial port another process holds is not opened
@@ -1149,6 +1595,19 @@ class Bridge:
                 self._once(("unchecked", caveat), 4, caveat)
             return conn
 
+    # Log what gs transmits, and count the writes that failed, by wrapping
+    # the one place it leaves. pymavlink's serial write returns -1 rather
+    # than raising (see SERIAL_WRITE_TIMEOUT_S); the mav loop reads the count.
+    #
+    # Every send helper in pymavlink -- command_long_send, param_set_send,
+    # mission_item_int_send -- ends at `conn.write`, so wrapping that covers
+    # all of them and cannot be forgotten when a new one is added. Wrapping
+    # each call site instead would have been a list to keep in step with the
+    # code, and that list is wrong the first time somebody adds a message.
+    #
+    # Commands are the half of a debrief that says what the OPERATOR did; a
+    # log of only what arrived answers "what did the aircraft do" and leaves
+    # "what were we asking it to do" to memory.
     def _record_sends(self, conn: Any) -> None:
         """Log what gs transmits and count the writes that failed, by wrapping
         `conn.write`: every pymavlink send helper ends there, and its serial
@@ -1212,6 +1671,10 @@ class Bridge:
                     msg = None      # a link_loss drill: nothing arrives
                 if self.flight_log is not None and msg is not None:
                     # The raw frame, not a re-encode: a log is evidence.
+                    # The raw frame, not a re-encode: a log is evidence, and a
+                    # re-encode records what gs believes rather than what the
+                    # aircraft said. The two differing is the kind of thing a
+                    # log exists to settle.
                     self.flight_log.write(msg.get_msgbuf(), msg.get_msgId())
                 addr = getattr(conn, "last_address", None)      # serial has no peer
                 self._mav_peer = (f"{addr[0]}:{addr[1]}"
@@ -1259,6 +1722,14 @@ class Bridge:
     def _send_command_long(self, conn: Any, mav_cmd: int, params: list[float], confirmation: int) -> None:
         conn.mav.command_long_send(self.tsys, self.tcomp, mav_cmd, confirmation, *params)
 
+    # Mav-thread: announce ourselves to PX4 as a ground station, 1 Hz.
+    #
+    # This is not cosmetic. Without it PX4's commander never sees a data link
+    # at all (see GCS_HEARTBEAT_MS) and will run the datalink-loss failsafe
+    # mid-flight with a perfectly healthy radio. We declare MAV_TYPE_GCS with
+    # MAV_AUTOPILOT_INVALID -- the same identity QGC uses, and the identity
+    # our own _on_mav ignores, so a second gs on the link can never be
+    # mistaken for the vehicle.
     def _service_heartbeat(self, conn: Any) -> None:
         """Announce ourselves to PX4 as a ground station, 1 Hz: without it
         PX4's commander sees no data link at all (GCS_HEARTBEAT_MS)."""
@@ -1382,6 +1853,24 @@ class Bridge:
                    else payload)
         self._post(self._do_broadcast, payload, kind or "event", relayed)
 
+    # Close any console whose unsent backlog is running away.
+    #
+    # `websockets.broadcast` is deliberately NOT flow-controlled -- from its
+    # own docs, it "pushes the message synchronously to all connections even
+    # if their write buffers are overflowing... messages will pile up in its
+    # write buffer until the connection times out". That is the right
+    # primitive here (one serialisation, no awaiting, so no console can delay
+    # another or the 25 Hz tick), but it makes the backlog OUR memory, in the
+    # flight-critical process, on a Pi. The relay had exactly this defect and
+    # was given a guard; the hub, which matters more, had none -- three
+    # broadcast sites and no write-buffer check anywhere in this file.
+    #
+    # The 5 s ping/5 s timeout usually reclaims a vanished console first, so
+    # this is the backstop for a socket that answers pings while its data path
+    # is wedged. The threshold is deliberately well past what the ping cycle
+    # allows (~10 s of 25 Hz telemetry) so that a console which is merely
+    # briefly behind is not disconnected -- dropping one costs the operator
+    # their command authority until they reconnect, which is its own hazard.
     def _drop_slow_clients(self) -> int:
         """Close any console whose unsent backlog is running away:
         `websockets.broadcast` has no backpressure, so the backlog is this
@@ -1423,6 +1912,17 @@ class Bridge:
         if self.relay is not None and relay_payload is not None:
             self.relay.offer(relay_payload, kind)
 
+    # Cap a requested stream rate to the link's budget, visibly.
+    #
+    # An operator picking a rate in the UI cannot know the link's budget, so a
+    # 50 Hz request off a phone would saturate a telemetry radio and drop the
+    # commands it is competing with. Capping is announced on the statustext
+    # channel rather than applied in silence, because a rate that was quietly
+    # changed is indistinguishable from one the autopilot refused.
+    #
+    # Both stream paths call this -- the tracked `set_message_interval`
+    # command and the legacy unacked `{type:"stream"}` message -- so the
+    # budget cannot be escaped by choosing the older spelling.
     def clamp_stream_hz(self, msg_id: int, hz: float) -> float:
         """Cap a requested stream rate to the link's budget, and say so: a rate
         quietly changed looks like one the autopilot refused. Both stream
@@ -1473,6 +1973,15 @@ class Bridge:
             print(f"[gs] could not read event metadata from the vehicle: {job.error}; "
                   f"retrying in {backoff / 1000:.0f} s")
 
+    # --- misc fire-and-forget sends (legacy stream control) ------------------
+    # The unacked `{type:"stream"}` message, kept for clients written against
+    # the Phase 5 contract. The console now sends stream changes as a tracked
+    # `set_message_interval` command instead, so it learns whether PX4 took
+    # the rate; anything arriving here still gets the old best-effort send.
+    #
+    # The Hz -> microseconds mapping is NOT repeated here: it comes from
+    # build_command, so the two paths cannot drift into disagreeing about what
+    # "0 Hz" means.
     def _service_misc(self, conn: Any) -> None:
         """The legacy unacked `{type:"stream"}` message. Clamped in Hz, then
         mapped by build_command, so the two stream paths cannot disagree."""
@@ -1543,6 +2052,11 @@ class Bridge:
             elif item["kind"] == "refresh":
                 # Two tabs clicking Refresh must not double the radio load, and
                 # the one that is not acted on is told so.
+                # Two tabs clicking Refresh must not double the radio load.
+                # Say so rather than dropping it in silence: a client that
+                # hears nothing cannot tell its request from a lost one,
+                # and the console used to clear its table on the strength
+                # of a request that was never going to be acted on.
                 self._broadcast({"type": "param_progress", "received": len(self._param_received),
                                  "count": self._param_count, "note": "a refresh is already in progress"})
         self._request_output_map(conn, now)
@@ -1565,6 +2079,10 @@ class Bridge:
                 elif not self._param_relisted and got < self._param_count // 2:
                     # Cut short (PX4 still booting): one whole list is cheaper
                     # than hundreds of reads. Once only.
+                    # Most of the table is missing: the list was cut short (PX4
+                    # still booting). One whole list is cheaper than hundreds of
+                    # single reads; once only, so a vehicle that keeps cutting
+                    # it short falls through to the reads below.
                     self._param_relisted = True
                     self._param_list(conn, now)
                 else:
@@ -1585,6 +2103,16 @@ class Bridge:
                 continue
             self._send_param_set(conn, job)
 
+    # Fail every in-flight handshake with `reason`, and say what was lost.
+    #
+    # Shared by the two events that invalidate everything addressed to the
+    # thing on the other end: a vehicle reboot, and a link reopen. It was
+    # written for the reboot path only, and `_on_reopen` -- which can be
+    # handing the link to a DIFFERENT airframe -- did not call it, so an arm
+    # pressed just before a radio drop was retransmitted on the new link to
+    # whatever answered there. See _on_reopen.
+    #
+    # Must not be called with `self._lock` held: reporting transmits.
     def _abandon_in_flight(self, reason: str) -> list[str]:
         """Fail every in-flight handshake with `reason`, and say what was
         lost: a reboot and a reopen both invalidate everything addressed to
@@ -1608,6 +2136,17 @@ class Bridge:
             aborted.append("command")
         return aborted
 
+    # Answer every WRITE still waiting in a queue with `reason`, unsent.
+    #
+    # The queues are drained only while a link is open: with the radio
+    # unplugged the mav thread sits in _open_with_retry, and what a console
+    # sent meanwhile waited here for as long as the outage lasted and went
+    # out the moment a link came up -- an arm pressed at a dead link, carried
+    # out minutes later, on whichever aircraft answered. _abandon_in_flight
+    # covers what had been admitted; this is the same rule for what had not.
+    #
+    # Reads (a param refresh, a plan pull) stay queued: late, they are
+    # harmless, and a console asks for both as it connects.
     def _refuse_queued_writes(self, reason: str) -> list[str]:
         """Answer every WRITE still waiting in a queue with `reason`, unsent:
         an arm pressed at a dead link must not go out minutes later to
@@ -1649,6 +2188,22 @@ class Bridge:
         self._plan_gave_up = False
         self._foreign_mission_at = self._seen_mission_id = 0
 
+    # The vehicle restarted. Abandon everything addressed to the instance
+    # that is gone, and say so.
+    #
+    # Every in-flight handshake was a conversation with a process that no
+    # longer exists: the autopilot will not answer a PARAM_SET it never
+    # received, or ask for the next item of an upload it has forgotten. Left
+    # alone they each sit until their own timeout and then report `timeout`,
+    # which tells the operator the link is bad when the truth is that the
+    # vehicle rebooted -- a much more useful thing to know, and a different
+    # action.
+    #
+    # Clients also hold state a reboot invalidates. Params are the dangerous
+    # one: PX4 reverts anything that was not saved, so a console that keeps
+    # showing the pre-reboot values will show an edit as applied when the
+    # vehicle has dropped it. gs holds no param cache of its own, so this is
+    # broadcast rather than handled here.
     def _on_vehicle_reboot(self, now: int, boot_ms: int) -> None:
         """The vehicle restarted: abandon everything addressed to the instance
         that is gone, and tell the consoles, whose params are now stale. A RUN
@@ -1676,6 +2231,10 @@ class Bridge:
         self._forget_run()
         aborted = self._abandon_in_flight("vehicle rebooted")
         # The new instance never saw our stream requests: ask again, promptly.
+        # The extra streams have to be re-requested: the new instance is back on
+        # PX4's defaults and never saw our SET_MESSAGE_INTERVALs. The backoff
+        # resets too, or a reboot after a long quiet spell would wait a minute
+        # before asking -- see _request_message.
         self._last_req_at.clear()
         self._req_tries.clear()
         self._broadcast({"type": "vehicle_reboot", "bootMs": boot_ms, "t": _now_ms(), "aborted": aborted})
@@ -1688,6 +2247,12 @@ class Bridge:
             return
         self._param_req_at[idx] = _mono_ms()
 
+    # Walk the param indices at a rate the link can spare.
+    #
+    # The alternative, PARAM_REQUEST_LIST, hands the pacing to the autopilot,
+    # which sends as fast as the link allows and starves everything else --
+    # including the COMMAND_ACK for an arm the operator just pressed. Here gs
+    # issues the reads, so the rate is ours to choose.
     def _service_param_paced(self, conn: Any, now: int, got: int) -> None:
         """Walk the param indices at a rate the link can spare, so a refresh
         on a radio cannot starve the commands (PARAM_PACED_BELOW_BPS)."""
@@ -1699,6 +2264,10 @@ class Bridge:
                 self._paced_read(conn, 0)
             return
         # The first tick after the count arrives gets a full burst.
+        # How many reads this tick is allowed, from the elapsed time and the rate.
+        # The first tick after the count arrives gets a full burst: the budget
+        # has been idle through the bootstrap, and making this tick wait out one
+        # interval meant the walk did not start at all until the next one.
         interval_ms = 1000.0 / param_read_hz(self.link_budget_bps)
         allowed = (PARAM_READ_BURST if self._param_paced_at == 0
                    else int((now - self._param_paced_at) / interval_ms))
@@ -1706,6 +2275,13 @@ class Bridge:
             return
         # Resume where the walk left off: a scan from 0 per message was tens of
         # thousands of index checks a second to issue at most 8 reads.
+        # Resume the walk where it left off rather than rescanning from zero.
+        # This runs once per mav-loop iteration, i.e. once per received message,
+        # so a scan from 0 over ~1000 params came to tens of thousands of index
+        # checks per second -- on a Raspberry Pi, to issue at most 8 reads. The
+        # cursor wraps once per pass, which also interleaves retries of indices
+        # that never answered with new ones instead of letting the early ones
+        # consume every burst.
         budget = min(allowed, PARAM_READ_BURST)
         sent = scanned = 0
         idx = self._param_next_idx
@@ -1770,6 +2346,11 @@ class Bridge:
         if prior is not None:
             # The first set is answered, and its value remembered so its echo
             # reads as stale rather than as the vehicle refusing the second.
+            # A second set of the same name used to overwrite the first job
+            # silently: its client never got an answer, and the FIRST value's
+            # echo, arriving next, "rejected" the second set. The first is
+            # answered now, and its value is remembered so its echo is
+            # recognised as stale rather than as the vehicle refusing.
             self._report_param_ack(prior, ok=False, text="superseded by a newer set")
             job["stale"] = prior.get("stale", []) + [prior["value"]]
         self._param_set_pending[job["name"]] = job
@@ -1967,6 +2548,24 @@ class Bridge:
         at[msg_id], tries[msg_id] = now, n + 1
         return True
 
+    # Ask the vehicle to stream a message, with a backoff that matters.
+    #
+    # The caller re-asks on every heartbeat for anything it has not seen, and
+    # this was throttled to once a second per message with no backoff and no
+    # end. That is fine when the stream eventually arrives, which is what the
+    # stand-in autopilot always did. Real PX4 ACCEPTS the request and then
+    # sends nothing, forever, whenever the vehicle has no such data -- no
+    # airspeed sensor means no WIND_COV, no configured actuators means no
+    # ACTUATOR_OUTPUT_STATUS, no active setpoint means no POSITION_TARGET.
+    # MEASURED against real PX4: 66 COMMAND_ACKs in 25 s, all ACCEPTED, for
+    # three streams that never came.
+    #
+    # On a 57600 radio that standing conversation costs 135 B/s up and 66 B/s
+    # down -- 5.8% of a half-duplex link's air time, permanently, to re-ask a
+    # question that was answered the first time. Backing off to a minute
+    # makes it 1/60th of that while still recovering from a genuinely lost
+    # request. The watermarks reset on a link reopen and on a vehicle lock,
+    # so a reboot or a swapped radio starts asking promptly again.
     def _request_message(self, conn: Any, tsys: int, tcomp: int, msg_id: int,
                          hz_max: float = REQUEST_HZ_MAX) -> None:
         """Ask the vehicle to stream a message, at a rate from the link budget
@@ -1977,6 +2576,18 @@ class Bridge:
         conn.mav.command_long_send(tsys, tcomp, M.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
                                    msg_id, int(1e6 / hz), 0, 0, 0, 0, 0)
 
+    # Ask the vehicle to stop sending a message gs never reads.
+    #
+    # Triggered by RECEIVING one, which makes it self-limiting and
+    # self-healing: if PX4 honours the request the message stops arriving and
+    # we stop asking, and if the vehicle reboots onto its defaults the next
+    # one that arrives asks again. Backs off the same way _request_message
+    # does, so a firmware that ignores the request costs a message a minute
+    # rather than one per arrival.
+    #
+    # The flight log loses these messages, which is the real cost. PX4's own
+    # onboard ulog keeps far more than this ever would, and on the radio link
+    # this is written for they would not have been sent at all.
     def _trim_stream(self, conn: Any, t: str) -> None:
         """Ask the vehicle to stop sending a message gs never reads. Triggered
         by RECEIVING one, so it stops when honoured and resumes after a reboot."""
@@ -2022,6 +2633,14 @@ class Bridge:
             self._req_tries.pop(_REQUESTED_IDS.get(t, -1), None)
         # State first, under the lock; the protocol state machines and every
         # send after it: a serial write can block, and the 25 Hz tick takes this lock.
+        # The lock guards `latest` and nothing else. It deliberately does NOT span
+        # a MAVLink transmit: on the hub the link is a serial port, and a write
+        # that blocks while the radio's buffer drains would hold this lock for
+        # hundreds of ms. The 25 Hz WS broadcast takes the same lock, so the
+        # asyncio loop -- and with it every client's ping -- stalls behind a radio
+        # write. MEASURED: one 150 ms blocking write stalled the broadcast tick
+        # 458 ms, and a saturated 57600 link queues far longer than that. State
+        # first, under the lock; protocol state machines and all I/O after it.
         with self._lock:
             self.last_mav_at = now
             self._on_mav_state(now, t, msg)
@@ -2029,6 +2648,18 @@ class Bridge:
             self._say_pack_events()
         self._on_mav_protocol(conn, now, t, msg)
 
+    # Fold the vehicle's uptime clock forward. Returns False if this frame
+    # is a reordered straggler the caller should ignore.
+    #
+    # Lifted out of the GLOBAL_POSITION_INT handler without changing a line of
+    # its reasoning, because that was the ONLY message feeding it -- and real
+    # PX4 does not always send it. MEASURED against the firmware with no
+    # position estimate: 22 SYSTEM_TIME and ZERO GLOBAL_POSITION_INT in 25
+    # seconds. A vehicle on the bench, indoors, on a HITL rig, or simply
+    # before GPS lock therefore had NO reboot detection at all -- and a reboot
+    # is the event that invalidates every cached parameter, which is the whole
+    # reason gs announces it. SYSTEM_TIME carries the same clock at 1 Hz and
+    # PX4 sends it unconditionally, so it feeds this too.
     def _note_boot_ms(self, boot: int) -> bool:
         """Fold the vehicle's uptime clock forward (GLOBAL_POSITION_INT and
         SYSTEM_TIME carry it). False for a reordered straggler the caller
@@ -2043,6 +2674,11 @@ class Bridge:
                           f"({last} -> {boot} ms); not a reboot")
                 else:
                     rebooted = True
+                # Only just booted: ACCEPT the frame and resync, without
+                # declaring a reboot. Dropping it instead was the first
+                # version of this guard, and it reintroduced the H24
+                # freeze -- every post-jump frame dropped, the watermark
+                # never advancing, the position stuck forever.
                 self._boot_suspect = None
             elif last < BOOT_REBOOT_MIN_UPTIME_MS:
                 self._boot_suspect = None   # only just booted: accept and resync, declare nothing
@@ -2087,9 +2723,31 @@ class Bridge:
         L["lat"] = msg.lat / 1e7
         L["lon"] = msg.lon / 1e7
         L["alt"] = msg.alt / 1000.0             # MSL
+        # Height above HOME, which is a different number from `alt` and the
+        # one the mission protocol actually speaks.
+        #
+        # Mission items go up as MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, so a
+        # waypoint's z is metres above home -- but the console only ever had
+        # `alt` (MSL) to seed one from, so an altitude clicked on the globe
+        # meant MSL when placed and relative-to-home when PX4 flew it.
+        # Measured on this vehicle: alt 206.9 MSL against relativeAlt 97.8,
+        # so home is at 109 m and every waypoint authored from `alt` was
+        # 109 m TOO HIGH. It is also why a "landing" taken from the
+        # aircraft's own altitude ended up in the air rather than on ground.
+        #
+        # Exposing it lets the console author in the frame it uploads in,
+        # and lets it derive home's elevation (alt - relativeAlt) so the
+        # plan can still be DRAWN at the right height on an MSL globe.
         L["relativeAlt"] = msg.relative_alt / 1000.0    # above HOME: the frame mission items are in
         # The EKF's own NED velocity (cm/s): track and groundspeed from it are
         # exact, where differencing positions is noise-limited.
+        # EKF velocity in NED, cm/s on the wire. These were being thrown
+        # away, and the console was reconstructing a worse version of the
+        # same information by differencing consecutive positions — a 1.3 m
+        # baseline at 10 Hz against 1.5 m of GPS noise. This is the
+        # estimator's own output, derived from Doppler rather than position
+        # differences, so track and groundspeed below are exact rather than
+        # noise-limited.
         vn, ve, vd = msg.vx / 100.0, msg.vy / 100.0, msg.vz / 100.0
         L["vn"], L["ve"], L["vd"] = vn, ve, vd
         L["trackDeg"] = (math.degrees(math.atan2(ve, vn)) + 360.0) % 360.0
@@ -2121,9 +2779,18 @@ class Bridge:
     def _fold_battery(self, now: int, msg: Any) -> None:
         # One message per pack, each replacing its pack whole. `current` is
         # charge-positive (ws-contract.md); MAVLink's is the other way round.
+        # One message per pack (BATTERY_STATUS.id), each replacing its pack
+        # whole: PX4 reports a pack that went quiet with nothing measured, and
+        # it then leaves the bus's numbers. Packs in parallel are one bus: mean
+        # voltage, summed current, mean remaining. Taken last-writer-wins, two
+        # packs showed one pack's current and flipped between their voltages.
         mv = [v for v in (msg.voltages or []) if v != 65535]
         self._packs[getattr(msg, "id", 0)] = (
             sum(mv) / 1000.0 if mv else None,
+            # `current` is charge-positive (ws-contract.md), as the sim's
+            # feed and the BMS report it. MAVLink's current_battery is the
+            # other way round (positive = discharging), so it is negated:
+            # un-negated, "Net amps" flipped sign whenever the source changed.
             None if msg.current_battery == -1 else -msg.current_battery / 100.0,
             None if msg.battery_remaining == -1 else msg.battery_remaining,
             now)
@@ -2230,6 +2897,29 @@ class Bridge:
         "EKF_STATUS_REPORT": _fold_ekf, "ESTIMATOR_STATUS": _fold_ekf, "HEARTBEAT": _fold_heartbeat,
     }
 
+    # Reassemble PX4's chunked status messages.
+    #
+    # MAVLink 2 STATUSTEXT carries 50 characters. Anything longer is split
+    # across several messages sharing an `id`, numbered by `chunk_seq`, and
+    # the receiver is expected to join them. gs ignored both fields, so the
+    # most important messages the autopilot sends -- the long ones, which are
+    # the ones that explain a refusal -- reached the operator broken mid-word
+    # across two log lines. MEASURED against real PX4: declining to arm sends
+    # id=15 chunk_seq=0 "Arming denied: Resolve system health failures firs"
+    # and id=15 chunk_seq=1 "t". The stand-in autopilot only ever sent short
+    # strings, so five passes of testing could not see this.
+    #
+    # id == 0 means "not chunked" and is the common case, so it costs nothing.
+    #
+    # On a radio, chunks get lost and reordered, which decides the rest:
+    # - chunks are held by seq and joined in order, so a reordered pair is
+    #   still correct;
+    # - a run is flushed on its terminating chunk (a NUL, or short of the full
+    #   50 characters), which is how the sender marks the end;
+    # - and a run with a hole in it is flushed anyway once it goes quiet,
+    #   marked with an ellipsis. A dropped middle chunk must not swallow the
+    #   whole message: a partial refusal reason beats silence, as long as the
+    #   operator can see it is partial.
     def _on_statustext(self, msg: Any) -> None:
         """Reassemble PX4's chunked status messages: 50 bytes each, sharing an
         `id` and numbered by `chunk_seq`. Chunks are held by seq and joined in
@@ -2247,6 +2937,12 @@ class Bridge:
         if run is None or run["sev"] != sev:
             # The same id at another severity is a different message: flush,
             # never splice. Another id is left alone: runs interleave.
+            # A run under this id whose SEVERITY changed is a different message
+            # reusing the id, so flush rather than splice two messages together.
+            # A different id is left alone: ids exist so concurrent runs can
+            # interleave, and flushing one because another began would truncate
+            # a message that was only interleaved. Abandoned runs are the
+            # timeout's job.
             if run is not None:
                 self._flush_text_run(sid)
             run = self._text_runs[sid] = {"sev": sev, "chunks": {}, "at": _mono_ms(), "last": None}
@@ -2288,6 +2984,14 @@ class Bridge:
             self._said_once.add(key)
             self._notes.append((severity, text + " Said once."))
 
+    # The bus's three numbers from the batteries PX4 is reporting now.
+    # Called with the lock held, on every BATTERY_STATUS and every drop.
+    #
+    # Real packs are the bus: mean voltage, summed current, mean remaining.
+    # Once this vehicle has reported a real pack the source is "packs" and
+    # does not go back, whatever goes quiet: with no real pack measuring, the
+    # three are blank and gs says so. PX4's battery instance 0 is shown only
+    # on a vehicle that has never reported a real pack.
     def _battery_bus(self) -> None:
         """The bus's three numbers from the batteries PX4 is reporting now
         (lock held). Real packs are the bus: mean voltage, summed current, mean
@@ -2374,11 +3078,19 @@ class Bridge:
             self._reboot_pending = None
         if t in _TRIMMABLE:
             self._trim_stream(conn, t)
+            # Before MISSION_COUNT, or past it: not an item of this
+            # transfer. Stored, it filled a slot so `len >= count`
+            # declared a readback complete with a real item missing --
+            # the console showing a plan the vehicle does not hold.
             return
         if t in _ADDRESSED and not addressed_to_gs(msg):
             # PX4 answering another sender on our link. Its mission transfer is
             # not ours to join, but PX4 has one transfer slot, and an upload it
             # accepts changes the plan gs told the consoles about.
+            # PX4 answering another sender on our link; see _ADDRESSED. Its
+            # mission transfer is not ours to join, but it is worth knowing
+            # about: PX4 serves one at a time, and an upload it accepts from
+            # another station changes the plan gs told the consoles about.
             if t in _MISSION_PROTOCOL:
                 self._foreign_mission_at = now
                 if (t == "MISSION_ACK" and msg.type == 0
@@ -2396,6 +3108,11 @@ class Bridge:
     def _on_event(self, conn: Any, now: int, msg: Any) -> None:
         """An EVENT (410, which this dialect cannot name): decoded against the
         firmware's metadata it is the reason a STATUSTEXT may never have carried."""
+        # An EVENT, which this dialect cannot name. Decoded against the
+        # firmware's metadata it is the sentence the STATUSTEXT would have
+        # carried -- and sometimes did not: PX4 dropped "Mission rejected:
+        # Landing waypoint/pattern required" on the way to the link while
+        # this arrived intact. See events.py.
         if self._events is None:
             self._events_missed += 1
             if self._events_missed == 1:
@@ -2414,6 +3131,17 @@ class Bridge:
             self._param_batch_at = now
         value = param_decode(msg.param_value, msg.param_type)
         if name in OUTPUT_MAP_PARAMS:
+            # PX4 omits ACTUATOR_OUTPUT_STATUS / WIND_COV / POSITION_TARGET on
+            # the GCS link by default; ask for them, and keep asking while they
+            # are not ARRIVING. This used to gate on "have we ever seen one?"
+            # (`latest["aileron"] is not None`), which is satisfied forever by
+            # a value from a vehicle that no longer exists. MEASURED on the
+            # live JSBSim rig: actuators arrived at ~1350/min for ten minutes,
+            # PX4 restarted, the stream stopped dead, and gs sent not one
+            # re-request for the next seventeen minutes -- the chip read
+            # "stale" with no way back short of restarting gs. A reboot resets
+            # the request backoff, but the gate was never consulted again.
+            # Age is the only honest gate: it is also what the console shows.
             with self._lock:
                 self._outmap[name] = value
         # The TYPE is remembered (never the value: a reboot invalidates that).
@@ -2450,6 +3178,10 @@ class Bridge:
         # A command that needed a retry is owed one ACK per extra send. The
         # first resolves it; the rest are echoes, and an echo of a retried ARM
         # must not resolve the DISARM sent next (both are 400).
+        # (Another sender's ACK never gets here: see _ADDRESSED.)
+        # A command that needed a retry is owed one ACK per extra send. The
+        # first ACK resolves it; the rest are echoes, and an echo of a
+        # retried ARM must not resolve the DISARM sent next (both are 400).
         echo = self._ack_echoes.get(msg.command)
         if echo is not None:
             if now > echo["until"] or echo["n"] <= 0:
@@ -2458,6 +3190,12 @@ class Bridge:
                 echo["n"] -= 1
                 # If the echo was never coming, this was the reply to a command
                 # in flight now: counted against it, so its retry owes none.
+                # If the echo was never coming (the first SEND was lost,
+                # not its ACK), this was the genuine reply to a command in
+                # flight now. Count it against that command, so its retry
+                # does not file an owed echo of its own: left uncounted,
+                # every later command of this number lost its first ACK
+                # the same way, went out twice and took a retry period.
                 for e in self._pending.values():
                     if e["mav_cmd"] == msg.command and e["tries"] > 0:
                         e["swallowed"] = e.get("swallowed", 0) + 1
@@ -2663,6 +3401,10 @@ class Bridge:
             try:
                 # Recorded before parsing, whatever it is: on a feed-only rig
                 # this is the whole flight, malformed frames included.
+                # Recorded BEFORE parsing, and whatever it is: on a flightdyn-only
+                # rig this feed is the entire flight, and a feed sending malformed
+                # frames is a thing somebody will need to see rather than a thing to
+                # discard quietly. See FlightLog.write_json.
                 if self.flight_log is not None:
                     self.flight_log.write_json(data)
                 obj = json.loads(data.decode("utf-8"))
@@ -2680,6 +3422,11 @@ class Bridge:
         if self.json_errors == 1:
             print(f"[gs] {what}; dropping it and carrying on (said once)")
 
+    # Fold one JSON feed frame into `latest`: the keys the feed owns
+    # (FEED_KEYS), checked, and nothing else.
+    #
+    # Lifted out of the socket loop so that replaying a recorded flight uses
+    # exactly this rule rather than a second copy that would drift from it.
     def _apply_json(self, obj: dict[str, Any]) -> None:
         """Fold one feed frame into `latest`: the keys the feed owns, checked,
         and nothing else. A frame with nothing believable in it is not
@@ -2717,6 +3464,11 @@ class Bridge:
         if named:
             self._record("source", text="batterySource None -> feed")
 
+    # A snapshot of what this daemon currently believes.
+    #
+    # Deliberately derived, not accumulated: nothing here is a counter kept
+    # for the sake of this message, so asking costs nothing and the answer
+    # cannot drift from the behaviour it describes.
     def status(self) -> dict[str, Any]:
         """What this daemon currently believes. Derived, not accumulated: the
         answer cannot drift from the behaviour it describes."""
@@ -2763,6 +3515,10 @@ class Bridge:
             "watchdogStalls": self.watchdog.stalls,
             "broadcastErrors": self.broadcast_errors,
             "jsonHost": self.json_host,
+            # Nonzero means something is sending this hub values it cannot
+            # use -- a sim with a changed contract, or an unauthenticated
+            # sender on the flight line. Worth seeing rather than silently
+            # dropping. See json_value_ok.
             "jsonRejected": self.json_rejected,
             "pendingCommands": len(self._pending),
             "pendingParamSets": len(self._param_set_pending),
@@ -2771,6 +3527,11 @@ class Bridge:
             "missionOp": ({"op": self._mission["op"], "plane": self._mission["rtype"]}
                           if self._mission else None),
             # What gs survived quietly: working, and telling you something.
+            # --- things that went wrong quietly ---------------------------
+            # Both of these are survivable by design, which is exactly why they
+            # need surfacing: a daemon that reopened the link forty times, or
+            # swallowed a hundred handler exceptions, is working and is also
+            # telling you something.
             "linkReopens": self.link_reopens,
             "handlerErrors": self.handler_errors,
             "upMs": mono - _MONO_ORIGIN_MS,
@@ -2832,6 +3593,10 @@ class Bridge:
         return None, now
 
     async def _on_ws_message(self, ws: Any, raw: Any) -> None:
+        # A stream rate is a command now, so it arrives here rather
+        # than on the legacy `{type:"stream"}` path -- and the link
+        # budget has to apply to both spellings, or the cap is only
+        # a suggestion to whichever client asks the old way.
         try:
             msg = json.loads(raw)
         except Exception:
@@ -2964,6 +3729,17 @@ class Bridge:
             await self._on_script_message(ws, mtype, rid, msg, commander)
 
         elif mtype == "status":         # read-only, open to any client: what did gs decide?
+            # Ask the daemon what it thinks. Read-only, open to any client, and
+            # it allocates nothing: every field below is state gs already keeps.
+            #
+            # This exists for the field. When something is wrong during a
+            # day-in-the-life run -- commands timing out, a stream missing, the
+            # wrong rates on a radio -- the question is always "what did gs
+            # decide?", and there was no way to ask. The answers that matter are
+            # the ones gs INFERRED rather than was told: which transport it
+            # found, what budget it derived from it, which vehicle it locked
+            # onto, and whether it has been quietly reopening the link or
+            # swallowing handler exceptions.
             await self._send(ws, self.status())
 
         elif mtype == "param_refresh":
@@ -2978,6 +3754,11 @@ class Bridge:
             self._param_queue.put({"kind": "refresh"})
 
         elif mtype in _PLAN_PLANES and mtype.endswith("_pull"):
+            # Read the current plan; still open to any client, because the
+            # result is broadcast to all and a viewer seeing the real plan is
+            # the point. Rate-limited for non-commanders: see
+            # PLAN_PULL_COOLDOWN_MS for what an unthrottled loop did to the
+            # operator's own uploads.
             plane = _PLAN_PLANES[mtype]
             wait_s, self._plan_pull_opened_at = self._viewer_wait(
                 ws, self._plan_pull_opened_at, PLAN_PULL_COOLDOWN_MS)
@@ -3121,6 +3902,11 @@ class Bridge:
     def _practice_message(self) -> dict[str, Any]:
         return self.practice.message(_mono_ms(), _MONO_ORIGIN_MS)
 
+    # The drill is blind. The commander sets the faults up and fires them; the
+    # rest of the crew is told that a practice session is on and where everyone
+    # stands, but not what was planted or when. They are there to find the fault
+    # from the aircraft, the way they would have to in the air. The public relay
+    # is crew too.
     @staticmethod
     def _crew_view(msg: dict[str, Any]) -> dict[str, Any]:
         """The drill is blind: the crew is told a session is on and where
@@ -3440,6 +4226,10 @@ class Bridge:
             self.relay.offer(crew_payload, "telemetry")
         if state != self._last_link_state:
             # In the daemon's own log too: it is what `commandant logs` shows.
+            # Say it in the daemon's own log too. When the PX4 container
+            # went away under a live run, every console was told and gs's
+            # log recorded nothing -- so the operator reading the daemon
+            # (the thing `commandant logs` shows) had no line to find.
             print(f"[gs] link {self._last_link_state} -> {state}"
                   + ("" if state == "alive" or age is None else f" (no vehicle data for {age / 1000:.0f}s)"))
             # lastMsgMs is a wall-clock figure: convert the monotonic watermark back.
@@ -3450,6 +4240,11 @@ class Bridge:
                 self.relay.offer(link, "link")
         self._last_link_state = state   # tracked with no clients too, so the next connect is correct
 
+    # Serve a recorded flight to the console instead of a live link.
+    #
+    # No MAVLink or JSON socket is opened at all: there is nothing to talk to,
+    # and a replay that bound the live ports would collide with the daemon
+    # actually flying the aircraft.
     def run_replay(self, path: str, speed: float = 1.0, loop: bool = False) -> None:
         """Serve a recorded flight instead of a live link. No MAVLink or JSON
         socket is opened, and nothing is recorded: that would be our own echo."""

@@ -11,7 +11,7 @@ The run ends where the vehicle's does: a reboot (every SITL run starts a new
 PX4; the HITL rig reboots the board) clears it, so a new run never inherits
 the last one's track.
 
-Thinned the way the console thins its own trail (console src/stores/aircraft.store.ts
+Thinned the way the console thins its own trail (console src/link/aircraft.store.ts
 -- TRAIL_MIN_STEP_M, TRAIL_JUMP_M, TRAIL_MAX, HISTORY_INTERVAL_MS, HISTORY_MAX),
 so a replayed track and a live one are the same polyline. Those numbers are
 the console's; they are restated here because the two packages share no code.

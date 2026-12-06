@@ -10,7 +10,7 @@ never own arm/disarm or a mission upload.
 
 Wire contract: [`../../docs/ws-contract.md`](../../docs/ws-contract.md).
 Roadmap: [`../../docs/roadmap.md`](../../docs/roadmap.md).
-Why each constant and rule is what it is: [`../../docs/gs-notes.md`](../../docs/gs-notes.md).
+Why each constant and rule is what it is: the comment above it in the source.
 
 ## Run
 

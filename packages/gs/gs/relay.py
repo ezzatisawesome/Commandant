@@ -13,6 +13,23 @@ telemetry (a dropped frame is irrelevant, the next supersedes it) plus a bounded
 queue for sparse events (statustext, mission/fence readbacks).
 """
 
+# --- notes kept from docs/gs-notes.md: the module as first written, and lines since rewritten (each under
+# the line it was filed on) ---
+# [module]
+# Outbound publisher: push this hub's telemetry to the public relay.
+#
+# Strictly one-way. The hub dials out, writes, and never reads a reply, so there
+# is no inbound path from the internet to the aircraft even if the relay were
+# hostile or compromised. Command authority stays on the hub's own WiFi.
+#
+# Enabled with `python -m gs --relay wss://commandant.guppi.com/publish
+# --relay-token …`; absent those flags the daemon behaves exactly as before.
+#
+# Two things it must never do: block the 25 Hz broadcast loop, or grow without
+# bound while the uplink is down. Both are handled by a latest-wins slot for
+# telemetry (a dropped frame is irrelevant, the next supersedes it) plus a bounded
+# queue for sparse events (statustext, mission/fence readbacks).
+
 from __future__ import annotations
 
 import asyncio
@@ -37,6 +54,12 @@ EVENT_QUEUE_MAX = 256
 # hotspot that is how a healthy socket reads as "keepalive ping timeout". Two
 # frames' worth: a backlog that size means the link is not keeping up, and the
 # next tick carries newer data anyway.
+# Unsent bytes in the uplink's socket buffer past which a telemetry frame is
+# held back. Latest-wins stopped OUR queue growing, but every frame ws.send()
+# accepted still sat in the transport ahead of the keepalive ping; on a field
+# hotspot that is how a healthy socket reads as "keepalive ping timeout". Two
+# frames' worth: a backlog that size means the link is not keeping up, and the
+# next tick carries newer data anyway.
 TELEMETRY_BACKLOG_BYTES = 4 * 1024
 
 RECONNECT_MIN_S = 1.0
@@ -44,6 +67,13 @@ RECONNECT_MAX_S = 30.0
 
 # Kinds that are state (latest-wins, rate-limited) rather than events.
 _STATE_KINDS = ("telemetry",)
+# Message types the relay retains for late joiners (relay/server.py RETAINED,
+# less `telemetry`, which is resent at 5 Hz anyway, and `flight`, sent on every
+# connect). The relay DROPS its retained state when the publisher disconnects
+# and sets `link` to "lost"; gs sends `link` only on a state change and a plan
+# only on a readback. So after the first uplink drop -- every few minutes on
+# thror, see gs.log -- viewers read "lost" over live telemetry and a new viewer
+# never got the mission or the fence. The newest of each is resent on connect.
 # Message types the relay retains for late joiners (relay/server.py RETAINED,
 # less `telemetry`, which is resent at 5 Hz anyway, and `flight`, sent on every
 # connect). The relay DROPS its retained state when the publisher disconnects
@@ -67,6 +97,12 @@ class RelayPublisher:
         self.token = token
         self.min_interval = 1.0 / hz if hz > 0 else 0.0
         self.flight_id = flight_id
+        # Captured ONCE, at construction, not per connection. The `flight`
+        # message is re-announced on every reconnect and the relay RETAINS it
+        # for late joiners, so stamping it at connect time meant a field hotspot
+        # that drops every few minutes kept moving the flight's start forward:
+        # a viewer opening the page three hours in was told the flight began
+        # seconds ago, and any elapsed time derived from it was wrong.
         # Captured ONCE, at construction, not per connection. The `flight`
         # message is re-announced on every reconnect and the relay RETAINS it
         # for late joiners, so stamping it at connect time meant a field hotspot

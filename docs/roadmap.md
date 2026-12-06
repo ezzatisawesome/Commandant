@@ -470,16 +470,9 @@ pre-parsing: 4.2 s to the first frame on a 470k-record flight, was 301 s.
 
 ## Key files
 
-UI paths are under `packages/console/`; the daemon lives in `packages/gs/`.
+Where things live is the README's Layout. Beyond it:
 
 | Concern | File |
 |---|---|
-| The daemon (replaced the RX-only bridge that lived in Next) | `packages/gs/gs/bridge.py` |
+| What gs and the console share (modes, commands, limits) | `packages/gs/gs/protocol.py` → `packages/console/src/link/protocol.gen.ts` |
 | Reuse: existing pymavlink link (arm/mode/takeoff/battery) | `../AircraftSim/packages/sim/src/aircraftsim/px4/mavlink_io.py` |
-| WS client → store (repoint at the daemon) | `src/link/telemetry.ts` |
-| Telemetry state | `src/link/aircraft.store.ts` |
-| Frame type | `src/types/app.d.ts` |
-| HUD / instruments | `src/scene/Hud.tsx` (geometry in `src/scene/hudGeometry.ts`), `TelemetryStrip.tsx`, `HealthStrip.tsx` |
-| Globe scene (waypoints go here) | `src/scene/Aircraft.tsx`, `src/scene/Globe.tsx` |
-| Airframe config (→ live param editor) | `src/app/api/airframe/route.ts` |
-| Ports / endpoints | `src/shell/envs.ts` |

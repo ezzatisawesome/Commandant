@@ -30,6 +30,40 @@ EVENTS. What went wrong, in words, is a third file: `<first tlog>.events.jsonl`,
 one per session (it does not rotate with the tlog). See write_event.
 """
 
+# --- notes kept from docs/gs-notes.md: the module as first written, and lines since rewritten (each under
+# the line it was filed on) ---
+# [module]
+# A replayable record of everything that crossed the link.
+#
+# gs decoded every frame and then dropped it. That makes a field anomaly
+# unreproducible: you cannot replay it, diff it against a good flight, or show
+# anyone what the radio actually carried -- only describe it from memory, which is
+# exactly what a debrief should not rest on.
+#
+# FORMAT. The standard telemetry log: each record is an 8-byte big-endian
+# microsecond timestamp followed by the raw MAVLink frame, concatenated with no
+# framing of its own (the frame's own length field is the framing). pymavlink,
+# MAVExplorer and QGroundControl all read this directly, so the log is useful
+# without anything from this repo -- which is the point. A custom format would
+# have been easier to write and useless on a laptop that does not have Commandant
+# checked out.
+#
+# CLOCKS. The hub is a Raspberry Pi with no RTC: its wall clock is wrong until
+# something tells it otherwise, and then it STEPS, possibly mid-flight. Timestamps
+# are therefore anchored once at startup and advanced by monotonic deltas, so a
+# step cannot make the log go backwards or open a hole in it. If the clock looked
+# unset when the log opened, the filename says so rather than implying a date
+# nobody should trust.
+#
+# BLOCKING. Writes happen on their own thread behind a bounded queue. An SD card
+# flush can block for tens of milliseconds, and the MAVLink receive loop is not a
+# place to discover that -- it is the thread that notices the aircraft. If the
+# queue fills, records are DROPPED and counted: losing part of the log is a bad
+# day, and blocking the link to avoid it would be a worse one.
+#
+# EVENTS. What went wrong, in words, is a third file: `<first tlog>.events.jsonl`,
+# one per session (it does not rotate with the tlog). See write_event.
+
 from __future__ import annotations
 
 import collections
@@ -49,19 +83,52 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 # over USB, and pruning deleted the start of the run being flown): up to
 # LOG_DISK_SHARE of the filesystem, always leaving DISK_RESERVE_BYTES free.
 # `max_total_bytes` (gs --log-max-mb) pins a fixed cap instead.
+# Total across all files, by default sized from the disk rather than fixed.
+#
+# It was a fixed 512 MiB, said to be "days of flying". It was not: a 57600
+# radio carries ~12 MB/hour, so ~42 h, and HITL over USB MEASURED on thror ~31
+# kB/s -- ~112 MB/hour, 4.6 h -- while HITL runs and flights last days. Pruning
+# then deleted the start of the run being flown. So the logs may take up to
+# LOG_DISK_SHARE of the filesystem, and always leave DISK_RESERVE_BYTES free,
+# whichever is smaller: a full card is still a daemon that cannot write
+# anything, including the logs that would explain why. `max_total_bytes` (or
+# gs --log-max-mb) pins a fixed cap instead.
 LOG_DISK_SHARE = 0.5
 DISK_RESERVE_BYTES = 1024 * 1024 * 1024
 # Messages logged at most this often, by MAVLink id. HIL_ACTUATOR_CONTROLS (93)
 # is 190 Hz and over half of HITL's log bytes. --log-full-rate keeps all.
+# Messages logged at most this often, by MAVLink id. HIL_ACTUATOR_CONTROLS (93)
+# is PX4's output to the simulator: 190 Hz MEASURED on thror, over half of
+# HITL's log bytes, and a record of commands that also reach the console as
+# telemetry. 10 Hz keeps the shape of every manoeuvre. --log-full-rate keeps all.
 LOG_RATE_CAPS_HZ = {93: 10.0}
 # Bounded so a stalled disk cannot grow it without limit. At 100 Hz of traffic
 # this is ~80 seconds of slack, far more than any plausible flush.
 QUEUE_MAX = 8192
 # flush() reaches the OS page cache: it protects against gs DYING, not power loss.
+# Two different timers, because they buy two different things and conflating
+# them is how the first version of this file justified the wrong one.
+#
+# flush() moves our userspace buffer into the OS page cache. It does NOT reach
+# the card, so it protects against gs DYING -- kill -9, OOM, a systemd restart,
+# an unhandled crash -- and not against power loss. At a 57600 radio's ~3.5 kB/s
+# the 64 kB buffer holds ~18 seconds of flight, which is how much a crash would
+# otherwise take with it. It also makes the file readable while gs is running.
 FLUSH_INTERVAL_S = 1.0
 # fsync() reaches the device, and bounds what a battery coming off loses. It runs
 # on the writer thread, so a slow one shows as queue depth, never a stalled link.
 # 0 leaves durability to the filesystem. Its cost on a Pi SD card is NOT MEASURED.
+# fsync() is the one that reaches the device, and it is the only thing that
+# survives the battery coming off -- which is the flight you most want the log
+# from. It costs real write amplification on an SD card, so it runs on a much
+# longer timer and bounds loss to that interval rather than eliminating it.
+# A filesystem's own commit (ext4 defaults to 5 s) already bounds this; doing it
+# here makes the bound ours rather than a mount option nobody checked. Set to 0
+# to leave durability entirely to the filesystem.
+#
+# NOT MEASURED ON A REAL PI SD CARD: the cost here is reasoned, not timed. It
+# runs on the writer thread behind the queue, so a slow fsync shows up as queue
+# depth and then as `dropped`, never as a stalled link.
 FSYNC_INTERVAL_S = 10.0
 # Below this the wall clock has obviously never been set (2020-01-01).
 CLOCK_SANE_EPOCH = 1_577_836_800
@@ -155,6 +222,20 @@ class FlightLog:
         except queue.Full:
             self.dropped += 1
 
+    # Queue one JSON telemetry datagram, for the sidecar.
+    #
+    # The MAVLink log could not hold these: they are not MAVLink frames, and
+    # inventing a message id to smuggle them into a .tlog would break every
+    # reader that makes the log worth writing. They go to a JSON Lines file
+    # beside it, sharing its basename so a reader can pair them.
+    #
+    # This path carries what MAVLink has no carrier for -- the solar and power
+    # model, the sim's modelled wind -- and on a flightdyn-only rig it carries
+    # the whole flight. A log that omitted it would be missing its own data
+    # source on exactly the runs it was written for.
+    #
+    # The raw datagram is kept even when it is not valid JSON, because a feed
+    # sending malformed frames is a thing somebody will need to see.
     def write_json(self, datagram: bytes | bytearray | None) -> None:
         """Queue one JSON telemetry datagram for the .jsonl sidecar beside the
         tlog (not a MAVLink frame, so not in it). Kept raw even when it is not
@@ -166,6 +247,23 @@ class FlightLog:
         except queue.Full:
             self.dropped += 1
 
+    # Append one line to the session's event log, and flush it now.
+    #
+    # The record an operator reviews after a flight: every pack event, every
+    # status text, every refused request, and the session's own facts (the
+    # declared endpoint, the vehicle locked onto). One JSON object per line:
+    # `t` (wall-clock ms), `time` (the same, ISO UTC), `tUs` (this log's
+    # anchored clock, to line a line up against the .tlog), `kind`, then the
+    # event's own fields.
+    #
+    # Written on the caller's thread and fsynced per line, unlike the frames:
+    # these are a few lines a minute, and the last ones before gs or the hub's
+    # power dies are the ones wanted, so they must not be sitting in a queue,
+    # a buffer or the page cache (flush alone stops at the page cache: see
+    # FSYNC_INTERVAL_S). A failure stops the event log and is kept in
+    # `events_error`, which the bridge tells every console once. The
+    # wall clock is read fresh (CLOCKS): on a hub whose clock steps mid-flight
+    # `t` steps with it and `tUs` does not.
     def write_event(self, kind: str, **fields) -> None:
         """Queue one line for the session's event log: what an operator reviews
         after a flight. One JSON object per line: `t` (wall-clock ms), `time`
@@ -281,6 +379,16 @@ class FlightLog:
             fh.close()
 
     # --- the writer thread's half -----------------------------------------
+    # Both open handles, on the FLUSH_INTERVAL_S timer.
+    #
+    # The sidecar used to be flushed only from _sync(), which returns at the
+    # top when fsync is off, so its flush bound was the 10 s fsync interval at
+    # best and never at all with fsync_interval_s=0. MEASURED: 200 records
+    # written with fsync off left the .jsonl at 0 bytes on disk after 3
+    # seconds -- a kill -9, an OOM or a systemd restart took the entire flight
+    # with it, and nothing could read the file while gs was running. That is
+    # precisely what the 1 s flush exists to bound (see FLUSH_INTERVAL_S), and
+    # it has to bound it for both halves of the log, not just the tlog.
     def _flush(self) -> None:
         """Both open handles, on the FLUSH_INTERVAL_S timer: the sidecar too."""
         if self._jfh is not None:
@@ -288,6 +396,16 @@ class FlightLog:
         if self._fh is not None:
             self._safely(self._fh.flush)
 
+    # The size of the larger half of the current pair.
+    #
+    # Rotation was gated on the tlog's position alone, and the json branch of
+    # the writer loop returned before reaching the check. On a flightdyn-only
+    # rig -- the case write_json's docstring calls out, where the sidecar
+    # "carries the whole flight" -- the tlog position stays 0 forever, so
+    # nothing ever rotated and _prune() (which only runs from _open_file)
+    # never ran either. MEASURED with max_file_bytes=4096: 0 rotations and a
+    # 270,890-byte sidecar, 66x over the cap, on the way to the full card
+    # MAX_FILE_BYTES exists to prevent.
     def _file_bytes(self) -> int:
         """The size of the larger half of the current pair: on a feed-only rig
         the tlog stays empty and the sidecar is what must rotate."""
@@ -389,6 +507,11 @@ class FlightLog:
         # mode, and left one file growing past the cap that could never be
         # pruned (the live file is never deleted) -- the full-card failure the
         # cap exists to prevent, reached by way of the code meant to prevent it.
+        # Second resolution is not enough on a fast link: two rotations inside
+        # one second produced the SAME name, reopened the same file in append
+        # mode, and left one file growing past the cap that could never be
+        # pruned (the live file is never deleted) -- the full-card failure the
+        # cap exists to prevent, reached by way of the code meant to prevent it.
         candidate = self.dir / f"{name}.tlog"
         n = 1
         while candidate.exists():
@@ -468,6 +591,10 @@ class FlightLog:
             fn(*args)
             return True
         except Exception as exc:
+            # Not only OSError: a ValueError from a handle closed under a
+            # rotation killed the writer thread outright, after which the
+            # queue filled and counted drops while status() still said
+            # "enabled" -- a log quietly not being written.
             # Not only OSError: a ValueError from a handle closed under a
             # rotation killed the writer thread outright, after which the
             # queue filled and counted drops while status() still said
