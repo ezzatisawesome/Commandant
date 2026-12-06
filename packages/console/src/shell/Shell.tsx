@@ -10,7 +10,7 @@ import { Saira_Condensed } from "next/font/google";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { IS_VIEW } from "@/lib/envs";
 import { telemetryClient } from "@/services/telemetry";
-import { startConsoleSession } from "@/services/consoleSession";
+import { startConsoleSession, takeCommand } from "@/services/consoleSession";
 import { $commander, $gsReachable, $linkState } from "@/stores/link.store";
 import { TelemetryStrip } from "@/components/flight/TelemetryStrip";
 import Alerts from "@/components/flight/Alerts";
@@ -52,7 +52,7 @@ function Claim() {
 	return (
 		<button
 			disabled={!reachable || asking}
-			onClick={() => { setAsking(true); void telemetryClient.takeCommand().catch(() => false).finally(() => setAsking(false)); }}
+			onClick={() => { setAsking(true); void takeCommand().finally(() => setAsking(false)); }}
 			className="rounded border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-400/10 disabled:opacity-40"
 			title={commander === false ? "Another console holds command: ask gs to hand it to this one" : "Ask gs for command authority"}
 		>
@@ -61,11 +61,27 @@ function Claim() {
 	);
 }
 
+/** Publish an element's height (or bottom edge) as a CSS variable, for pages that lay out around the chrome. */
+function useCssSize(el: HTMLElement | null, name: string, bottomEdge = false) {
+	useEffect(() => {
+		if (!el) return;
+		const set = () => document.documentElement.style.setProperty(name,
+			`${bottomEdge ? Math.ceil(el.getBoundingClientRect().bottom) : el.offsetHeight}px`);
+		const ro = new ResizeObserver(set);
+		ro.observe(el);
+		set();
+		return () => ro.disconnect();
+	}, [el, name, bottomEdge]);
+}
+
 function TopBar() {
 	const path = usePathname();
 	const link = LINK[useStore($linkState)];
+	const [el, setEl] = useState<HTMLDivElement | null>(null);
+	// Pages that are not the globe start below the bar, which wraps to two lines on a phone.
+	useCssSize(el, "--bar-h", true);
 	return (
-		<div className="cmd-inset-top cmd-inset-left pointer-events-none fixed left-4 top-4 z-50 flex flex-wrap items-center gap-x-3 gap-y-1">
+		<div ref={setEl} className="cmd-inset-top cmd-inset-left pointer-events-none fixed left-4 top-4 z-50 flex flex-wrap items-center gap-x-3 gap-y-1">
 			<span className="flex items-center gap-2">
 				<Shield className="h-[22px] w-[22px] text-white" />
 				<span className={`${saira.className} text-lg font-semibold uppercase tracking-wide text-white`}>Commandant</span>
@@ -98,15 +114,9 @@ export default function Shell() {
 	}, []);
 
 	// Pages that are not the globe lay out between the bar and the strip: the strip's height, as a CSS variable.
-	useEffect(() => {
-		const el = document.querySelector<HTMLElement>("[data-telemetry-strip]");
-		if (!el) return;
-		const set = () => document.documentElement.style.setProperty("--strip-h", `${el.offsetHeight}px`);
-		const ro = new ResizeObserver(set);
-		ro.observe(el);
-		set();
-		return () => ro.disconnect();
-	}, []);
+	const [strip, setStrip] = useState<HTMLElement | null>(null);
+	useEffect(() => setStrip(document.querySelector<HTMLElement>("[data-telemetry-strip]")), []);
+	useCssSize(strip, "--strip-h");
 
 	return (
 		<>

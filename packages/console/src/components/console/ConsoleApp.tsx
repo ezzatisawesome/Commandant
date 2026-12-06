@@ -8,21 +8,12 @@ import { $gsReachable } from "@/stores/link.store";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ConsoleCommands } from "./ConsoleCommands";
 import { LogsPanel } from "./LogsPanel";
-import { ScriptsPanel } from "./ScriptsPanel";
-import styles from "./console.module.css";
 
-// Scripts on the left; to the right, Logs over Commands. The bar, the strip and the connection are the shell's.
+// The terminal page, full width between the shell's bar and its telemetry strip: Logs over Commands. The bar,
+// the strip, the claim and the connection are the shell's (shell/Shell.tsx).
 export default function ConsoleApp() {
 	const reachable = useStore($gsReachable);
 	const [endpoint, setEndpoint] = useState<string | null>(null);
-
-	// The page is black edge to edge: overscroll and the area behind the fixed root show the body.
-	useEffect(() => {
-		const body = document.body;
-		const was = body.style.background;
-		body.style.background = "#000";
-		return () => { body.style.background = was; };
-	}, []);
 
 	// What link gs was told to open, asked once per connection (a question for a person, never polled).
 	useEffect(() => {
@@ -31,14 +22,9 @@ export default function ConsoleApp() {
 	}, [reachable]);
 
 	return (
-		<div className={styles.root}>
-			<div className={styles.left}>
-				<ErrorBoundary name="Scripts"><ScriptsPanel /></ErrorBoundary>
-			</div>
-			<div className={styles.right}>
-				<ErrorBoundary name="Logs"><LogsPanel endpoint={endpoint} /></ErrorBoundary>
-				<ErrorBoundary name="Commands"><ConsoleCommands /></ErrorBoundary>
-			</div>
+		<div className="fixed inset-x-0 bottom-[var(--strip-h,0px)] top-[calc(var(--bar-h,56px)+0.5rem)] flex flex-col gap-2 overflow-hidden bg-neutral-950 px-3 pb-3 text-white">
+			<ErrorBoundary name="Logs"><LogsPanel endpoint={endpoint} /></ErrorBoundary>
+			<ErrorBoundary name="Commands"><ConsoleCommands /></ErrorBoundary>
 		</div>
 	);
 }

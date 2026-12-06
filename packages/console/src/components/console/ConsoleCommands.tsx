@@ -9,9 +9,9 @@ import { $params } from "@/stores/params.store";
 import { CONFIRM_TTL_MS, cancelConfirm, setName, submit } from "@/services/consoleSession";
 import { complete, describeAction } from "@/lib/console/parse";
 import { IS_VIEW } from "@/lib/envs";
-import { Line } from "./Line";
 import { useStickToBottom } from "./stick";
-import styles from "./console.module.css";
+import { BAR, CAPTION, Line, PANE, TITLE } from "./Line";
+import { ScriptsPanel } from "./ScriptsPanel";
 
 const RED_WORDS = new Set(["FORCE", "DISARM", "SEND", "MANUAL", "ALTCTL", "POSCTL", "ACRO", "STABILIZED"]);
 
@@ -28,6 +28,7 @@ export function ConsoleCommands() {
 	const [open, setOpen] = useState<string | null>(null);
 	const [hist, setHist] = useState<{ list: string[]; at: number } | null>(null);
 	const [naming, setNaming] = useState(false);
+	const [scriptsOpen, setScriptsOpen] = useState(false);
 	const list = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLInputElement>(null);
 	const listId = useId();
@@ -82,62 +83,69 @@ export function ConsoleCommands() {
 	}
 
 	const label = naming ? "name" : confirming ? "confirm" : readOnly ? "read-only" : (name || "you");
-	const labelColor = confirming ? "#ff6b6f" : readOnly || naming ? "#8a8a8a" : "#0091ff";
+	const labelTone = confirming ? "text-red-400" : readOnly || naming ? "text-white/45" : "text-sky-400";
 	const placeholder = naming ? "what other consoles call this one (Enter saves, Esc cancels)"
 		: confirming ? `type ${confirming.word} and press Enter · Esc cancels`
 		: IS_VIEW ? "read-only view: commanding happens on the hub · help, ? dry runs and param get still work"
 		: readOnly ? "read-only: another console has command · help, ? dry runs and param get still work"
 		: "type a command · run <script> · fault <…> · ↑ history · Tab completes";
+	const scriptWaiting = run?.state === "running" || run?.state === "confirm";
 
 	return (
-		<section aria-label="Commands" className={`${styles.pane} ${styles.cmdPane}`}>
-			<div className={styles.bar}>
-				<span className={styles.title} style={{ flex: 1 }}>Commands</span>
-				<span className={styles.caption}>Yours, other consoles’ and scripts’, with PX4’s answer</span>
+		<section aria-label="Commands" className={`${PANE} relative h-[45%] min-h-[260px] overflow-visible`}>
+			<div className={BAR}>
+				<span className={TITLE}>Commands</span>
+				<span className={`${CAPTION} flex-1`}>Yours, other consoles’ and scripts’, with PX4’s answer</span>
+				<button type="button" aria-expanded={scriptsOpen} onClick={() => setScriptsOpen((o) => !o)}
+					className={`rounded border border-white/15 px-2 py-0.5 text-[11px] ${scriptsOpen ? "bg-white/15 text-white" : "text-white/60 hover:text-white"}`}>
+					Scripts{run ? ` · ${run.name}` : ""}{scriptWaiting ? " ●" : ""} {scriptsOpen ? "▴" : "▾"}
+				</button>
 			</div>
-			<div ref={list} className={styles.cmdList}>
+			{scriptsOpen ? <ScriptsPanel /> : null}
+			<div ref={list} className="min-h-0 flex-1 overflow-y-auto py-2 font-mono text-[12px] leading-[18px]">
 				{lines.length === 0 && !confirming ? (
-					<div className={styles.empty} style={{ margin: "24px auto" }}>
-						<div className={styles.emptyText}>{reachable ? "No commands yet. Type help for the verbs." : "gs isn't connected: commands will show here once it is."}</div>
-					</div>
+					<div className={`${CAPTION} my-6 text-center`}>{reachable ? "No commands yet. Type help for the verbs." : "gs isn't connected: commands will show here once it is."}</div>
 				) : lines.map((l) => <Line key={l.key} line={l} open={open === l.key} onToggle={toggle} />)}
 				{confirm ? (
-					<div className={`${styles.confirmRow} ${RED_WORDS.has(confirm.word) ? styles.confirmRed : ""}`} role="alert">
-						<span style={{ color: RED_WORDS.has(confirm.word) ? "#ff6b6f" : "#e6b400", fontWeight: 600 }}>{confirm.title}.</span>{" "}
-						<span className={styles.mono} style={{ color: "#b5b5b5" }}>{describeAction(confirm.action)}.</span>{" "}
+					<div role="alert" className={`mx-3 mb-1 mt-2 rounded px-3 py-2.5 font-sans text-[12px] text-white/80 sm:ml-[14rem] ${RED_WORDS.has(confirm.word) ? "bg-red-500/15" : "bg-yellow-400/10"}`}>
+						<span className={`font-semibold ${RED_WORDS.has(confirm.word) ? "text-red-400" : "text-yellow-400"}`}>{confirm.title}.</span>{" "}
+						<span className="font-mono text-white/60">{describeAction(confirm.action)}.</span>{" "}
 						{confirm.why} Type <b>{confirm.word}</b> and press Enter within {CONFIRM_TTL_MS / 1000} s. Esc cancels; nothing has been sent.
 					</div>
 				) : scriptConfirm && run ? (
-					<div className={styles.confirmRow} role="alert">
-						<span style={{ color: "#e6b400", fontWeight: 600 }}>Script run {run.run} waits at line {scriptConfirm.line}: {scriptConfirm.code}.</span>{" "}
+					<div role="alert" className="mx-3 mb-1 mt-2 rounded bg-yellow-400/10 px-3 py-2.5 font-sans text-[12px] text-white/80 sm:ml-[14rem]">
+						<span className="font-semibold text-yellow-400">Script run {run.run} waits at line {scriptConfirm.line}: {scriptConfirm.code}.</span>{" "}
 						{scriptConfirm.why} A script never sends it on its own. Type <b>{scriptConfirm.word}</b> below to send it, or Abort.
 					</div>
 				) : null}
 			</div>
 			{hint ? (
-				<div id={listId} className={styles.hint} role="listbox" aria-label="Completions">
-					<div className={styles.eyebrow} style={{ padding: "6px 8px" }}>Tab to complete</div>
+				<div id={listId} role="listbox" aria-label="Completions"
+					className="absolute bottom-[52px] left-8 right-8 z-10 max-h-60 overflow-y-auto rounded-md border border-white/10 bg-neutral-950 p-1 font-mono text-[12px] sm:left-36 sm:right-auto sm:min-w-[22rem]">
+					<div className="px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/45">Tab to complete</div>
 					{hint.slice(0, 8).map((o, i) => (
-						<div key={o} id={optId(i)} role="option" aria-selected={i === 0} className={`${styles.hintRow} ${i === 0 ? styles.hintOn : ""}`}>
+						<div key={o} id={optId(i)} role="option" aria-selected={i === 0}
+							className={`flex justify-between gap-6 rounded px-2 py-1 ${i === 0 ? "bg-sky-400/20" : ""}`}>
 							<span>{o}</span>
-							{params[o] ? <span style={{ color: "#8a8a8a" }}>{params[o].value}</span> : null}
+							{params[o] ? <span className="text-white/45">{params[o].value}</span> : null}
 						</div>
 					))}
-					{hint.length > 8 ? <div className={styles.hintRow} style={{ color: "#8a8a8a" }}>+{hint.length - 8} more</div> : null}
+					{hint.length > 8 ? <div className="px-2 py-1 text-white/45">+{hint.length - 8} more</div> : null}
 				</div>
 			) : null}
 			{/* A div, not a label: a label's first labelable child is the naming button, so a click anywhere on
 			    the row would press it and replace the draft with the name. */}
-			<div className={styles.prompt}>
-				<button type="button" className={styles.nameBtn} disabled={IS_VIEW} onClick={() => { setNaming(true); setDraft(name); input.current?.focus(); }}
-					style={{ color: labelColor }} title="What other consoles call this one: click to change">{label}</button>
-				<span style={{ color: "#5c5c5c" }}>›</span>
-				<input ref={input} className={styles.input} aria-label="Command" placeholder={placeholder} value={draft}
+			<div className="mx-2 mb-2 flex items-center gap-2.5 rounded-md border border-white/10 bg-white/5 px-3 py-2 font-mono text-[13px]">
+				<button type="button" disabled={IS_VIEW} onClick={() => { setNaming(true); setDraft(name); input.current?.focus(); }}
+					className={`rounded ${labelTone}`} title="What other consoles call this one: click to change">{label}</button>
+				<span className="text-white/30">›</span>
+				<input ref={input} aria-label="Command" placeholder={placeholder} value={draft}
+					className="min-w-0 flex-1 bg-transparent text-white caret-sky-400 outline-none placeholder:text-white/30"
 					role="combobox" aria-autocomplete="list" aria-expanded={hint !== null}
 					aria-controls={hint ? listId : undefined} aria-activedescendant={hint ? optId(0) : undefined}
 					spellCheck={false} autoComplete="off" autoCapitalize="off"
 					onChange={(e) => { setDraft(e.target.value); setHist(null); }} onKeyDown={onKey} />
-				<span className={styles.caption}>Enter sends</span>
+				<span className={`${CAPTION} font-sans max-sm:hidden`}>Enter sends</span>
 			</div>
 		</section>
 	);
