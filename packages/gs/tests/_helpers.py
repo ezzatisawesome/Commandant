@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import websockets
 
 # Importing the bridge first sets MAVLINK20=1 so pymavlink loads the v2 dialect.
-from gs.bridge import Bridge
+from gs.bridge import FEED_KEYS, FEED_VEHICLE_KEYS, Bridge
 from pymavlink import mavutil
 
 m = mavutil.mavlink
@@ -91,6 +91,12 @@ def stub_bridge(**kw) -> Bridge:
     kw.setdefault("mavlink_endpoint", "udpin:127.0.0.1:1")
     b = Bridge(**kw)
     b._loop = _Loop(lambda fn, *a: None)
+    return b
+
+
+def with_manifest(b: Bridge) -> Bridge:
+    """`b` holding TEST_MANIFEST, so the feed values a test applies are believed."""
+    b._apply_json(TEST_MANIFEST)
     return b
 
 
@@ -249,6 +255,16 @@ def start_px4(port: int, on_msg=None, **kw) -> threading.Event:
     return stop
 
 
-def send_json(port: int, payload: dict) -> None:
+# A test feed's manifest: every key a feed may own, from a modelled slot. A
+# feed's values are believed only while gs holds a manifest naming them.
+TEST_MANIFEST = {"type": "manifest", "run": "test", "rig": "test", "aircraft": "test",
+                 "fields": {k: {"slot": "test", "variant": "sim"}
+                            for k in sorted(FEED_KEYS | FEED_VEHICLE_KEYS)}}
+
+
+def send_json(port: int, payload: dict, manifest: dict | None = TEST_MANIFEST) -> None:
+    """One feed datagram, after `manifest` (None: the payload alone)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if manifest is not None and payload.get("type") != "manifest":
+        sock.sendto(json.dumps(manifest).encode(), ("127.0.0.1", port))
     sock.sendto(json.dumps(payload).encode(), ("127.0.0.1", port))

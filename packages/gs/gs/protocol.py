@@ -211,6 +211,33 @@ MAV_RESULT_NAMES: dict[int, str] = {
 MAV_RESULT_NAMES.setdefault(6, "CANCELLED")    # in MAVLink's common.xml, missing from this pymavlink
 
 
+# --- the simulator's feed (AircraftSim flightlink, JSON/UDP) ----------------------------
+#: The keys the feed owns: what MAVLink has no carrier for (bridge.py says why each).
+FEED_KEYS = frozenset({
+    "genW", "loadW", "propW", "motorCurrent", "motorRpm", "irradiance", "sunEpochMs",
+    "trackDeg", "windN", "windE", "windD",
+    "truthLat", "truthLon", "truthAlt", "daylight", "cloudCover",
+})
+#: With `--vehicle feed` (no autopilot) the feed is the vehicle, and owns these too.
+FEED_VEHICLE_KEYS = frozenset({
+    "voltage", "current", "batteryRemaining",
+    "lat", "lon", "alt", "roll", "pitch", "yaw", "airspeed", "groundspeed",
+    "heading", "throttle", "elevator", "aileron", "rudder", "armed", "mode",
+})
+#: A feed datagram with this `type` is the run's manifest, not a frame: which
+#: fields this run produces and, for each, the slot and variant that makes it:
+#: {"type": "manifest", "run", "rig", "aircraft", "fields": {key: {"slot", "variant"}}}.
+#: gs believes a feed value only when the manifest it holds names its key.
+FEED_MANIFEST_TYPE = "manifest"
+#: A field's variant: made by a model ("sim") or read off real hardware ("hw").
+FEED_VARIANTS = ("sim", "hw")
+#: The feed silent this long: gs forgets the manifest and every value it named.
+#: The sender repeats the manifest every second, so this is three of them lost.
+FEED_QUIET_MS = 3000
+#: The frame key that carries the manifest gs holds to the consoles (absent: none).
+FEED_FRAME_KEY = "feed"
+
+
 # --- the console's copy ---------------------------------------------------------------
 TS_PATH = Path(__file__).resolve().parents[2] / "console" / "src" / "link" / "protocol.gen.ts"
 
@@ -291,6 +318,12 @@ def typescript() -> str:
         f"export const EYE_M: Limits = {_js(_limits(EYE_M))};",
         f"export const EXPECT_WITHIN_S: Limits = {_js(_limits(EXPECT_WITHIN_S))};",
         f"export const FAULT_KINDS = {_js(faults)} as const;",
+        "",
+        f"export const FEED_KEYS = {_js(sorted(FEED_KEYS))} as const;",
+        f"export const FEED_VEHICLE_KEYS = {_js(sorted(FEED_VEHICLE_KEYS))} as const;",
+        f"export const FEED_VARIANTS = {_js(list(FEED_VARIANTS))} as const;",
+        f"export const FEED_QUIET_MS = {FEED_QUIET_MS};",
+        f"export const FEED_FRAME_KEY = {_js(FEED_FRAME_KEY)};",
         "",
         f"export const MESSAGE_IDS: Record<string, number> = {_js(msg_ids)};",
         f"export const STREAM_CHOICES = {_js(list(STREAM_CHOICES))} as const;",

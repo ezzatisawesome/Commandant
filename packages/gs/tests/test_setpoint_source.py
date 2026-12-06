@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from _helpers import m, px4_link, send_json, ws_bridge
+from _helpers import m, px4_link, send_json, with_manifest, ws_bridge
 from gs import bridge as B
 
 # The sim's (wrong, origin-shifted) target, and PX4's real one.
@@ -68,6 +68,7 @@ def test_the_feeds_target_is_never_shown_however_long_px4_is_quiet(monkeypatch, 
     bridge.latest.update({"targetLat": MAV_TARGET[0], "targetLon": MAV_TARGET[1]})
     start = B._mono_ms()
     monkeypatch.setattr(B, "_mono_ms", lambda: start + 3_600_000)
+    with_manifest(bridge)
     for _ in range(3):
         bridge._apply_json({**JSON_TARGET, "genW": 80.0})
     assert (bridge.latest["targetLat"], bridge.latest["targetLon"]) == MAV_TARGET

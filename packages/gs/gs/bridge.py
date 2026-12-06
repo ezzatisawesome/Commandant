@@ -918,19 +918,20 @@ def surfaces_pct(channels: dict, value) -> dict:
 # state to the feed until a vehicle was seen, so a number changed source with
 # nothing on screen saying so.
 #
-# The feed owns exactly what MAVLink has no carrier for.
-FEED_KEYS = frozenset({
-    "genW", "loadW", "propW", "motorCurrent", "motorRpm", "irradiance", "sunEpochMs",
-    # The sim's MODELLED wind (NED m/s, direction the air moves toward).
-    #
-    # DO NOT DISPLAY THIS AS THE WIND. It is the environment model's intent, not
-    # what the airframe experienced. MEASURED on a live flight: this feed said
-    # 6.21 m/s while PX4's EKF2, which only knows what the airframe actually
-    # flew in, said 0.14 m/s. The wind the operator is shown comes from WIND_COV
-    # and nowhere else; these are kept so the two can be COMPARED.
-    "trackDeg", "windN", "windE", "windD",
-    "truthLat", "truthLon", "truthAlt", "daylight", "cloudCover",
-})
+# The feed owns exactly what MAVLink has no carrier for (the table is protocol.py's,
+# so the console reads the same one). Of those, it sends only what its run
+# produces, and says which slot and variant makes each in its manifest
+# (P.FEED_MANIFEST_TYPE): a value is believed only while the manifest gs holds
+# names it, and all of it is forgotten when the feed goes quiet (P.FEED_QUIET_MS).
+# A run without solar sends no solar field, and the console shows no solar item.
+#
+# windN/E/D are the sim's MODELLED wind (NED m/s, direction the air moves toward).
+# DO NOT DISPLAY THIS AS THE WIND. It is the environment model's intent, not
+# what the airframe experienced. MEASURED on a live flight: this feed said
+# 6.21 m/s while PX4's EKF2, which only knows what the airframe actually
+# flew in, said 0.14 m/s. The wind the operator is shown comes from WIND_COV
+# and nowhere else; these are kept so the two can be COMPARED.
+FEED_KEYS = P.FEED_KEYS
 # Who the vehicle is, is declared (--vehicle): with `feed` there is no autopilot
 # and the flight state and battery are the feed's too. The target is MAVLink's in both.
 # Keys a feed has sent that are MAVLink's. They are ignored, and gs says so once
@@ -949,11 +950,7 @@ FEED_KEYS = frozenset({
 # says which in `vehicleSource`, and the session line of the event log records
 # it. The target stays MAVLink's in both: only an autopilot tracks one.
 VEHICLE_SOURCES = ("mavlink", "feed")
-FEED_VEHICLE_KEYS = frozenset({
-    "voltage", "current", "batteryRemaining",
-    "lat", "lon", "alt", "roll", "pitch", "yaw", "airspeed", "groundspeed",
-    "heading", "throttle", "elevator", "aileron", "rudder", "armed", "mode",
-})
+FEED_VEHICLE_KEYS = P.FEED_VEHICLE_KEYS
 # Keys a feed may send that are not its own: ignored, and said once per key.
 FEED_REFUSED_KEYS = FEED_VEHICLE_KEYS | {"targetLat", "targetLon", "targetAlt"}
 # The MAVLink keys two messages could carry, and the ONE that does.
@@ -1121,6 +1118,48 @@ def json_value_ok(key: str, v: Any) -> bool:
 # are the sim's side channel (FEED_KEYS), never anything PX4 reports.
 SIM_TRUTH_KEYS = frozenset({"windN", "windE", "windD", "irradiance"})
 SCENE_KEYS = frozenset({"truthLat", "truthLon", "truthAlt", "sunEpochMs", "daylight", "cloudCover"})
+
+
+def crew_frame(frame: dict[str, Any]) -> dict[str, Any]:
+    """`frame` as a crew console in a drill gets it: no SIM_TRUTH_KEYS, and a
+    feed manifest that names none of them either."""
+    out = {k: v for k, v in frame.items() if k not in SIM_TRUTH_KEYS}
+    feed = out.get(P.FEED_FRAME_KEY)
+    if isinstance(feed, dict) and isinstance(feed.get("fields"), dict):
+        out[P.FEED_FRAME_KEY] = {**feed, "fields": {k: v for k, v in feed["fields"].items()
+                                                    if k not in SIM_TRUTH_KEYS}}
+    return out
+
+
+_MANIFEST_TEXT_MAX = 64
+
+
+def feed_manifest(obj: Any, owned: frozenset[str]) -> dict[str, Any] | None:
+    """The manifest in feed datagram `obj`, checked, or None if it is not a
+    believable one: each field's slot a short name, its variant one of
+    P.FEED_VARIANTS; run, rig and aircraft short strings or null. A field the
+    feed does not own in this session (`owned`) is left out."""
+    if not isinstance(obj, dict) or obj.get("type") != P.FEED_MANIFEST_TYPE:
+        return None
+    fields = obj.get("fields")
+    if not isinstance(fields, dict):
+        return None
+    out: dict[str, dict[str, str]] = {}
+    for key, src in fields.items():
+        if not isinstance(src, dict):
+            return None
+        if key not in owned:
+            continue        # not the feed's here: its values are refused, and said so
+        slot, variant = src.get("slot"), src.get("variant")
+        if not (isinstance(slot, str) and 0 < len(slot) <= _MANIFEST_TEXT_MAX
+                and variant in P.FEED_VARIANTS):
+            return None
+        out[key] = {"slot": slot, "variant": variant}
+    head = {k: obj.get(k) for k in ("run", "rig", "aircraft")}
+    if not all(v is None or (isinstance(v, str) and len(v) <= _MANIFEST_TEXT_MAX)
+               for v in head.values()):
+        return None
+    return {**head, "fields": out}
 
 _MONO_EPOCH = time.monotonic()
 # _mono_ms counts from here, not 0: 0 is every watermark's "never", and it must read as long ago.
@@ -1295,6 +1334,10 @@ class Bridge:
         self._feed_refused: set[str] = set()     # FEED_REFUSED_KEYS seen, each said once
         self._feed_owned = FEED_KEYS | FEED_VEHICLE_KEYS if vehicle == "feed" else FEED_KEYS
         self._feed_refusable = FEED_REFUSED_KEYS - self._feed_owned
+        # The feed's manifest (feed_manifest), None until one arrives and again
+        # once the feed is quiet for P.FEED_QUIET_MS. Under self._lock.
+        self._feed_manifest: dict[str, Any] | None = None
+        self._manifest_at = 0       # when it last came (not link evidence: no values in it)
         self.ws_host = ws_host
         self.ws_port = ws_port
         self.baud = baud
@@ -3602,7 +3645,16 @@ class Bridge:
         evidence of a live link. (A replay uses this same rule.)"""
         now = _mono_ms()
         owned, feed_vehicle = self._feed_owned, self.vehicle_source == "feed"
-        offered = {k: v for k, v in obj.items() if k in owned and v is not None}
+        if obj.get("type") == P.FEED_MANIFEST_TYPE:
+            self._apply_manifest(obj, now)
+            return
+        with self._lock:
+            named = (self._feed_manifest or {}).get("fields", {})
+        if not named and "feed unnamed" not in self._said_once:
+            self._said_once.add("feed unnamed")
+            self._say(4, "the simulator's JSON feed sent values before any manifest naming "
+                         "their source. They are ignored until one arrives. Said once.")
+        offered = {k: v for k, v in obj.items() if k in owned and k in named and v is not None}
         good = {k: v for k, v in offered.items() if json_value_ok(k, v)}
         if len(good) != len(offered):
             self.json_rejected += len(offered) - len(good)
@@ -3633,6 +3685,42 @@ class Bridge:
         if named:
             self._record("source", text="batterySource None -> feed")
 
+    def _apply_manifest(self, obj: dict[str, Any], now: int) -> None:
+        """Hold the feed's manifest: what its run produces and from where. A key
+        the new one does not name is forgotten at once."""
+        manifest = feed_manifest(obj, self._feed_owned)
+        if manifest is None:
+            self.json_rejected += 1
+            if "manifest rejected" not in self._said_once:
+                self._said_once.add("manifest rejected")
+                self._say(4, "the simulator's JSON feed sent a manifest gs cannot use (a source "
+                             "that is not a slot and sim/hw). Its values are ignored until a "
+                             "good one arrives. Said once.")
+            return
+        with self._lock:
+            old = self._feed_manifest
+            self._manifest_at = now
+            self._feed_manifest = manifest
+            for k in set((old or {}).get("fields", {})) - set(manifest["fields"]):
+                self.latest.pop(k, None)
+        if old is None or {k: old.get(k) for k in ("run", "rig", "aircraft")} != \
+                {k: manifest.get(k) for k in ("run", "rig", "aircraft")}:
+            self._record("feed", text=f"feed manifest: run {manifest['run']}, rig {manifest['rig']}, "
+                                      f"aircraft {manifest['aircraft']}, {len(manifest['fields'])} fields",
+                         **manifest)
+
+    def _forget_quiet_feed(self, mono: int) -> None:
+        """The feed silent P.FEED_QUIET_MS: its manifest and every value it named go
+        (call under self._lock). A value with no live source is not shown as one."""
+        m = self._feed_manifest
+        if m is None or mono - max(self.last_json_at, self._manifest_at) < P.FEED_QUIET_MS:
+            return
+        for k in m["fields"]:
+            self.latest.pop(k, None)
+        if self.latest.get("batterySource") == "feed":
+            self.latest.pop("batterySource", None)
+        self._feed_manifest = None
+
     # A snapshot of what this daemon currently believes.
     #
     # Deliberately derived, not accumulated: nothing here is a counter kept
@@ -3659,6 +3747,7 @@ class Bridge:
             "vehicle": list(self._vehicle) if self._vehicle else None,
             "batterySource": self.latest.get("batterySource"),
             "feedRefusedKeys": sorted(self._feed_refused),
+            "feed": self._feed_manifest,
             "armed": self.latest.get("armed"),      # for tools about to disturb gs (`commandant update`)
             "landedState": self.latest.get("landedState"),
             "linkState": self._link_state(mono, last),
@@ -4290,8 +4379,7 @@ class Bridge:
         until it claims, so in a drill its frames are the crew's."""
         history = self._track.message()
         if self.practice.enabled:
-            history["frames"] = [{k: v for k, v in f.items() if k not in SIM_TRUTH_KEYS}
-                                 for f in history["frames"]]
+            history["frames"] = [crew_frame(f) for f in history["frames"]]
         return history
 
     async def _serve(self) -> None:
@@ -4403,9 +4491,12 @@ class Bridge:
         step), `wall` for the timestamp a person and a log read."""
         mono, wall = mono or _mono_ms(), wall or _now_ms()
         with self._lock:
+            self._forget_quiet_feed(mono)
             mav_at, json_at = self.last_mav_at, self.last_json_at
             frame = dict(self.latest)
             src_at = dict(self._src_at)
+            if self._feed_manifest is not None:
+                frame[P.FEED_FRAME_KEY] = self._feed_manifest
         # A NaN reading is sent as null. Clearing the top level here spares
         # nearly every frame the failed encode and the walk that dumps() falls back to.
         for k in [k for k, v in frame.items() if v != v]:
@@ -4440,7 +4531,7 @@ class Bridge:
         self._drop_slow_clients()
         if self.practice.enabled:
             # The crew's frame carries only what the aircraft could have sent.
-            crew_payload = dumps({k: v for k, v in frame.items() if k not in SIM_TRUTH_KEYS})
+            crew_payload = dumps(crew_frame(frame))
             crew, boss = self._crew_and_boss()
             if crew:
                 websockets.broadcast(crew, crew_payload)

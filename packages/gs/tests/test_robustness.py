@@ -21,6 +21,7 @@ from gs import bridge as bridgemod
 from gs.bridge import Bridge, dumps, param_decode, param_encode
 from pymavlink import mavutil
 
+from _helpers import TEST_MANIFEST  # noqa: E402
 from _helpers import (MISSION_MODE, RecordingConn as FakeConn, bridge_with_loop as _bridge_with_loop,
                       heartbeat, msg as _msg, recv_until as _recv_until, run_served, run_ws,
                       send, send_json, ws_bridge, ws_url)
@@ -93,6 +94,7 @@ def test_nan_from_json_feed_does_not_poison_frames(ports):
 
     async def scenario(ws):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.sendto(json.dumps(TEST_MANIFEST).encode(), ("127.0.0.1", ports["json"]))
         s.sendto(b'{"genW": 37.4, "loadW": NaN}', ("127.0.0.1", ports["json"]))
         got = None
         for _ in range(30):

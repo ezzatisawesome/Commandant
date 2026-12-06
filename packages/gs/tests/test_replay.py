@@ -18,7 +18,7 @@ from gs.flightlog import FlightLog                               # noqa: E402
 from gs import replay as replaymod                               # noqa: E402
 from gs.replay import _NullConn, _mav_records, merged, records, replay   # noqa: E402
 
-from _helpers import captured_bridge, stub_bridge                # noqa: E402
+from _helpers import TEST_MANIFEST, captured_bridge, stub_bridge  # noqa: E402
 
 
 def _mav():
@@ -41,6 +41,8 @@ def _write_log(tmp_path, n=5, with_json=True):
             120_000, 100_000, 0, 0, 0, 18_000)
         log.write(pos.pack(mav))
         if with_json:
+            if i == 0:
+                log.write_json(json.dumps(TEST_MANIFEST).encode())
             log.write_json(json.dumps({"genW": 100 + i, "windN": 2.0}).encode())
     log.stop()
     return log.path

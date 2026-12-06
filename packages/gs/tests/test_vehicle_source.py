@@ -15,6 +15,8 @@ from gs import replay
 from gs.__main__ import main
 from gs.bridge import FEED_KEYS, FEED_VEHICLE_KEYS, Bridge
 
+from _helpers import with_manifest
+
 FEED_FRAME = {"lat": 37.4, "lon": -122.1, "alt": 120.0, "roll": 0.1, "airspeed": 14.0,
               "armed": True, "mode": "CRUISE", "voltage": 24.1, "current": -3.0,
               "batteryRemaining": 71, "genW": 50.0, "targetLat": 37.5}
@@ -77,6 +79,7 @@ def test_the_feed_owns_flight_state_and_battery_only_when_it_is_the_vehicle():
     said = []
     b = Bridge(vehicle="feed", json_port=0, ws_port=0)
     b._broadcast = said.append
+    with_manifest(b)
     b._apply_json(dict(FEED_FRAME, alt=True, mode=["x"]))        # wrong types are still refused
     L = b.latest
     assert (L["lat"], L["armed"], L["voltage"], L["genW"]) == (37.4, True, 24.1, 50.0)
@@ -90,6 +93,7 @@ def test_the_feed_owns_flight_state_and_battery_only_when_it_is_the_vehicle():
 
     b = Bridge(vehicle="mavlink", mavlink_endpoint="udpin:127.0.0.1:1", json_port=0, ws_port=0)
     b._broadcast = lambda obj: None
+    with_manifest(b)
     b._apply_json(FEED_FRAME)
     assert b.latest.get("genW") == 50.0 and not FEED_VEHICLE_KEYS & set(b.latest)
 
@@ -140,11 +144,14 @@ def test_a_replay_is_read_the_way_it_was_flown(monkeypatch, tmp_path, capsys):
     assert rc == 2 and "was recorded with --vehicle mavlink" in capsys.readouterr().err
     # A feed recording replays its flight state from the sidecar.
     b = Bridge(vehicle=replay.replay_owner(tlog, "mavlink", ("mavlink", "feed")), json_port=0, ws_port=0)
+    b._broadcast = lambda obj: None
+    with_manifest(b)
     b._apply_json(FEED_FRAME)
     assert "lat" not in b.latest
     events.write_text('{"kind":"session","vehicle":"feed"}\n')
     b = Bridge(vehicle=replay.replay_owner(tlog, None, ("mavlink", "feed")), json_port=0, ws_port=0)
     b._broadcast = lambda obj: None
+    with_manifest(b)
     b._apply_json(FEED_FRAME)
     assert b.latest["lat"] == 37.4
 

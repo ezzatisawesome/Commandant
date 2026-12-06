@@ -23,11 +23,11 @@ from gs.bridge import (                                           # noqa: E402
     validate_fence_plan,
 )
 
-from _helpers import capturing_loop, stub_bridge                  # noqa: E402
+from _helpers import capturing_loop, stub_bridge, with_manifest    # noqa: E402
 
 
 def _feed_bridge(**kw):
-    return stub_bridge(json_port=0, **kw)
+    return with_manifest(stub_bridge(json_port=0, **kw))
 
 
 # --- the unauthenticated JSON feed -----------------------------------------

@@ -28,6 +28,7 @@ from gs.relay import EVENT_QUEUE_MAX, RelayPublisher
 # The underscore names are imported from this file by other test files.
 from _helpers import (MISSION_MODE, RecordingConn, ack_for, captured_bridge, claim, first_arg_loop,
                       px4_link, recv_until, run_served, run_ws, send, ws_bridge, ws_url)
+from _helpers import TEST_MANIFEST
 from _helpers import capturing_loop as _capturing_loop
 from _helpers import heartbeat as _heartbeat
 from _helpers import msg as _msg
@@ -202,6 +203,7 @@ def test_h4_json_feed_cannot_overwrite_a_live_autopilots_flight_state(ports):
     blob = (b'{"lat": 0.5, "lon": 0.5, "alt": 9999.0, "mode": "MANUAL", '
             b'"armed": false, "genW": 123.0, "irradiance": 900.0}')
     for _ in range(60):
+        s.sendto(json.dumps(TEST_MANIFEST).encode(), ("127.0.0.1", ports["json"]))
         s.sendto(blob, ("127.0.0.1", ports["json"]))
         if b.latest.get("genW") == 123.0:
             break

@@ -105,7 +105,7 @@ def test_json_feed_survives_a_frame_that_raises(ports, monkeypatch):
     spawn(b._json_loop)
     for frame in ({"boom": True}, {"alt": 12.0}):
         time.sleep(0.2)
-        send_json(ports["json"], frame)
+        send_json(ports["json"], frame, manifest=None)
     deadline = time.time() + 3
     while len(seen) < 2 and time.time() < deadline:
         time.sleep(0.05)

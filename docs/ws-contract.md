@@ -106,6 +106,31 @@ no autopilot on the link (a power-only bench rig) the frame has the feed's
 power model and scene, and no position, mode or battery. A rig whose feed IS
 the vehicle is started with `--vehicle feed`.
 
+**The feed says what its run produces (`feed`).** The simulator sends a
+field only when a part of its run produces it, never a default for a part the
+run does not have (a rig with no solar model sends no `genW`), and never a
+value PX4 reports in a flight (the battery: in SITL the sim's pack reaches PX4
+and comes back as `BATTERY_STATUS`; in HITL it is the board's real packs).
+Beside its frames it sends a manifest datagram, at the start and every second:
+
+```json
+{"type": "manifest", "run": "20261206T…_rev7_…", "rig": "hitl_5x_motor", "aircraft": "rev7",
+ "fields": {"loadW": {"slot": "power", "variant": "sim"},
+            "propW": {"slot": "motor", "variant": "hw"}}}
+```
+
+`variant` is `"sim"` (a model made it) or `"hw"` (read off real hardware).
+gs believes a feed value only while the manifest it holds names its key; a
+new manifest drops the keys it no longer names; and when the feed is silent
+`FEED_QUIET_MS` (3 s, protocol.py) gs forgets the manifest and every value it
+named. While gs holds one, every frame carries it as **`feed`**
+(`{run, rig, aircraft, fields}`; absent: no simulator feed), and `status.feed`
+holds it too. A crew console in a drill gets `feed.fields` without the
+`SIM_TRUTH_KEYS`. The console shows a feed item only when `feed.fields` names
+every key it needs (its one table, `console/src/shell/sources.ts`), and marks
+the `sim` ones SIM. The key sets and constants are protocol.py's, written to
+`protocol.gen.ts`.
+
 **Link health is attributed per source.** Only MAVLink speaks for the vehicle:
 once any MAVLink vehicle has been seen, only MAVLink freshness sets
 `linkState` and `dataAgeMs`. (A single shared "last message" timestamp once
