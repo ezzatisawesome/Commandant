@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useStore } from "@nanostores/react";
 import { Shield } from "lucide-react";
-import { Saira_Condensed } from "next/font/google";
+import { saira } from "@/shell/fonts";
 
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { IS_VIEW } from "@/shell/envs";
@@ -22,7 +22,6 @@ import ReplayBanner from "@/link/ReplayBanner";
 import PracticeBanner from "@/ops/PracticeBanner";
 import type { LinkState } from "@/types/app";
 
-const saira = Saira_Condensed({ subsets: ["latin"], weight: ["600"] });
 
 // The chrome every page shares: ONE connection to gs, opened here and nowhere else, so moving between Flight,
 // Console and Setup keeps the socket, the claim and the logs. Pages draw only their own content.
