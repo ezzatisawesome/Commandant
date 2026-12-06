@@ -23,7 +23,7 @@ VERBS = {
     "status": (hub.cmd_status, "What is running, and where to look next", True, False),
     "up": (hub.cmd_up, "Start the hub's services", True, False),
     "down": (hub.cmd_down, "Stop them (the WiFi AP stays up)", True, True),
-    "logs": (hub.cmd_logs, "Follow both services' journals together", False, False),
+    "logs": (hub.cmd_logs, "Follow the services' journals together", False, False),
     "uninstall": (hub.cmd_uninstall, "Remove the services and AP config", True, True),
 }
 
@@ -38,6 +38,9 @@ def _add_provision_opts(p: argparse.ArgumentParser) -> None:
             ("ap-ip", f"Hub's address on its AP (default: {DEFAULTS['ap_ip']})"),
             ("radio", "the vehicle link gs opens, e.g. serial:/dev/serial0:57600 or "
                       "udpin:0.0.0.0:14550. Required on a first install: gs does not search for it"),
+            ("board", "the flight controller's USB serial device (/dev/serial/by-id/...): the "
+                      "hub runs the MAVLink router on it (router/README.md) and gs reaches "
+                      "the board through it (udpin:0.0.0.0:14550) unless --radio says otherwise"),
             ("hostname", f"Hub hostname (default: {DEFAULTS['hostname']})"),
             ("user", f"Service user (default: {DEFAULTS['user']})"),
             ("iface", "WiFi interface to run the AP on (default: the machine's only one; "

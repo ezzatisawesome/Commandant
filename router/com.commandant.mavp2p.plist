@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The MAVLink router on the Mac bench, as a launchd LaunchAgent: router.sh at
+  login, restarted whenever it exits. README.md beside this file. The paths and
+  the board's device are this bench's (launchd expands no ~ or $HOME): on
+  another Mac, edit them before installing.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.commandant.mavp2p</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ezzatsuhaime/Documents/Commandant/router/router.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- the 5X's application port (its bootloader enumerates on the same name) -->
+    <key>MAVLINK_BOARD</key>
+    <string>/dev/cu.usbmodem01</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/ezzatsuhaime/Library/Logs/commandant-mavp2p.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ezzatsuhaime/Library/Logs/commandant-mavp2p.log</string>
+</dict>
+</plist>

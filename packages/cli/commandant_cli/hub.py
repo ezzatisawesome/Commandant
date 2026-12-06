@@ -18,7 +18,9 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,7 @@ DEFAULTS = {
     "country": "US",
     "ap_ip": "192.168.50.1",
     "radio": "",        # none: gs opens the one link it is told (_declared_radio)
+    "board": "",        # none: no MAVLink router; its home is ROUTER_ENV
     "hostname": "commandant",
     "user": "commandant",
     "iface": "",        # none: the machine's one WiFi interface, or --iface among several
@@ -46,7 +49,17 @@ SERVICES = ("gs.service", "console.service")
 SAVED = "/etc/commandant/hub.json"
 SAVED_SECRET = "/etc/commandant/hub.psk"
 GS_ENV = "/etc/commandant/gs.env"
-SAVED_KEYS = tuple(k for k in DEFAULTS if k != "radio")
+SAVED_KEYS = tuple(k for k in DEFAULTS if k not in ("radio", "board"))
+
+# The MAVLink router (router/ in the repo: its README.md, the unit, router.sh with
+# the port table): installed when the hub declares a board on USB (--board).
+ROUTER_UNIT = "mavp2p.service"
+ROUTER_ENV = "/etc/commandant/mavp2p.env"
+ROUTER_GS_LINK = "udpin:0.0.0.0:14550"      # router.sh's gs endpoint
+MAVP2P_VERSION = "v1.3.4"
+MAVP2P_BIN = "/usr/local/bin/mavp2p"        # where router.sh runs it on Linux
+MAVP2P_URL = ("https://github.com/bluenviron/mavp2p/releases/download/"
+              f"{MAVP2P_VERSION}/mavp2p_{MAVP2P_VERSION}_linux_arm64v8.tar.gz")
 
 NETWORKMANAGER = "networkmanager"
 DHCPCD = "dhcpcd"
@@ -248,7 +261,10 @@ def _opts(args: Any, saved: dict[str, str] | None = None) -> dict[str, str]:
     """DEFAULTS, then what earlier installs were told, then this command's flags.
     The AP's interface is the machine's only WiFi one; among several it is never
     picked here (the connected one is the uplink) and --iface must say."""
-    out = {**DEFAULTS, **(_saved() if saved is None else saved), **_flags(args)}
+    flags = _flags(args)
+    out = {**DEFAULTS, **(_saved() if saved is None else saved), **flags}
+    if flags.get("board") and not flags.get("radio"):
+        out["radio"] = ROUTER_GS_LINK       # a board on the router: gs reaches it there
     found = _wifi_ifaces()
     if not out["iface"] and len(found) == 1:
         out["iface"] = found[0]
@@ -270,9 +286,10 @@ def _dhcp_pool(ap_ip: str) -> str:
     return f"{net}.{lo},{net}.{lo + 90}"
 
 
-def _render(rel: str, o: dict[str, str]) -> str:
-    """A template, its default literals replaced by the chosen values."""
-    text = (TEMPLATES / rel).read_text()
+def _render(rel: str | Path, o: dict[str, str]) -> str:
+    """A template (or a file in the repo, by its Path), its default literals
+    replaced by the chosen values."""
+    text = (TEMPLATES / rel if isinstance(rel, str) else rel).read_text()
     for old, new in (
             ("ssid=commandant", f"ssid={o['ssid']}"),
             ("wpa_passphrase=changeme-commandant", f"wpa_passphrase={o['passphrase']}"),
@@ -528,12 +545,17 @@ def cmd_install(args: Any) -> int:
     _as_user(user, ["npm", "install"], cwd=repo)
     _as_user(user, ["npm", "run", "build", "--workspace", "console"], cwd=repo)
 
+    board = _declared_board(o)
+    if board:
+        _stage(f"MAVLink router on {board}")
+        _install_router(o, repo, board_given="board" in flags)
+
     _stage("systemd units")
-    new_token = _install_gs_env(o, radio_given="radio" in flags)
+    new_token = _install_gs_env(o, radio_given="radio" in flags or "board" in flags)
     for unit in SERVICES:
         _install_file(f"systemd/{unit}", f"/etc/systemd/system/{unit}", "0644", o)
     _sudo(["systemctl", "daemon-reload"])
-    _sudo(["systemctl", "enable", *SERVICES])
+    _sudo(["systemctl", "enable", *SERVICES, *([ROUTER_UNIT] if board else [])])
 
     if hotspot and o["passphrase"] == DEFAULTS["passphrase"]:
         print("\n!! The WiFi passphrase is still the placeholder. Re-run with "
@@ -600,6 +622,62 @@ def _ensure_home(user: str) -> None:
     home = pwd.getpwnam(user).pw_dir
     if not Path(home).is_dir():
         _sudo(["install", "-d", "-m", "0750", "-o", user, "-g", user, home])
+
+
+def _declared_board(o: dict[str, str]) -> str:
+    """The board's serial device the router opens: --board, else what an earlier
+    install wrote to ROUTER_ENV; "" for a hub with no router."""
+    return o["board"] or _env_value(_read(ROUTER_ENV, elevate=True), "MAVLINK_BOARD")
+
+
+def _services() -> tuple[str, ...]:
+    """The hub's units: gs and the console, and the router where it is installed."""
+    return SERVICES + ((ROUTER_UNIT,) if Path(f"/etc/systemd/system/{ROUTER_UNIT}").exists()
+                       else ())
+
+
+def _install_router(o: dict[str, str], repo: Path, board_given: bool) -> None:
+    """mavp2p's pinned release, MAVLINK_BOARD and the unit from the repo's router/
+    (its ExecStart is router.sh there, which holds the port table)."""
+    unit = repo / "router" / ROUTER_UNIT
+    if not unit.exists():
+        raise OSError(f"no {unit}: this checkout predates the router (git pull)")
+    _install_mavp2p()
+    if board_given:
+        _install_text(f"MAVLINK_BOARD={o['board']}\n", ROUTER_ENV, "0644")
+    _install_text(_render(unit, o), f"/etc/systemd/system/{ROUTER_UNIT}", "0644")
+
+
+def _mavp2p_version() -> str:
+    r = _probe([MAVP2P_BIN, "--version"]) if Path(MAVP2P_BIN).exists() else None
+    return r.stdout.strip() if r else ""
+
+
+def _install_mavp2p() -> None:
+    """mavp2p's pinned linux_arm64v8 release into MAVP2P_BIN, and its version
+    checked; one that already reports the pinned version is kept."""
+    if _mavp2p_version() == MAVP2P_VERSION:
+        print(f"   kept {MAVP2P_BIN} ({MAVP2P_VERSION})")
+        return
+    if os.uname().machine not in ("aarch64", "arm64"):
+        raise OSError(f"mavp2p's pinned release is linux_arm64v8, and this machine is "
+                      f"{os.uname().machine}: put mavp2p {MAVP2P_VERSION} at {MAVP2P_BIN} "
+                      "yourself and re-run")
+    print(f"   $ fetch {MAVP2P_URL}")
+    with tempfile.TemporaryDirectory() as d:
+        with urllib.request.urlopen(MAVP2P_URL, timeout=60) as r, \
+                tarfile.open(fileobj=r, mode="r|gz") as tf:
+            for member in tf:
+                if member.name.lstrip("./") == "mavp2p" and member.isfile():
+                    (Path(d) / "mavp2p").write_bytes(tf.extractfile(member).read())
+                    break
+        if not (Path(d) / "mavp2p").exists():
+            raise OSError(f"no mavp2p binary in {MAVP2P_URL}")
+        _sudo(["install", "-m", "0755", str(Path(d) / "mavp2p"), MAVP2P_BIN])
+    said = _mavp2p_version()
+    if said != MAVP2P_VERSION:
+        raise OSError(f"{MAVP2P_BIN} reports {said or 'no version'}, not {MAVP2P_VERSION}")
+    print(f"   installed {MAVP2P_BIN} ({said})")
 
 
 def _install_gs_env(o: dict[str, str], radio_given: bool) -> str:
@@ -721,7 +799,7 @@ def cmd_update(args: Any) -> int:
     rc = cmd_install(args)
     if rc == 0:
         _stage("restart services")
-        _sudo(["systemctl", "restart", *SERVICES])
+        _sudo(["systemctl", "restart", *_services()])
     return rc
 
 
@@ -735,9 +813,9 @@ def cmd_status(args: Any) -> int:
                 else ("hostapd", "dnsmasq"))
     print("== commandant hub ==")
     worst = 0
-    for unit in (*SERVICES, *ap_units, "avahi-daemon"):
+    for unit in (*_services(), *ap_units, "avahi-daemon"):
         active, enabled = _unit_state(unit)
-        if unit in SERVICES:
+        if unit in _services():
             flag = "" if active == "active" else "   <-- not running"
             print(f"   {unit:18s} {active:10s} ({enabled}){flag}")
         else:
@@ -760,7 +838,7 @@ def cmd_status(args: Any) -> int:
 def cmd_up(args: Any) -> int:
     """Start the hub's services (the AP and mDNS are left to systemd at boot)."""
     _stage("start services")
-    _sudo(["systemctl", "start", *SERVICES])
+    _sudo(["systemctl", "start", *_services()])
     return cmd_status(args)
 
 
@@ -770,14 +848,14 @@ def cmd_down(args: Any) -> int:
     if _refuse_in_flight(_opts(args), args, "down"):
         return 2
     _stage("stop services")
-    _sudo(["systemctl", "stop", *SERVICES])
+    _sudo(["systemctl", "stop", *_services()])
     return cmd_status(args)
 
 
 def cmd_logs(args: Any) -> int:
     """Both services' journals together: the only view where a console error and
     the daemon's reaction to it appear in order."""
-    return _sudo(["journalctl", *(a for u in SERVICES for a in ("-u", u)), "-n", str(args.lines),
+    return _sudo(["journalctl", *(a for u in _services() for a in ("-u", u)), "-n", str(args.lines),
                   *(["-f"] if args.follow else [])], check=False)
 
 
@@ -794,11 +872,12 @@ def cmd_uninstall(args: Any) -> int:
     if _refuse_in_flight(o, args, "uninstall"):
         return 2
     _stage("stopping services")
-    _sudo(["systemctl", "disable", "--now", *SERVICES], check=False)
+    _sudo(["systemctl", "disable", "--now", *SERVICES, ROUTER_UNIT], check=False)
     _stage("removing the access point")
     _remove_ap()
     _stage("removing files")
-    _sudo(["rm", "-f", *(f"/etc/systemd/system/{u}" for u in SERVICES),
+    _sudo(["rm", "-f", *(f"/etc/systemd/system/{u}" for u in (*SERVICES, ROUTER_UNIT)),
+           ROUTER_ENV, MAVP2P_BIN,
            "/etc/avahi/services/commandant.service",
            "/etc/modprobe.d/commandant-regdom.conf", SAVED, SAVED_SECRET])
     _sudo(["systemctl", "daemon-reload"], check=False)

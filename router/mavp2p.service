@@ -1,0 +1,27 @@
+[Unit]
+# The MAVLink router on the Pi: mavp2p owns the flight controller's USB and every
+# consumer (gs, a Guppi rack, an AircraftSim HITL run) reaches the board on its
+# own UDP port. The command line and the port table are router.sh's. Installed
+# by `commandant install --board <device>`; router/README.md.
+Description=Commandant MAVLink router (mavp2p: the board's USB -> fixed UDP ports)
+# No ordering on the board's device: mavp2p reopens it every 2 s until it appears,
+# and again after every reboot or replug.
+After=network-online.target
+Wants=network-online.target
+# Restart=always means always (gs.service says why): systemd's default start limit
+# would leave a router that looped at boot `failed` until somebody ssh's in.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# MAVLINK_BOARD, the board's /dev/serial/by-id/ name: declared, never searched for.
+EnvironmentFile=/etc/commandant/mavp2p.env
+ExecStart=/opt/commandant/router/router.sh
+Restart=always
+RestartSec=2
+User=commandant
+Group=dialout
+# Serial access needs the dialout group (set above); no elevated caps required.
+
+[Install]
+WantedBy=multi-user.target

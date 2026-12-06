@@ -685,3 +685,45 @@ def test_a_service_user_without_a_home_gets_one(m, monkeypatch, tmp_path):
     home.mkdir(parents=True)
     hub._ensure_home("commandant")
     assert len(m.calls) == 1, "touched a home that was already there"
+
+
+# --- the MAVLink router (router/ in the repo) ------------------------------------------
+
+ROUTER = Path(__file__).resolve().parents[3] / "router"
+
+
+def test_the_router_unit_restarts_always_and_renders_like_the_others():
+    u = (ROUTER / hub.ROUTER_UNIT).read_text()
+    assert "Restart=always" in u and "StartLimitIntervalSec=0" in u.split("[Service]")[0]
+    assert f"EnvironmentFile={hub.ROUTER_ENV}" in u, "MAVLINK_BOARD has no home"
+    out = hub._render(ROUTER / hub.ROUTER_UNIT, dict(hub.DEFAULTS, repo="/srv/cmdt", user="hub"))
+    assert "ExecStart=/srv/cmdt/router/router.sh" in out and "User=hub" in out
+    assert "Group=dialout" in out, "serial access"
+
+
+def test_a_declared_board_installs_the_router_and_points_gs_at_it(m):
+    (m.repo / "router").mkdir()
+    (m.repo / "router" / hub.ROUTER_UNIT).write_text((ROUTER / hub.ROUTER_UNIT).read_text())
+    fetched = []
+    m.patch(_install_mavp2p=lambda: fetched.append(1))
+    board = "/dev/serial/by-id/usb-Auterion_PX4_FMU_v6X.x_0-if00"
+    written = m.install(["--board", board])
+    assert written[hub.ROUTER_ENV] == (f"MAVLINK_BOARD={board}\n", "0644")
+    unit, _ = written[f"/etc/systemd/system/{hub.ROUTER_UNIT}"]
+    assert f"ExecStart={m.repo}/router/router.sh" in unit
+    assert f"\nGS_MAVLINK={hub.ROUTER_GS_LINK}\n" in written[str(m.gs_env)][0]
+    assert fetched == [1]
+    assert any(c[-1] == hub.ROUTER_UNIT and "enable" in c for c in m.calls)
+
+
+def test_no_board_no_router(m):
+    m.patch(_install_mavp2p=lambda: (_ for _ in ()).throw(AssertionError("fetched")))
+    written = m.install()
+    assert hub.ROUTER_ENV not in written
+    assert not any(hub.ROUTER_UNIT in c for c in m.calls)
+
+
+def test_the_gs_endpoint_is_router_sh_s():
+    """The port table is written once, in router.sh: gs's default link must be in it."""
+    port = hub.ROUTER_GS_LINK.rsplit(":", 1)[1]
+    assert f"udpc:127.0.0.1:{port}" in (ROUTER / "router.sh").read_text()

@@ -33,7 +33,13 @@ on Guppi's CLI.
 The hub autostarts on boot (systemd), so day to day there's nothing to "start".
 
 Install flags (install/update): `--ssid --passphrase --country --ap-ip --radio
---iface --hostname --user --repo --skip-packages --force`.
+--board --iface --hostname --user --repo --skip-packages --force`.
+
+`--board /dev/serial/by-id/<the flight controller>` runs the MAVLink router on
+the board's USB (`router/README.md`): mavp2p's pinned release into
+`/usr/local/bin`, `MAVLINK_BOARD` into `/etc/commandant/mavp2p.env`, and
+`mavp2p.service` enabled beside gs; gs then reaches the board through the router
+(`udpin:0.0.0.0:14550`) unless `--radio` says otherwise.
 
 `--network existing` makes no WiFi of its own: the machine stays on whatever
 network it is already on (a HITL bench like thror, a Starlink router) and serves
