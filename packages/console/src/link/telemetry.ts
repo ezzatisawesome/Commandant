@@ -1,6 +1,6 @@
 import { JulianDate, SkyBox } from "cesium";
 import { v4 as uuidv4 } from "uuid";
-import { MPPT_ACK_WAIT_MS, PACK_ACK_WAIT_MS, SETUP_WRITE_FLAG } from "@/link/protocol.gen";
+import { CAL_RESTORE_FIELD, MPPT_ACK_WAIT_MS, PACK_ACK_WAIT_MS, SETUP_WRITE_FLAG } from "@/link/protocol.gen";
 
 import type {
 	AckMessage,
@@ -300,6 +300,7 @@ export class TelemetryClient {
 				const r = msg as { bootMs?: number; t?: number; aborted?: unknown };
 				clearParams();
 				clearRun();
+				$calibrationCopy.set(null);   // which board this is is confirmed again after a reboot (gs re-sends it)
 				$missionCurrent.set(null);
 				$missionReached.set(null);
 				$missionProgress.set(null);
@@ -343,6 +344,7 @@ export class TelemetryClient {
 			if (this.ws !== ws) return; // a stale socket from before a reconnect
 			$presence.set(null);
 			$preflight.set(null);     // gs's list is not current without gs: the page must not offer Arm
+			$calibrationCopy.set(null);   // nor is which board is on the link
 			// Only the console<->gs leg is down. The last frame, trail and history
 			// stay on screen (wiping them on every WiFi blip was disorienting), but
 			// the paths and sparklines must BREAK here, since no `connected:false`
@@ -564,9 +566,10 @@ export class TelemetryClient {
 	/** Write one parameter and resolve with its param_ack (ok:false when gs rejects). */
 	/** Write one param; gs answers only once the board's echo matches. `setup`: a Setup write, which gs
 	 *  refuses unless the vehicle is known to be disarmed. */
-	setParam(name: string, value: number, ptype?: number, opts: { setup?: boolean } = {}): Promise<ParamAckMessage> {
+	setParam(name: string, value: number, ptype?: number, opts: { setup?: boolean; calUid?: string } = {}): Promise<ParamAckMessage> {
 		return this.ask(this.pendingParams, PARAM_TIMEOUT_MS,
-			(id) => ({ type: "param_set", id, name, value, ptype, ...(opts.setup ? { [SETUP_WRITE_FLAG]: true } : {}) }));
+			(id) => ({ type: "param_set", id, name, value, ptype, ...(opts.setup ? { [SETUP_WRITE_FLAG]: true } : {}),
+				...(opts.calUid !== undefined ? { [CAL_RESTORE_FIELD]: opts.calUid } : {}) }));
 	}
 
 	/**

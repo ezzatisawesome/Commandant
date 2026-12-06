@@ -8,12 +8,13 @@ import json
 
 from _helpers import captured_bridge, msg
 
+from gs import protocol as P
 from gs.calstore import CalStore, board_uid
 
 UID2 = bytes(range(1, 19))
 TABLE = {"CAL_GYRO0_ID": 2490378, "CAL_GYRO0_XOFF": 0.0123, "CAL_ACC0_ID": 2490378, "CAL_ACC0_XSCALE": 1.01,
          "CAL_MAG0_ID": 396809, "CAL_MAG0_PRIO": 50, "SENS_BOARD_X_OFF": 0.4, "SENS_DPRES_OFF": 1.7,
-         "CAL_MAG_SIDES": 63, "FW_AIRSPD_TRIM": 11.0}
+         "CAL_MAG_SIDES": 63, "FW_AIRSPD_TRIM": 11.0, "SYS_HITL": 0}
 
 
 def _bridge(tmp_path):
@@ -115,5 +116,82 @@ def test_keeping_the_boards_calibration_is_the_commanders_click(tmp_path):
         await b._on_ws_message(pilot, json.dumps({"type": "cal_keep", "id": "k1"}))
         assert pilot.sent[-1]["ok"] is True
         assert CalStore(tmp_path / "calibration").load(UID2.hex())["params"]["CAL_GYRO0_XOFF"] == 0.5
+
+    asyncio.run(scenario())
+
+
+class _Sock:
+    remote_address = ("127.0.0.1", 1)
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+
+def test_a_reboot_forgets_which_board_this_is_and_asks_again(tmp_path):
+    b, events = _bridge(tmp_path)
+    _version(b)
+    _table(b, TABLE)
+    b._uid_tries = 99
+    b._on_vehicle_reboot(0, 0)
+    assert _cal(events)[-1] == {"type": "calibration", "uid": None, "stored": True, "saved": None}
+    assert b._board_uid is None and b._cal_values == {} and b._uid_tries == 0   # asked again from the board
+    # Another board behind the same router: its "calibration done" keeps ITS copy, not the old board's.
+    other = bytes(range(2, 20))
+    b._on_autopilot_version(None, 0, msg("AUTOPILOT_VERSION", uid=0x99, uid2=list(other)))
+    assert _cal(events)[-1]["uid"] == other.hex() and _cal(events)[-1]["saved"] is None
+    _table(b, {**TABLE, "CAL_GYRO0_XOFF": 0.9})
+    assert CalStore(tmp_path / "calibration").load(UID2.hex())["params"]["CAL_GYRO0_XOFF"] == 0.0123
+    assert CalStore(tmp_path / "calibration").load(other.hex())["params"]["CAL_GYRO0_XOFF"] == 0.9
+
+
+def test_a_link_reopen_forgets_which_board_this_is(tmp_path):
+    b, events = _bridge(tmp_path)
+    _version(b)
+    b._forget_board()
+    assert _cal(events)[-1]["uid"] is None and b._board_uid is None
+
+
+def test_a_board_in_hitl_is_never_adopted_or_kept(tmp_path):
+    b, events = _bridge(tmp_path)
+    _version(b)
+    _table(b, {**TABLE, "SYS_HITL": 1})
+    assert _cal(events)[-1]["saved"] is None
+    b._emit_statustext(6, "[cal] calibration done: gyro")
+    _table(b, {**TABLE, "SYS_HITL": 1})
+    assert not (tmp_path / "calibration" / f"{UID2.hex()}.json").exists()
+    no_hitl = {k: v for k, v in TABLE.items() if k != "SYS_HITL"}
+    b2, events2 = _bridge(tmp_path / "b2")
+    _version(b2)
+    _table(b2, no_hitl)                          # SYS_HITL never read: not known to be out of HITL
+    assert _cal(events2)[-1]["saved"] is None
+
+
+def test_a_restore_goes_only_onto_the_board_the_copy_was_kept_for(tmp_path):
+    import asyncio
+
+    async def scenario():
+        b, events = _bridge(tmp_path)
+        b._loop = asyncio.get_running_loop()
+        b.latest["armed"] = False
+        _version(b)
+        _table(b, TABLE)
+        pilot = _Sock()
+        await b._on_ws_message(pilot, json.dumps({"type": "claim", "id": "c1"}))
+
+        def restore(rid, uid, name="CAL_GYRO0_XOFF"):
+            return b._on_ws_message(pilot, json.dumps({"type": "param_set", "id": rid, "name": name, "value": 0.0123,
+                                                       P.SETUP_WRITE_FLAG: True, P.CAL_RESTORE_FIELD: uid}))
+        await restore("r0", "00ff")
+        assert pilot.sent[-1]["ok"] is False and "board 00ff's" in pilot.sent[-1]["text"]
+        await restore("r1", UID2.hex(), name="FW_AIRSPD_TRIM")
+        assert pilot.sent[-1]["ok"] is False and "not part of a calibration" in pilot.sent[-1]["text"]
+        await restore("r2", UID2.hex())
+        assert b._param_queue.get_nowait()["name"] == "CAL_GYRO0_XOFF"
+        b._on_vehicle_reboot(0, 0)               # not confirmed again since the reboot
+        await restore("r3", UID2.hex())
+        assert pilot.sent[-1]["ok"] is False and "since it last started" in pilot.sent[-1]["text"]
 
     asyncio.run(scenario())

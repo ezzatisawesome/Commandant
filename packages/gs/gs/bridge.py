@@ -1612,9 +1612,6 @@ class Bridge:
             table.clear()
         self._forget_output_map()
         # A reopened link may be another board: its uid, and the copy compared with it, are asked again.
-        self._board_uid, self._cal_saved, self._uid_tries = None, None, 0
-        self._cal_values.clear()
-        self._cal_snapshot_due = False
         self._forget_board()
         with self._lock:
             self._vehicle = None
@@ -1650,6 +1647,14 @@ class Bridge:
         self._board_commit = None
         self._uid_tries = 0
         self._uid_asked_at = -UID_ASK_MS
+        # Which board this is, and the calibration copy compared with it, are confirmed again from the board's
+        # own AUTOPILOT_VERSION after every reboot and reopen: a board swapped behind a router keeps the link and
+        # the sysid, and a copy kept across the swap was written onto (or saved as) the wrong board.
+        self._cal_values.clear()
+        self._cal_snapshot_due = False
+        if self._board_uid is not None or self._cal_saved is not None:
+            self._board_uid, self._cal_saved = None, None
+            self._broadcast(self._calibration_message())
         self._fence_want, self._fence_at, self._fence_tries = True, 0, 0
 
     def _forget_packs(self) -> None:
@@ -2153,9 +2158,32 @@ class Bridge:
         return {"type": "calibration", "uid": self._board_uid, "stored": self._cal_store is not None,
                 "saved": self._cal_saved}
 
+    def _hitl_calibration(self) -> str | None:
+        """Why the board's CAL_* are not its own sensors' now, or None. Under SYS_HITL the simulator writes
+        simulated slots (AircraftSim's HITL), so nothing read then is adopted, kept or restored; a board whose
+        SYS_HITL has not been read is not known to be out of HITL."""
+        hitl = self._board.get(HITL_PARAM)
+        if hitl is None:
+            return f"the board's {HITL_PARAM} has not been read"
+        if hitl != 0:
+            return f"the board is in HITL ({HITL_PARAM}={hitl:g}): its calibration slots are the simulator's"
+        return None
+
+    def _restore_refusal(self, uid: Any, name: Any) -> str | None:
+        """Why a calibration restore (a param_set carrying the copy's board uid) may not be written, or None.
+        The copy goes back only onto the board it was kept for, as confirmed since the board's latest reboot."""
+        if not isinstance(name, str) or not CAL_SET.match(name):
+            return f"refused: {name!r} is not part of a calibration"
+        if self._board_uid is None:
+            return "refused: the board has not said which board it is since it last started"
+        if uid != self._board_uid:
+            return f"refused: the saved calibration is board {uid}'s, and this is board {self._board_uid}"
+        return self._hitl_calibration() and f"refused: {self._hitl_calibration()}"
+
     def _keep_calibration(self, how: str) -> bool:
         """Keep the board's calibration as last read. False when there is nowhere or nothing to keep."""
-        if self._cal_store is None or self._board_uid is None or not calibrated_any(self._cal_values):
+        if (self._cal_store is None or self._board_uid is None or not calibrated_any(self._cal_values)
+                or self._hitl_calibration() is not None):
             return False
         try:
             self._cal_saved = self._cal_store.save(self._board_uid, dict(self._cal_values), _now_ms(), how)
@@ -3988,6 +4016,7 @@ class Bridge:
                 await self._refuse(ws, "cal_ack", rid, result=None, text="nothing to keep: "
                                    + ("gs keeps no files (--no-log)" if self._cal_store is None
                                       else "the board's uid is not known yet" if self._board_uid is None
+                                      else self._hitl_calibration() if self._hitl_calibration() is not None
                                       else "the board's calibration has not been read"))
                 return
             await self._send(ws, {"type": "cal_ack", "id": rid, "ok": True, "text": "kept"})
@@ -4138,6 +4167,12 @@ class Bridge:
                     await self._refuse(ws, "param_ack", rid, "refused: the vehicle is "
                                        f"{'armed' if armed else 'not known to be disarmed'}; setup writes only while "
                                        "disarmed", result=None, name=msg.get("name"), value=msg.get("value"))
+                    return
+            if P.CAL_RESTORE_FIELD in msg:
+                why = self._restore_refusal(msg.get(P.CAL_RESTORE_FIELD), msg.get("name"))
+                if why:
+                    await self._refuse(ws, "param_ack", rid, why, result=None,
+                                       name=msg.get("name"), value=msg.get("value"))
                     return
             if rid is not None:     # never filed under None: two id-less sets would cross-deliver
                 self._pending_clients[rid] = ws

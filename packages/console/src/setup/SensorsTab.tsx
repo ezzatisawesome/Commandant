@@ -13,7 +13,7 @@ import { $preflight, type SensorStatus } from "@/link/preflight.store";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 import { $calibrationCopy } from "./calibrationCopy.store";
-import { CAL_IDLE, SIDES, calLost, calPrompt, calReduce, calRunning, type CalStep, type CalWhat, type Side } from "./calibration";
+import { CAL_IDLE, SIDES, calLost, restoreUid, calPrompt, calReduce, calRunning, type CalStep, type CalWhat, type Side } from "./calibration";
 import { applySet, summary, type SetResult } from "./paramSet";
 import { useBoard, useWriteBlocked } from "./common";
 
@@ -174,13 +174,14 @@ function CalibrationKept({ board, blocked, busy }: { board: Record<string, numbe
 	const [writing, setWriting] = useState(false);
 	const [result, setResult] = useState<SetResult | null>(null);
 	const [kept, setKept] = useState<string | null>(null);
-	const lost = busy ? null : calLost(copy?.saved?.params, board);
+	const uid = restoreUid(copy);
+	const lost = busy || uid === null ? null : calLost(copy?.saved?.params, board);
 
 	async function restore() {
-		if (!lost) return;
+		if (!lost || uid === null) return;
 		setWriting(true);
 		setResult(await applySet(lost.changes, async (name, value) => {
-			const ack = await telemetryClient.setParam(name, value, $params.get()[name]?.ptype, { setup: true });
+			const ack = await telemetryClient.setParam(name, value, $params.get()[name]?.ptype, { setup: true, calUid: uid });
 			return ack.ok ? { ok: true, value: ack.value } : { ok: false, text: ack.text || "refused" };
 		}));
 		setWriting(false);

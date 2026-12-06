@@ -141,3 +141,11 @@ export function calLost(saved: Record<string, number> | null | undefined, board:
 	const wiped = changes.some((c) => c.before === 0 && c.after !== 0);
 	return { changes, wiped };
 }
+
+/** The board uid a restore may write the copy onto, or null: only when gs has confirmed the board's uid since its
+ *  latest reboot (a `calibration` message with a uid; cleared on a reboot or a lost link) and the copy is that
+ *  board's. gs refuses any other restore itself (CAL_RESTORE_FIELD); this only keeps the button honest. */
+export function restoreUid(copy: { uid: string | null; saved: { uid: string } | null } | null | undefined): string | null {
+	if (!copy || copy.uid === null || !copy.saved || copy.saved.uid !== copy.uid) return null;
+	return copy.uid;
+}

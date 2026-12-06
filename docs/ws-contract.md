@@ -436,6 +436,15 @@ readback, disarmed and commander only) or Keep the board's (`cal_keep`,
 commander only). gs never writes the copy to the board on its own. Sent to a
 console as it connects and whenever it changes; never relayed.
 
+Which board this is is confirmed again after every reboot and link reopen (a
+board swapped behind a router keeps the link and the sysid): gs forgets the uid,
+the copy and the values read, sends `calibration` with `uid: null`, and asks
+AUTOPILOT_VERSION again. A restore's every write carries the copy's board uid
+(`param_set` field `calUid`, `CAL_RESTORE_FIELD`); gs refuses it unless that is
+the uid the board confirmed since its latest reboot and the param is part of
+the calibration. Nothing is adopted, kept or restored while the board's
+`SYS_HITL` is not 0 or not read: in HITL the CAL slots are the simulator's.
+
 ### `preflight` (go / no-go, gs → each console)
 ```json
 { "type": "preflight", "armed": false, "blocking": ["packs"],

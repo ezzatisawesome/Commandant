@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { CAL_IDLE, calLost, calPrompt, calReduce, type CalEvent } from "@/setup/calibration";
+import { CAL_IDLE, calLost, calPrompt, calReduce, restoreUid, type CalEvent } from "@/setup/calibration";
 import { CAL_SILENCE_MS } from "@/link/protocol.gen";
 
 const run = (events: CalEvent[]) => events.reduce(calReduce, CAL_IDLE);
@@ -92,5 +92,16 @@ describe("the board against the copy gs kept", () => {
 		expect(calLost(saved, { ...saved })).toBeNull();
 		expect(calLost(saved, { CAL_GYRO0_ID: 0 })).toBeNull();
 		expect(calLost(null, saved)).toBeNull();
+	});
+});
+
+describe("restoreUid", () => {
+	const saved = { uid: "aa", at: 1, how: "adopted", params: { CAL_GYRO0_ID: 1 } };
+	it("restores only onto the board the copy was kept for, as confirmed since its latest reboot", () => {
+		expect(restoreUid({ uid: "aa", saved })).toBe("aa");
+		expect(restoreUid({ uid: "bb", saved })).toBeNull();     // another board behind the same link
+		expect(restoreUid({ uid: null, saved })).toBeNull();     // rebooted, not confirmed again yet
+		expect(restoreUid({ uid: "aa", saved: null })).toBeNull();
+		expect(restoreUid(null)).toBeNull();
 	});
 });

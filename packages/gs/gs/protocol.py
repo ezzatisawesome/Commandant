@@ -150,6 +150,9 @@ BOARD_OWNED_PATTERN = r"^(RC\d+_(MIN|MAX|TRIM|REV|DZ)|CAL_\w+|SENS_BOARD_[XYZ]_O
 CALIBRATION_SET_PATTERN = r"^(CAL_(ACC|GYRO|MAG|BARO)\d_\w+|SENS_BOARD_[XY]_OFF|SENS_DPRES_OFF)$"
 #: param_set with "setup": true is a Setup write, which gs refuses while armed.
 SETUP_WRITE_FLAG = "setup"
+#: param_set carrying this field is a calibration restore: the board uid the copy was kept for. gs refuses it
+#: unless that is the uid the board confirmed (AUTOPILOT_VERSION) since its latest reboot.
+CAL_RESTORE_FIELD = "calUid"
 
 # --- geofence -----------------------------------------------------------------------
 FENCE_POLYGON_MIN_VERTICES = 3   # two points bound no area; a circle needs a radius > 0
@@ -309,6 +312,7 @@ def typescript() -> str:
         f"export const RC_IN_MODE_PARAM = {_js(RC_IN_MODE_PARAM)};",
         f"export const RC_IN_MODES: Record<number, string> = {_js(RC_IN_MODES)};",
         f"export const SETUP_WRITE_FLAG = {_js(SETUP_WRITE_FLAG)};",
+        f"export const CAL_RESTORE_FIELD = {_js(CAL_RESTORE_FIELD)};",
         f"export const BOARD_OWNED_PATTERN = new RegExp({_js(BOARD_OWNED_PATTERN)});",
         f"export const CALIBRATION_SET_PATTERN = new RegExp({_js(CALIBRATION_SET_PATTERN)});",
         "",
