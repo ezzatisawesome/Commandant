@@ -1,54 +1,27 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useStore } from "@nanostores/react";
 
-import { $commander, $gsReachable } from "@/link/link.store";
-import { $preflight, MARK, armChoice, type CheckAction, type PreflightCheck } from "@/link/preflight.store";
+import { $gsReachable } from "@/link/link.store";
+import { $preflight, MARK, armChoice, type PreflightCheck } from "@/link/preflight.store";
 import { telemetryClient } from "@/link/telemetry";
-import { pushStatus } from "@/log/log.store";
 import { $params } from "@/params/params.store";
-import { Button } from "@/shell/button";
-import { SMALL_BTN } from "@/shell/ui";
 
-// The Flight page's Preflight panel: gs's list (gs/preflight.py), one line per check, the fix only under one that
-// is not go, and one button. Arm is enabled only when every required check is ✓, and gs holds the arm to the same
-// list. When only checks an operator may knowingly fly past block, the button is "Arm anyway", which names each
-// one and asks for a typed word; gs refuses it if the list changed since, and never forces it past PX4's checks.
+// The Flight page's Preflight panel: gs's list (gs/preflight.py), one line per check and the fix only under one that
+// is not go. A checklist only: no buttons. Commands (arm, packs) are given where they live: the pack tiles, the
+// console; gs still holds an arm to PX4's own checks.
 
 const TONE = { go: "text-emerald-400", nogo: "text-red-400", wait: "text-amber-300", off: "text-white/30" } as const;
 
-type Sent = { ok: boolean | null; text: string } | null;
-
 export default function PreflightPanel() {
 	const p = useStore($preflight);
-	const commander = useStore($commander);
 	const reachable = useStore($gsReachable);
 	// The calibration and px4.toml checks need the board's params: asked for once gs is there, if none are held.
 	useEffect(() => {
 		if (reachable && Object.keys($params.get()).length === 0) telemetryClient.refreshParams();
 	}, [reachable]);
-	const [asking, setAsking] = useState<null | "arm" | "anyway">(null);
-	const [word, setWord] = useState("");
-	const [sent, setSent] = useState<Sent>(null);
 	const choice = armChoice(p);
-
-	async function arm(override: string[] | null) {
-		setAsking(null);
-		setWord("");
-		setSent({ ok: null, text: "arming…" });
-		try {
-			const ack = await telemetryClient.sendCommand("arm", override ? { preflight: true, override } : { preflight: true });
-			const text = ack.ok ? "armed" : ack.text || "refused";
-			setSent({ ok: ack.ok, text });
-			pushStatus(ack.ok ? 6 : 4, `Arm from Preflight${override ? ` past ${override.join(", ")}` : ""}: ${text}`);
-		} catch (e) {
-			setSent({ ok: false, text: e instanceof Error ? e.message : "no answer" });
-		}
-	}
-
-	const want = asking === "anyway" ? "ANYWAY" : "ARM";
-	const go = () => void arm(asking === "anyway" ? choice.past.map((c) => c.key) : null);
 	const headline = !p ? { text: "Waiting for gs…", tone: "text-white/50" }
 		: p.armed ? { text: "Armed", tone: "text-amber-300" }
 		: choice.kind === "arm" ? { text: "Ready to arm", tone: "text-emerald-400" }
@@ -56,42 +29,7 @@ export default function PreflightPanel() {
 
 	return (
 		<div data-preflight-panel className="w-[24rem] max-w-full text-[12px] text-white">
-			<div className="flex items-center gap-2 pb-1.5">
-				<span className={`text-[13px] font-semibold ${headline.tone}`}>{headline.text}</span>
-				<span className="flex-1" />
-				{p?.armed ? null : choice.kind === "anyway" ? (
-					<Button size="sm" variant="outline" className="h-7 border-amber-400/50 px-3 text-[11px] text-amber-200"
-						disabled={commander === false || asking !== null} onClick={() => setAsking("anyway")}>Arm anyway…</Button>
-				) : (
-					<Button size="sm" className="h-7 bg-emerald-600 px-4 text-[12px] font-semibold text-white hover:bg-emerald-500 disabled:bg-white/10 disabled:text-white/40"
-						disabled={choice.kind !== "arm" || asking !== null}
-						title={choice.kind === "arm" ? "Type ARM to confirm" : "Every required check must be ✓"}
-						onClick={() => setAsking("arm")}>Arm</Button>
-				)}
-			</div>
-
-			{asking ? (
-				<div role="alert" className={`mb-1.5 rounded border p-2 ${asking === "anyway" ? "border-amber-400/50 bg-amber-400/10" : "border-emerald-500/40 bg-emerald-500/10"}`}>
-					<div className="mb-1.5 text-white/85">
-						{asking === "anyway"
-							? <>Arm past <b>{choice.past.map((c) => c.label).join(", ")}</b>. PX4 still runs its own checks.</>
-							: "Every check is ✓. The motor can spin once armed."}
-					</div>
-					<div className="flex items-center gap-2">
-						<input autoFocus value={word} onChange={(e) => setWord(e.target.value)} placeholder={`type ${want}`}
-							aria-label={`Type ${want} to confirm`}
-							onKeyDown={(e) => {
-								if (e.key === "Enter" && word === want) go();
-								if (e.key === "Escape") { e.stopPropagation(); setAsking(null); setWord(""); }
-							}}
-							className="h-7 w-28 rounded border border-white/20 bg-transparent px-2 font-mono text-white" />
-						<Button size="sm" className="h-7 px-3 text-[11px]" disabled={word !== want} onClick={go}>Arm</Button>
-						<Button size="sm" variant="outline" className="h-7 px-3 text-[11px]" onClick={() => { setAsking(null); setWord(""); }}>Cancel</Button>
-					</div>
-				</div>
-			) : null}
-			{sent ? <div className={`mb-1 ${sent.ok === false ? "text-red-400" : sent.ok ? "text-emerald-400" : "text-white/50"}`}>{sent.text}</div> : null}
-
+			<div className={`pb-1.5 text-[13px] font-semibold ${headline.tone}`}>{headline.text}</div>
 			<ul className="divide-y divide-white/5">
 				{(p?.checks ?? []).map((c) => <Row key={c.key} c={c} />)}
 			</ul>
@@ -103,21 +41,6 @@ export default function PreflightPanel() {
 }
 
 function Row({ c }: { c: PreflightCheck }) {
-	const [busy, setBusy] = useState<string | null>(null);
-	const [said, setSaid] = useState<Sent>(null);
-	async function run(a: CheckAction) {
-		setBusy(a.label);
-		setSaid(null);
-		try {
-			const ack = await telemetryClient.commandPack(a.args.node, a.args.action);
-			setSaid({ ok: ack.ok, text: ack.text || (ack.ok ? "accepted" : "refused") });
-			pushStatus(ack.ok ? 6 : 4, ack.text || a.label);
-		} catch (e) {
-			setSaid({ ok: false, text: e instanceof Error ? e.message : "no answer" });
-		} finally {
-			setBusy(null);
-		}
-	}
 	const open = c.state === "nogo" || c.state === "wait";
 	return (
 		<li className="grid grid-cols-[1rem_5.5rem_minmax(0,1fr)] items-baseline gap-x-2 py-1">
@@ -127,16 +50,8 @@ function Row({ c }: { c: PreflightCheck }) {
 				{c.text}
 				{c.required ? null : <span className="ml-1.5 text-[10px] text-white/30">not required</span>}
 			</span>
-			{open && (c.fix || c.do?.length) ? (
-				<div className="col-start-3 flex flex-wrap items-center gap-2 text-[11px] text-white/70">
-					{c.fix ? <span className="[overflow-wrap:anywhere]">{c.fix}</span> : null}
-					{c.do?.map((a) => (
-						<Button key={a.label} size="sm" className={SMALL_BTN} disabled={busy !== null} onClick={() => void run(a)}>
-							{busy === a.label ? "…" : a.label}
-						</Button>
-					))}
-					{said ? <span className={said.ok ? "text-emerald-400" : "text-red-400"}>{said.text}</span> : null}
-				</div>
+			{open && c.fix ? (
+				<div className="col-start-3 text-[11px] text-white/70 [overflow-wrap:anywhere]">{c.fix}</div>
 			) : null}
 		</li>
 	);
