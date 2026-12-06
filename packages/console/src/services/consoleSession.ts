@@ -15,10 +15,11 @@ import {
 	dangerOf, describeAction, helpLines, isConfirmWord, mavCmdOf, parseCommand, toWire, tracksCmdLog,
 	type Action, type ParseContext,
 } from "@/lib/console/parse";
-import { inFlight, practiceLines, readCmdLog, statusLine, type CmdLog, type WhoTone } from "@/lib/console/lines";
+import { inFlight, practiceLines, readCmdLog, type CmdLog, type WhoTone } from "@/lib/console/lines";
+import { addLog } from "@/stores/log.store";
 import { CONFIRM_TTL_MS, FINAL_TIMEOUT_MS, ScriptRunner, type RunSnapshot, type RunnerTransport } from "@/lib/console/runner";
 import {
-	$cmdLogs, $promptConfirm, $run, type PromptConfirm, $scripts, $scriptsError, addCmdLog, addLocal, addLog, addSessionLine,
+	$cmdLogs, $promptConfirm, $run, type PromptConfirm, $scripts, $scriptsError, addCmdLog, addLocal, addSessionLine,
 	cmdSocketOpened, loadPastRuns, markMine, nextRunNo, pushHistory, recordRun, setCmdHistory,
 } from "@/stores/console.store";
 
@@ -433,7 +434,6 @@ export function startConsoleSession(): () => void {
 	$clientName.set(readName());
 	loadPastRuns();
 	let practicePrev: PracticeState | null = $practice.get();
-	let logSeq = 0;
 	const offMsg = telemetryClient.onMessage((m) => {
 		switch (m.type) {
 			case "cmd_log": {
@@ -451,9 +451,6 @@ export function startConsoleSession(): () => void {
 				for (const c of items) if (c.phase === "final" || c.phase === "refused") sentHere.delete(c.cmd);
 				break;
 			}
-			case "statustext":
-				addLog(statusLine(`s${logSeq++}`, m as unknown as Parameters<typeof statusLine>[1]));
-				break;
 			case "practice": {
 				const next = m as unknown as PracticeState;
 				for (const l of practiceLines(practicePrev, next, $opsShared.get(), Date.now())) addLog(l);
@@ -463,14 +460,8 @@ export function startConsoleSession(): () => void {
 			case "commander":
 				// The $commander listener below has already aborted a run with this text as the reason
 				// (telemetry.ts sets it first); this repeats it for a run that began without command.
+				// The line in the log is telemetry.ts's.
 				if (m.held !== true) runner().onCommander(false, typeof m.text === "string" && m.text ? m.text : "another console took command");
-				addLog({ key: `n${logSeq++}`, t: Date.now(), who: "gs", tone: "gs", kind: "px4", sev: m.held === true ? 6 : 4,
-					text: m.held === true ? "this console has command" : `lost command: ${m.text || "another console took command"}`, meta: "authority", detail: "gs `commander` message" });
-				break;
-			case "vehicle_reboot":
-				addLog({ key: `n${logSeq++}`, t: typeof m.t === "number" ? m.t : Date.now(), who: "gs", tone: "gs", kind: "px4", sev: 4,
-					text: "the vehicle rebooted: cached parameters cleared", meta: "reboot",
-					detail: `aborted: ${Array.isArray(m.aborted) && m.aborted.length ? m.aborted.join(", ") : "nothing"}` });
 				break;
 			case "scripts":
 				if (m.id === undefined && Array.isArray(m.items)) $scripts.set(m.items as { name: string }[]);

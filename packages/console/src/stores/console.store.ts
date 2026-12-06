@@ -7,7 +7,7 @@ import type { RunSnapshot } from "@/lib/console/runner";
 // The /console page's state. Filled by services/consoleSession.ts from gs's messages; nothing here talks to gs.
 
 const MAX_LOGS = 600;
-const MAX_LINES = 600;
+const MAX_LINES = 600;   // the Logs panel's lines are stores/log.store.ts
 
 /** Every cmd_log heard (cmd_history on connect, then live), oldest first. */
 export const $cmdLogs = atom<CmdLog[]>([]);
@@ -15,8 +15,6 @@ export const $cmdLogs = atom<CmdLog[]>([]);
 export const $mine = atom<Record<string, string>>({});
 /** Lines that are the console's own: parse errors, dry runs, help, param get, mission and practice replies. */
 export const $localLines = atom<ConsoleLine[]>([]);
-/** The Logs panel: PX4 text, gs notices, practice faults and their grades. */
-export const $logLines = atom<ConsoleLine[]>([]);
 
 /** The Commands panel: cmd_log phases and local lines, by time (a stable merge: each list is already in order). */
 export const $commandLines = computed([$cmdLogs, $mine, $localLines], (logs, mine, local) => {
@@ -72,18 +70,6 @@ let localSeq = 0;
 export function addLocal(line: Omit<ConsoleLine, "key" | "t"> & { t?: number }) {
 	const l: ConsoleLine = { ...line, key: `l${localSeq++}`, t: line.t ?? Date.now() };
 	$localLines.set(capped([...$localLines.get(), l], MAX_LINES));
-}
-
-/** The newest warning-or-worse log line not dismissed, shown inline under the Logs title. */
-export const $warning = atom<ConsoleLine | null>(null);
-
-export function addLog(line: ConsoleLine) {
-	$logLines.set(capped([...$logLines.get(), line], MAX_LINES));
-	if ((line.kind === "px4" && (line.sev ?? 7) <= 4) || (line.kind === "fail" && line.graded)) $warning.set(line);
-}
-
-export function dismissWarning() {
-	$warning.set(null);
 }
 
 /** A dangerous command typed at the prompt, waiting for its word. */

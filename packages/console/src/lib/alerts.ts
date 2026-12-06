@@ -1,6 +1,6 @@
 // Which autopilot messages interrupt the operator, and for how long. Pure, so the policy is testable.
 
-import type { StatusEntry } from "@/stores/statustext.store";
+import type { StatusEntry } from "@/stores/log.store";
 
 /** MAV_SEVERITY: 0 emergency, 1 alert, 2 critical, 3 error, 4 warning, 5 notice, 6 info, 7 debug. */
 export const SEV_ERROR = 3;
@@ -31,7 +31,7 @@ export interface AlertSelection {
 
 /** What to show: worst severity first, then newest, so three later warnings cannot push a pack LOCKOUT off screen. */
 export function selectAlerts(
-	entries: StatusEntry[], dismissed: ReadonlySet<number>, limit = 3,
+	entries: StatusEntry[], dismissed: ReadonlySet<string>, limit = 3,
 ): AlertSelection {
 	const alerts: Alert[] = [];
 	for (let i = entries.length - 1; i >= 0; i--) {

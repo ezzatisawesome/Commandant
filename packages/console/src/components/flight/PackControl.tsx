@@ -5,7 +5,7 @@ import { useStore } from "@nanostores/react";
 
 import { $linkState, $commander } from "@/stores/link.store";
 import { telemetryClient } from "@/services/telemetry";
-import { pushStatus } from "@/stores/statustext.store";
+import { pushStatus } from "@/stores/log.store";
 import {
 	PACK_ACTIONS, PACK_OFF_CONFIRM, packCommandBlocked, packResultText, type PackAction, type PackTile,
 } from "@/lib/packs";

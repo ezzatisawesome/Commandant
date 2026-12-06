@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useStore } from "@nanostores/react";
 
-import { $statusTexts } from "@/stores/statustext.store";
+import { $statusTexts } from "@/stores/log.store";
 import { logFeedBox, logFeedFit, LOG_FEED_LEFT, LOG_FEED_TOP } from "@/lib/hud";
 
 // The live autopilot feed, top-left: the last STATUSTEXT lines, coloured by severity, pointer-events-none.

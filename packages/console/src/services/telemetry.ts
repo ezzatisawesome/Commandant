@@ -29,7 +29,8 @@ import { applyDaylight } from "@/lib/renderQuality";
 import { $linkState, $commander, $gsReachable, $clientName, loseCommand } from "@/stores/link.store";
 import { $commandToken, $tokenRequired } from "@/stores/token.store";
 import { $replay } from "@/stores/replay.store";
-import { pushStatus } from "@/stores/statustext.store";
+import { addLog, logKey } from "@/stores/log.store";
+import { statusLine } from "@/lib/console/lines";
 import {
 	upsertParam, upsertParams, setParamProgress, clearParams, markParamsStale,
 } from "@/stores/params.store";
@@ -180,8 +181,8 @@ export class TelemetryClient {
 			} else if (type === "link") {
 				$linkState.set((msg as { state: LinkState }).state);
 			} else if (type === "statustext") {
-				const s = msg as { severity: number; text: string; t: number };
-				pushStatus(s.severity, s.text, s.t);
+				// The one log (stores/log.store.ts): the Logs panel, the feed and the alerts all read it.
+				addLog(statusLine(logKey("s"), msg as unknown as Parameters<typeof statusLine>[1]));
 			} else if (type === "params") {
 				// gs coalesces streamed PARAM_VALUEs into batches (one store write each).
 				const items = (msg as { items?: unknown }).items;
@@ -247,23 +248,22 @@ export class TelemetryClient {
 				const c = msg as { held?: boolean; text?: string };
 				if (c.held === true) $commander.set(true);
 				else loseCommand(false, c.text || "another console took command");
-				if (c.held !== true) {
-					pushStatus(SEVERITY_WARNING,
-						c.text || "another console took command", Date.now());
-				}
+				addLog({ key: logKey(), t: Date.now(), who: "gs", tone: "gs", kind: "px4", sev: c.held === true ? 6 : SEVERITY_WARNING,
+					text: c.held === true ? "this console has command" : `lost command: ${c.text || "another console took command"}`,
+					meta: "authority", detail: "gs `commander` message" });
 			} else if (type === "vehicle_reboot") {
 				// PX4 reverts every unsaved param on a restart, so the cached table
 				// would show an edit the vehicle has dropped. A reboot is also a new
 				// run: gs has dropped its copy of the track, and so does the screen.
-				const r = msg as { bootMs?: number; t?: number };
+				const r = msg as { bootMs?: number; t?: number; aborted?: unknown };
 				clearParams();
 				clearRun();
 				$missionCurrent.set(null);
 				$missionReached.set(null);
 				$missionProgress.set(null);
-				pushStatus(SEVERITY_WARNING,
-					"vehicle rebooted — parameters cleared, re-read them before trusting any value",
-					r.t ?? Date.now());
+				addLog({ key: logKey(), t: r.t ?? Date.now(), who: "gs", tone: "gs", kind: "px4", sev: SEVERITY_WARNING,
+					text: "vehicle rebooted — parameters cleared, re-read them before trusting any value", meta: "reboot",
+					detail: `aborted: ${Array.isArray(r.aborted) && r.aborted.length ? r.aborted.join(", ") : "nothing"}` });
 			} else if (type === "ops") {
 				receiveSharedPlan((msg as unknown as { plan: OpsPlan }).plan);
 			} else if (type === "practice") {

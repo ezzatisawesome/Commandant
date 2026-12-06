@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useStore } from "@nanostores/react";
 
-import { $logLines, $warning, dismissWarning } from "@/stores/console.store";
+import { $logLines, $warning, dismissWarning } from "@/stores/log.store";
 import { $commander, $gsReachable, $linkState } from "@/stores/link.store";
 import { $commandToken, $tokenRequired, setCommandToken } from "@/stores/token.store";
 import { takeCommand } from "@/services/consoleSession";

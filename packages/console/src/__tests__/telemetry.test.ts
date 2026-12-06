@@ -8,7 +8,7 @@ import { Cartesian3 } from "cesium";
 import { $linkState, $commander, $gsReachable } from "@/stores/link.store";
 import { $params, $paramsStale } from "@/stores/params.store";
 import { $missionCurrent, $missionProgress, $missionReached, $missionItems, setMissionItems, $planRead, clearPlanRead, $vehicleMission, setVehicleMission, missionMatchesVehicle } from "@/stores/mission.store";
-import { $statusTexts, clearStatus } from "@/stores/statustext.store";
+import { $logLines, $statusTexts, clearLog } from "@/stores/log.store";
 
 let client: TelemetryClient;
 beforeEach(() => {
@@ -17,7 +17,7 @@ beforeEach(() => {
 	$aircraftStore.set(null); $trailStore.set([]); $params.set({});
 	$historyStore.set([]); $derived.set(EMPTY_DERIVED);
 	$missionCurrent.set(null); $missionReached.set(null); $missionProgress.set(null);
-	clearStatus(); clearPlanRead(); setVehicleMission(null); setMissionItems([]);
+	clearLog(); clearPlanRead(); setVehicleMission(null); setMissionItems([]);
 	client = new TelemetryClient("ws://test:8790");
 });
 afterEach(() => { client.disconnect(); vi.useRealTimers(); });
@@ -81,6 +81,18 @@ describe("message routing", () => {
 		unsub();
 		expect(n).toBe(1);
 		expect($params.get().B.value).toBe(2);
+	});
+});
+
+describe("one log", () => {
+	it("puts each STATUSTEXT in the one log once: the Logs panel, the feed and the alerts read the same line", () => {
+		client.connect(); ws().open();
+		ws().recv({ type: "statustext", severity: 2, t: 5, source: "pack", pack: 2, node: 41,
+			what: "Pack 2 locked out.", now: "off", do: "Wait.", text: "Pack 2 locked out. Now: off Do: Wait." });
+		expect($logLines.get()).toHaveLength(1);
+		expect($logLines.get()[0].text).toBe("Pack 2 locked out.");
+		// The feed and the alerts show the whole sentence, as gs said it.
+		expect($statusTexts.get()).toEqual([{ id: $logLines.get()[0].key, severity: 2, t: 5, text: "Pack 2 locked out. Now: off Do: Wait." }]);
 	});
 });
 

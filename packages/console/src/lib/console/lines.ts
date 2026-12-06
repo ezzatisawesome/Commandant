@@ -28,6 +28,9 @@ export interface ConsoleLine {
 	detail: string;
 	/** A Logs filter group beyond its kind: a graded verdict counts as a fault line. */
 	graded?: boolean;
+	/** The sentence as it was said, when `text` is a shortened form (a pack's whole "what, now, do"). The feed
+	 *  and the alerts show this. */
+	said?: string;
 }
 
 export const MARK: Record<LineKind, string> = { sent: "›", ok: "✓", wait: "…", retry: "↻", fail: "✗", px4: "·", fault: "◆" };
@@ -173,6 +176,10 @@ const SEV = ["emergency", "alert", "critical", "error", "warning", "notice", "in
 
 /** A statustext as a Logs line: gs's notices begin `gs:`, practice's `practice:`; a pack's event is gs's. */
 export function statusLine(key: string, m: { severity: number; text: string; t?: number; source?: string; pack?: number; what?: string; now?: string; do?: string }): ConsoleLine {
+	return { ...statusLineOf(key, m), said: m.text };
+}
+
+function statusLineOf(key: string, m: { severity: number; text: string; t?: number; source?: string; pack?: number; what?: string; now?: string; do?: string }): ConsoleLine {
 	const t = m.t ?? Date.now();
 	const sevName = SEV[m.severity] ?? String(m.severity);
 	const base = `STATUSTEXT sev ${m.severity} (${sevName.toUpperCase()})`;

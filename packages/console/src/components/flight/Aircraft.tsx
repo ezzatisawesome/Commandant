@@ -45,7 +45,7 @@ import {
 } from "@/stores/viewControls.store";
 import { $linkState } from "@/stores/link.store";
 import { $eyeStation, $opsEdit } from "@/stores/ops.store";
-import { pushStatus } from "@/stores/statustext.store";
+import { pushStatus } from "@/stores/log.store";
 import { telemetryClient } from "@/services/telemetry";
 import { IS_VIEW } from "@/lib/envs";
 import { nodeTransformations } from "@/lib/modelAnimation";

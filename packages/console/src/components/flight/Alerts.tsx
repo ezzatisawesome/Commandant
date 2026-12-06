@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "@nanostores/react";
 import { AlertTriangle, X } from "lucide-react";
 
-import { $statusTexts } from "@/stores/statustext.store";
+import { $statusTexts } from "@/stores/log.store";
 import { selectAlerts, dwellMs, SEV_ERROR } from "@/lib/alerts";
 
 // Transient alerts, top centre: PX4's warnings and errors (STATUSTEXT) must interrupt, not sit in a log.
@@ -12,7 +12,7 @@ import { selectAlerts, dwellMs, SEV_ERROR } from "@/lib/alerts";
 
 export default function Alerts() {
 	const entries = useStore($statusTexts);
-	const [dismissed, setDismissed] = useState<ReadonlySet<number>>(new Set());
+	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
 	// Older alerting entries retired without being shown: reported as a count, never replayed.
 	const [suppressed, setSuppressed] = useState(0);
 	const { visible: alerts, overflow } = selectAlerts(entries, dismissed);
@@ -33,7 +33,7 @@ export default function Alerts() {
 
 	// One timer per non-sticky alert, in a ref keyed by id and never re-armed: cleared in the effect's
 	// cleanup, every new arrival gave each alert on screen a fresh dwell.
-	const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+	const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 	const visibleKey = alerts.map((a) => a.id).join(",");
 	useEffect(() => {
 		for (const a of alerts) {

@@ -3,14 +3,14 @@ import { describe, it, expect } from "vitest";
 import {
 	isAlerting, dwellMs, selectAlerts, SEV_ERROR, SEV_WARNING,
 } from "@/lib/alerts";
-import type { StatusEntry } from "@/stores/statustext.store";
+import type { StatusEntry } from "@/stores/log.store";
 import { GROUP_STALE_MS, groupAgeMs, isNum } from "@/lib/flightGeometry";
 
 // Too strict and a failsafe goes unseen; too loose and the operator learns to ignore the banner.
 
 let seq = 0;
 const entry = (severity: number, text = "msg"): StatusEntry =>
-	({ id: seq++, severity, text, t: 1_700_000_000_000 });
+	({ id: `e${seq++}`, severity, text, t: 1_700_000_000_000 });
 
 describe("which messages interrupt", () => {
 	it("interrupts for warning and worse", () => {
@@ -45,7 +45,7 @@ describe("how long an alert stays", () => {
 
 describe("selecting what to show", () => {
 	const shown = (
-		entries: StatusEntry[], dismissed: ReadonlySet<number> = new Set(), limit?: number,
+		entries: StatusEntry[], dismissed: ReadonlySet<string> = new Set(), limit?: number,
 	) => selectAlerts(entries, dismissed, limit).visible;
 
 	it("shows nothing when the log is quiet", () => {
@@ -127,9 +127,9 @@ describe("a backlog must not be replayed in reverse", () => {
 	// Traced: each dwell timeout promoted the next three OLDER entries as fresh toasts, so ten
 	// warnings replayed for 48 s and ended with the OLDEST alone on screen. `run` simulates the fix.
 	function run(entries: StatusEntry[]) {
-		let dismissed = new Set<number>();
+		let dismissed = new Set<string>();
 		let suppressed = 0;
-		const armed = new Set<number>();
+		const armed = new Set<string>();
 		const frames: string[][] = [];
 		// Each pass is "React re-rendered, then every armed dwell expired".
 		for (let pass = 0; pass < 6; pass++) {
@@ -175,7 +175,7 @@ describe("a backlog must not be replayed in reverse", () => {
 	it("keeps the newest alert visible when a trickle arrives behind it", () => {
 		// A new arrival used to re-arm every visible alert, so under a trickle a toast stayed up all flight.
 		const a = entry(4, "first");
-		const armedAt = new Map<number, number>();
+		const armedAt = new Map<string, number>();
 		for (let tick = 0; tick < 3; tick++) {
 			const log = [a, ...Array.from({ length: tick }, (_, i) => entry(4, `later${i}`))];
 			for (const v of selectAlerts(log, new Set()).visible) {

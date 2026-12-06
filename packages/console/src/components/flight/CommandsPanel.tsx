@@ -5,7 +5,7 @@ import { useStore } from "@nanostores/react";
 
 import { $linkState, $commander } from "@/stores/link.store";
 import { telemetryClient } from "@/services/telemetry";
-import { pushStatus } from "@/stores/statustext.store";
+import { pushStatus } from "@/stores/log.store";
 import { IS_VIEW } from "@/lib/envs";
 import { CommandBar } from "./CommandBar";
 import { MESSAGE_IDS, STREAM_CHOICES } from "@/link/protocol.gen";
