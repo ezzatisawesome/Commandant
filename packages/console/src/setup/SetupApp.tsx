@@ -11,8 +11,9 @@ import { RadioTab } from "./RadioTab";
 import { FlightModesTab } from "./FlightModesTab";
 import { ActuatorsTab } from "./ActuatorsTab";
 import { PowerTab } from "./PowerTab";
+import { FirmwareTab } from "./FirmwareTab";
 
-const TABS = [["sensors", "Sensors"], ["radio", "Radio"], ["modes", "Flight modes"], ["actuators", "Actuators"], ["power", "Power"]] as const;
+const TABS = [["sensors", "Sensors"], ["radio", "Radio"], ["modes", "Flight modes"], ["actuators", "Actuators"], ["power", "Power"], ["firmware", "Firmware"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 // The Setup page: sections straight on the page, no box around them. Every write here is the command holder's,
@@ -43,7 +44,7 @@ export default function SetupApp() {
 				<div className="mt-3">
 					<ErrorBoundary name={tab}>
 						{tab === "sensors" ? <SensorsTab /> : tab === "radio" ? <RadioTab files={files} /> : tab === "modes" ? <FlightModesTab files={files} />
-							: tab === "actuators" ? <ActuatorsTab files={files} /> : <PowerTab />}
+							: tab === "actuators" ? <ActuatorsTab files={files} /> : tab === "power" ? <PowerTab /> : <FirmwareTab />}
 					</ErrorBoundary>
 				</div>
 			</div>

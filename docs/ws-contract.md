@@ -475,6 +475,34 @@ if it covers every blocking check and names neither `link` nor `command`
 recorded in the event log. A plain `arm` (the console, the command bar) is not
 held to the list; PX4's own checks decide it as before.
 
+### Flashing the board: `firmware_list`, `flash`
+```json
+{ "type": "firmware_list", "id": "<uuid>" }       →   { "type": "firmware", "id": "<uuid>", "reason": null,
+   "dir": "/home/pi/firmware", "script": "/home/pi/Commandant/router/flash.sh",
+   "images": [ { "name": "px4_fmu-v6x_default.px4", "bytes": 2091733, "modifiedMs": 1796356496789,
+                 "commit": "a1b2c3d4e5", "boardId": 53, "valid": true } ],
+   "running": null, "lines": [], "result": null }
+{ "type": "flash", "id": "<uuid>", "name": "px4_fmu-v6x_default.px4" }   →   { "type": "flash_ack", "id": "<uuid>", "ok": true, "text": "flashing px4_fmu-v6x_default.px4" }
+{ "type": "flash_start", "name": "px4_fmu-v6x_default.px4", "since": 1796356496789 }
+{ "type": "flash_log", "line": "[flash] stopping the router service", "t": 1796356496790 }
+{ "type": "flash_done", "ok": true, "text": "flashed a1b2c3d4e5 OK, router running", "code": 0, "commit": "a1b2c3d4e5", "name": "px4_fmu-v6x_default.px4" }
+```
+Both paths are declared, never searched for: `--firmware-dir` (GS_FIRMWARE_DIR,
+the `.px4` images, not below it) and `--flash-script` (GS_FLASH_SCRIPT,
+Commandant's `router/flash.sh`). Unset, `reason` says which and nothing can be
+flashed. An image is a file name in that folder, never a path. `flash` is the
+commander's, refused unless the board is on a live link and says it is
+disarmed (a board that does not talk is flashed by hand), and one at a time.
+gs runs `<script> <image>` in its own session and sends every line it prints
+(stdout and stderr; a `\r` progress bar at most 4 per second) to every console,
+never relayed. `ok` only when the script exits 0 **and** printed `flashed
+<commit> OK, router running`. No output for 150 s (or 600 s in all) is a
+stall: gs sends the group SIGTERM, which flash.sh turns into its exit path
+(the router started again), and SIGKILL after 30 s. The verdict is also a `gs:`
+statustext and an event-log line. While the board is flashed the router is
+stopped, so the link goes down; the Firmware tab says so and waits for the
+board to come back. A console that connects mid-flash is sent `firmware`.
+
 ### `hello` (a console names itself) and `presence` (who is connected)
 ```json
 { "type": "hello", "name": "Ezzat's MacBook" }

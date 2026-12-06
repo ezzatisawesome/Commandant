@@ -233,6 +233,11 @@ def main() -> int:
                              "compares the board's params with config/aircraft/<name>/px4.toml")
     parser.add_argument("--aircraft", default=os.environ.get("AIRCRAFTSIM_AIRCRAFT", ""), metavar="NAME",
                         help="the aircraft folder in --aircraftsim-dir ($AIRCRAFTSIM_AIRCRAFT)")
+    parser.add_argument("--firmware-dir", default=os.environ.get("GS_FIRMWARE_DIR", ""), metavar="DIR",
+                        help="the folder of .px4 images the Setup page may flash ($GS_FIRMWARE_DIR); with "
+                             "--flash-script. Unset, flashing from the page is off and says so")
+    parser.add_argument("--flash-script", default=os.environ.get("GS_FLASH_SCRIPT", ""), metavar="FILE",
+                        help="the script that flashes an image: Commandant's router/flash.sh ($GS_FLASH_SCRIPT)")
     parser.add_argument("--wait-for-port", action="store_true",
                         default=os.environ.get("GS_WAIT_FOR_PORT", "") not in ("", "0"),
                         help="when the serial port is held by another process at start, "
@@ -427,6 +432,8 @@ def main() -> int:
         packs=packs,
         aircraftsim_dir=args.aircraftsim_dir or None,
         aircraft=args.aircraft or None,
+        firmware_dir=args.firmware_dir or None,
+        flash_script=args.flash_script or None,
         mavlink_endpoint=args.mavlink or None,
         json_port=args.json_port,
         json_host=args.json_host,

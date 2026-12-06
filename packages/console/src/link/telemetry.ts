@@ -34,6 +34,7 @@ import { $replay } from "@/link/replay.store";
 import { addLog, logKey } from "@/log/log.store";
 import { statusLine, type StatusTextMessage } from "@/commands/lines";
 import { $preflight, type PreflightMessage } from "@/link/preflight.store";
+import { flashDone, flashLine, flashStarted, setFirmware, type FirmwareState, type FlashResult } from "@/setup/firmware.store";
 import {
 	upsertParam, upsertParams, setParamProgress, clearParams, markParamsStale,
 } from "@/params/params.store";
@@ -257,6 +258,22 @@ export class TelemetryClient {
 				this.settlePlan(this.pendingRally, msg as RallyAckMessage);
 			} else if (type === "status") {
 				this.settle(this.pendingStatus, STATUS_ID, msg as StatusMessage);
+			} else if (type === "firmware") {
+				// The Firmware tab's state (gs flash.py): asked for, or sent unasked as a flash starts and ends.
+				const m = msg as unknown as Partial<FirmwareState> & { id?: string };
+				setFirmware(m);
+				if (typeof m.id === "string") this.settle(this.pendingReplies, m.id, { ok: true, text: "" });
+			} else if (type === "flash_ack") {
+				const a = msg as unknown as { id: string; ok: boolean; text: string };
+				this.noteAuthority(a);
+				this.settle(this.pendingReplies, a.id, { ok: a.ok, text: a.text });
+			} else if (type === "flash_start") {
+				const m = msg as unknown as { name: string; since: number };
+				flashStarted(m.name, m.since);
+			} else if (type === "flash_log") {
+				flashLine(String((msg as unknown as { line: unknown }).line ?? ""));
+			} else if (type === "flash_done") {
+				flashDone(msg as unknown as FlashResult);
 			} else if (type === "preflight") {
 				$preflight.set(msg as unknown as PreflightMessage);
 			} else if (type === "calibration") {
@@ -682,6 +699,17 @@ export class TelemetryClient {
 	/** Ask gs to keep the board's calibration as it is now, in place of the copy it holds (cal_keep). */
 	keepCalibration(): Promise<Reply> {
 		return this.request({ type: "cal_keep" });
+	}
+
+	/** What gs can flash: the declared folder's images, and the run in progress or the last one (a `firmware`). */
+	listFirmware(): Promise<Reply> {
+		return this.request({ type: "firmware_list" });
+	}
+
+	/** Flash an image from gs's declared folder, by name (commander only, the vehicle known disarmed). The answer
+	 *  is only that it started; its lines and verdict arrive as flash_log and flash_done. */
+	flash(name: string): Promise<Reply> {
+		return this.request({ type: "flash", name });
 	}
 
 	saveScript(name: string, text: string): Promise<ScriptReply> {

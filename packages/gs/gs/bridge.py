@@ -285,6 +285,7 @@ from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here
 from .events import EventDecoder, find_metadata
 from .explain import Context as ExplainContext, FailingChecks, explain, is_check
 from . import preflight as _preflight
+from . import flash as _flash
 from .flightlog import FlightLog
 from .ftp import FtpRead
 from .mission import (  # noqa: F401  (tests and frame_diff reach these here)
@@ -379,7 +380,7 @@ ASKED_MAX = 256                  # request ids remembered, to name a refusal in 
 ASKED_TEXT_MAX = 80
 CMD_HISTORY_MAX = 200             # cmd_log messages a console is sent on connect
 CONSOLE_WRITES = ("command", "command_raw", "param_set")
-NOT_RELAYED = frozenset({"scripts", "calibration"})      # broadcasts the public viewer is never sent
+NOT_RELAYED = frozenset({"scripts", "calibration", "firmware", "flash_start", "flash_log", "flash_done"})      # broadcasts the public viewer is never sent
 # The commanded-path overlay (targetLat/Lon/Alt) is PX4's POSITION_TARGET_GLOBAL_INT
 # and nothing else (see FEED_KEYS). The sim's feed carried a target too, and the
 # two took turns on a 2 s timer: the feed projects the setpoint about ITS OWN
@@ -1316,6 +1317,8 @@ class Bridge:
         packs: tuple[int, ...] | None = None,
         aircraftsim_dir: str | None = None,
         aircraft: str | None = None,
+        firmware_dir: str | None = None,
+        flash_script: str | None = None,
     ) -> None:
         # What the vehicle is. The command line has no default; this one is for
         # code that builds a Bridge directly.
@@ -1326,6 +1329,8 @@ class Bridge:
         # The packs' CAN node ids and the aircraft's px4.toml, as declared: what preflight.py checks against.
         self.packs_declared = tuple(packs) if packs is not None else None
         self._toml = _preflight.Px4Toml(aircraftsim_dir, aircraft)
+        # Flashing from the Setup page (flash.py): the image folder and the flash script, as declared.
+        self.firmware = _flash.Firmware(firmware_dir, flash_script)
         # The one link, as declared: opened and reopened as given, never
         # searched for. None serves a replay, which has no link.
         if mavlink_endpoint == _endpoint.AUTO:
@@ -3988,6 +3993,12 @@ class Bridge:
             await self._send(ws, {"type": "cal_ack", "id": rid, "ok": True, "text": "kept"})
             self._broadcast(self._calibration_message())
 
+        elif mtype == "firmware_list":      # read-only, open to any console: what could be flashed
+            await self._send(ws, {**self.firmware.state(), "id": rid})
+
+        elif mtype == "flash":
+            await self._on_flash(ws, rid, msg.get("name"), commander)
+
         elif mtype == "hello":      # a console names itself for the presence list; it grants nothing
             if self._presence.name(ws, _console.label(msg.get("name"), "name")):
                 self._presence_changed()
@@ -4193,6 +4204,58 @@ class Bridge:
                 if rid is not None:
                     self._pending_clients[rid] = ws
                 self._mission_queue.put({"kind": "set_current", "id": rid, "seq": seq})
+
+    # --- flashing the board (flash.py) ------------------------------------------------
+    async def _on_flash(self, ws: Any, rid: Any, name: Any, commander: bool) -> None:
+        """Flash the board with an image from the declared folder: the command holder's, only with the board on the
+        link and saying it is disarmed, one at a time. Answered at once; the run streams to every console."""
+        if not commander:
+            await self._refuse(ws, "flash_ack", rid, "not commander", result=None)
+            return
+        if self.firmware.running is not None:
+            await self._refuse(ws, "flash_ack", rid, f"already flashing {self.firmware.running['name']}", result=None)
+            return
+        with self._lock:
+            armed = self.latest.get("armed")
+            last = self.last_mav_at
+        if self._link_state(_mono_ms(), last) != "alive" or armed is None:
+            await self._refuse(ws, "flash_ack", rid, result=None, text=(
+                "refused: the vehicle is not known to be disarmed (no live link to the board). A board that does not "
+                "talk is flashed by hand: router/flash.sh <image>"))
+            return
+        if armed:
+            await self._refuse(ws, "flash_ack", rid, "refused: the vehicle is armed; flash only while disarmed",
+                               result=None)
+            return
+        try:
+            image = self.firmware.image(name)
+        except _flash.FlashError as exc:
+            await self._refuse(ws, "flash_ack", rid, str(exc), result=None)
+            return
+        assert self.firmware.script is not None
+        who = self._presence.who(ws)
+        self.firmware.running = {"name": image.name, "since": _now_ms()}
+        self.firmware.lines, self.firmware.result = [], None
+        self._record("flash", text=f"flashing {image.name} (asked by {who})", image=image.name)
+        print(f"[gs] flashing {image.name} with {self.firmware.script} (asked by {who})")
+        await self._send(ws, {"type": "flash_ack", "id": rid, "ok": True, "text": f"flashing {image.name}"})
+        self._broadcast({"type": "flash_start", **self.firmware.running})
+        self._spawn(self._run_flash(self.firmware.script, image))
+
+    async def _run_flash(self, script: Any, image: Any) -> None:
+        def line(text: str) -> None:
+            self.firmware.lines = [*self.firmware.lines[-(_flash.LINES_KEPT - 1):], text]
+            print(f"[gs] flash: {text}")
+            self._broadcast({"type": "flash_log", "line": text, "t": _now_ms()})
+        try:
+            result = await _flash.run(script, image, line)
+        except Exception as exc:        # the script could not even start
+            result = {"ok": False, "text": f"could not run {script}: {exc}", "code": None, "commit": None}
+        result["name"] = image.name
+        self.firmware.running, self.firmware.result = None, result
+        self._record("flash", text=f"flash {image.name}: {result['text']}", ok=result["ok"], code=result["code"])
+        self._broadcast({"type": "flash_done", **result})
+        self._say(6 if result["ok"] else 3, f"flash {image.name}: {result['text']}")
 
     # --- preflight (preflight.py) -------------------------------------------------------
     def _preflight_inputs(self) -> _preflight.Inputs:
@@ -4527,6 +4590,8 @@ class Bridge:
             await self._send(ws, cmd_history)
             self._presence_changed()
             self._send_preflight(ws, self._preflight_common())
+            if self.firmware.running is not None:      # mid-flash: what it has said so far, and that the link is down
+                await self._send(ws, self.firmware.state())
             peer = _peer(ws)
             self._record("console", text=f"console connected from {peer}", peer=peer,
                          clients=len(self._clients))

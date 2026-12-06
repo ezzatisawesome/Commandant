@@ -57,6 +57,9 @@ CAN node id, and `--aircraftsim-dir` + `--aircraft` (`AIRCRAFTSIM_DIR`,
 against. Preflight lists every check as one line (✓ ✗ …) with the fix under each
 that fails, and one Arm button that gs holds to the same list
 (`docs/ws-contract.md`, `preflight`).
+`--firmware-dir` and `--flash-script` (`GS_FIRMWARE_DIR`, `GS_FLASH_SCRIPT`:
+the folder of `.px4` images and `router/flash.sh`) turn on **Setup → Firmware**:
+pick an image, type FLASH, and gs runs the script with its output live on the page.
 
 **`--mavlink` (or `GS_MAVLINK`) is required with `--vehicle mavlink`: the vehicle
 link is declared, never searched for.** gs opens that one endpoint, reopens the same one after a drop,
