@@ -4,6 +4,7 @@ import { readSrc } from "@/test/source";
 import {
 	BALL_EDGE_GAP,
 	BALL_LABEL_DROP,
+	TOP_BAR_CLEAR,
 	ballBox,
 	ballCentre,
 	headingTapeBox,
@@ -38,7 +39,7 @@ describe("the attitude ball sits in the top-right corner", () => {
 	it("is anchored to the top and right edges, not the bottom", () => {
 		const { cx, cy } = ballCentre(1440, 900, BALL_R);
 		expect(cx).toBe(1440 - BALL_R - BALL_EDGE_GAP);
-		expect(cy).toBe(BALL_R + BALL_EDGE_GAP);
+		expect(cy).toBe(BALL_R + BALL_EDGE_GAP + TOP_BAR_CLEAR);   // below the top bar's page names
 		// The old placement was bottom-left; both coordinates must have flipped.
 		expect(cx).toBeGreaterThan(1440 / 2);
 		expect(cy).toBeLessThan(900 / 2);
@@ -47,7 +48,7 @@ describe("the attitude ball sits in the top-right corner", () => {
 	it("keeps the same gap from the edges at every viewport", () => {
 		for (const [w, h, name] of VIEWPORTS) {
 			const box = ballBox(w, h, BALL_R);
-			expect(box.y0, name).toBe(BALL_EDGE_GAP);
+			expect(box.y0, name).toBe(BALL_EDGE_GAP + TOP_BAR_CLEAR);
 			expect(w - box.x1, name).toBe(BALL_EDGE_GAP);
 		}
 	});
@@ -91,10 +92,10 @@ describe("the ball does not collide with anything already on screen", () => {
 	});
 
 	it("names the window height at which it WOULD reach the altitude tape", () => {
-		// The ball ends at 22 + 46 + 46 + 15 = 129 px and the tape starts at h/2 - 92: they meet below ~442 px.
-		const ballBottom = BALL_EDGE_GAP + 2 * BALL_R + BALL_LABEL_DROP;
-		expect(ballBottom).toBe(129);
-		const h = 420;   // shorter than any real browser window on a desktop
+		// The ball ends at 22 + 34 + 46 + 46 + 15 = 163 px and the tape starts at h/2 - 92: they meet below ~510 px.
+		const ballBottom = BALL_EDGE_GAP + TOP_BAR_CLEAR + 2 * BALL_R + BALL_LABEL_DROP;
+		expect(ballBottom).toBe(163);
+		const h = 480;   // shorter than any real browser window on a desktop
 		expect(overlaps(ballBox(1440, h, BALL_R), altTapeBox(1440, h))).toBe(true);
 		// One pixel of headroom above the threshold and they are clear again.
 		const ok = 2 * (ballBottom + 92) + 2;

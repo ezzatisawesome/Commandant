@@ -83,7 +83,7 @@
    the dock, which is pinned to the vertical centre. See lib/hud.ts for the boxes
    and hudLayout.test.ts, which pins this number against them. */
 .cesium-viewer-toolbar {
-  top: 142px !important;
+  top: 176px !important;   /* 142 + the top bar's 34 (hudGeometry TOP_BAR_CLEAR) */
   bottom: auto !important;
   right: 14px !important;
 }

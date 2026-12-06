@@ -85,26 +85,27 @@ function TopBar() {
 	// Pages that are not the globe start below the bar, which wraps to two lines on a phone.
 	useCssSize(el, "--bar-h", true);
 	return (
-		<div ref={setEl} className="cmd-inset-top cmd-inset-left pointer-events-none fixed left-4 top-4 z-50 flex flex-wrap items-center gap-x-3 gap-y-1">
+		<div ref={setEl} className="cmd-inset-top cmd-inset-left cmd-inset-right pointer-events-none fixed left-4 right-4 top-4 z-50 flex flex-wrap items-center gap-x-3 gap-y-1">
 			<span className="flex items-center gap-2">
 				<Shield className="h-[22px] w-[22px] text-white" />
 				<span className={`${saira.className} text-lg font-semibold uppercase tracking-wide text-white`}>Commandant</span>
 			</span>
-			<nav className="pointer-events-auto flex rounded-md border border-white/15 bg-black/50 text-[11px] backdrop-blur">
+			<span className="flex items-center gap-1.5 text-[10px] text-white/60">
+				<span className={`h-2 w-2 rounded-full ${link.dot}`} />{link.word}
+			</span>
+			<span className="pointer-events-auto"><Claim /></span>
+			{/* The pages, as plain words on the right: the one you're on is white. */}
+			<nav className="pointer-events-auto ml-auto flex items-center gap-4 text-xs font-medium">
 				{PAGES.filter((p) => !(IS_VIEW && p.cockpitOnly)).map((p) => {
 					const here = path?.startsWith(p.href);
 					return (
-						<Link key={p.href} href={p.href}
-							className={`px-2 py-1 ${here ? "bg-white/15 text-white" : "text-white/60 hover:text-white"}`}>
+						<Link key={p.href} href={p.href} aria-current={here ? "page" : undefined}
+							className={here ? "text-white" : "text-white/45 hover:text-white/80"}>
 							{p.label}
 						</Link>
 					);
 				})}
 			</nav>
-			<span className="flex items-center gap-1.5 text-[10px] text-white/60">
-				<span className={`h-2 w-2 rounded-full ${link.dot}`} />{link.word}
-			</span>
-			<span className="pointer-events-auto"><Claim /></span>
 		</div>
 	);
 }

@@ -186,6 +186,9 @@ export interface Box {
 /** Gap from the screen edge to the attitude ball's rim. */
 export const BALL_EDGE_GAP = 22;
 
+/** The top bar's page names sit in the top-right corner: the ball starts below them. */
+export const TOP_BAR_CLEAR = 34;
+
 /** Baseline of the roll/pitch readout, below the ball's rim. */
 export const BALL_LABEL_DROP = 15;
 
@@ -199,10 +202,10 @@ export function headingTapeBox(w: number): Box {
 	return { x0: w / 2 - half, y0: 20, x1: w / 2 + half, y1: 78 };
 }
 
-/** Centre of the attitude ball: the top-right corner, the one nothing else on the page uses. */
+/** Centre of the attitude ball: the top-right corner, below the top bar's page names. */
 export function ballCentre(w: number, h: number, radiusPx: number, gap = BALL_EDGE_GAP): { cx: number; cy: number } {
 	void h;   // placement is anchored to the top edge, so height does not enter
-	return { cx: w - radiusPx - gap, cy: radiusPx + gap };
+	return { cx: w - radiusPx - gap, cy: radiusPx + gap + TOP_BAR_CLEAR };
 }
 
 /** Box the ball occupies, readout included — what must not overlap anything. */
