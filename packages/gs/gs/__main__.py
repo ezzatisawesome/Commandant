@@ -230,8 +230,9 @@ def main() -> int:
                              "Preflight requires each one on, reporting, fault-free and within 0.3 V of the "
                              "others; undeclared, its Packs line says so")
     parser.add_argument("--aircraftsim-dir", default=os.environ.get("AIRCRAFTSIM_DIR", ""), metavar="DIR",
-                        help="the AircraftSim checkout, absolute ($AIRCRAFTSIM_DIR): with --aircraft, Preflight "
-                             "compares the board's params with config/aircraft/<name>/px4.toml")
+                        help="the AircraftSim checkout, absolute ($AIRCRAFTSIM_DIR): with --aircraft, gs asks it "
+                             "(`python -m aircraftsim board params --json`) what `board upload` sends, and "
+                             "Preflight and the Setup page compare the board with that")
     parser.add_argument("--aircraft", default=os.environ.get("AIRCRAFTSIM_AIRCRAFT", ""), metavar="NAME",
                         help="the aircraft folder in --aircraftsim-dir ($AIRCRAFTSIM_AIRCRAFT)")
     parser.add_argument("--firmware-dir", default=os.environ.get("GS_FIRMWARE_DIR", ""), metavar="DIR",

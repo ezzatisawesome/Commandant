@@ -463,6 +463,21 @@ the uid the board confirmed since its latest reboot and the param is part of
 the calibration. Nothing is adopted, kept or restored while the board's
 `SYS_HITL` is not 0 or not read: in HITL the CAL slots are the simulator's.
 
+### `aircraft_params` (the aircraft's flight settings, from AircraftSim)
+```json
+{ "type": "aircraft_params", "name": "rev7", "file": "/…/config/aircraft/rev7/px4.toml",
+  "params": { "FW_AIRSPD_TRIM": 11, "…": 0 },
+  "boardOwned": { "prefixes": ["CAL_", "TC_", "SENS_BOARD_", "…"], "except": ["CAL_AIR_"] }, "reason": null }
+```
+What AircraftSim's `board upload` sends for the declared aircraft, and the rule
+it keeps the board's own params by: gs (`aircraft.py`) runs `python -m
+aircraftsim board params --aircraft <name> --json` in `--aircraftsim-dir`, again
+whenever px4.toml's mtime changes. Neither gs nor the console parses px4.toml.
+`params` null: `reason` says why (not configured, not read yet, AircraftSim's
+own error). Sent to each console as it connects and when the answer changes;
+never relayed. The Preflight "Parameters" line compares the board with the same
+`params`.
+
 ### `preflight` (go / no-go, gs → each console)
 ```json
 { "type": "preflight", "armed": false, "blocking": ["packs"],

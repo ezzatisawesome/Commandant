@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
+import json
+
+from gs import aircraft as AC
 from gs import preflight as PF
 from gs.calstore import board_commit
 from gs.packs import parse_packs
@@ -19,11 +22,32 @@ CAL = {"CAL_GYRO0_ID": 2490378, "CAL_ACC0_ID": 2490378, "CAL_MAG0_ID": 396809, "
 BOARD = {**CAL, "COM_RC_IN_MODE": 0, "FW_AIRSPD_TRIM": 11.0}
 
 
-def toml(tmp_path: Path, body: str = "[params]\nFW_AIRSPD_TRIM = 11.0\nCOM_RC_IN_MODE = 0\nCA_AIRFRAME = \"@wiring\"\n") -> PF.Px4Toml:
+OWNED = {"prefixes": ["CAL_", "TC_", "SENS_BOARD_"], "except": ["CAL_AIR_"]}
+
+
+def answer(params=None, owned=None) -> str:
+    """What AircraftSim's `board params --json` prints."""
+    return json.dumps({"aircraft": "rev7", "file": "/x/config/aircraft/rev7/px4.toml",
+                       "params": {"FW_AIRSPD_TRIM": 11.0, "COM_RC_IN_MODE": 0} if params is None else params,
+                       "board_owned": OWNED if owned is None else owned})
+
+
+def toml(tmp_path: Path, said: str | Exception | None = None) -> AC.AircraftParams:
+    """The declared aircraft, with AircraftSim's answer stood in by `said` (an exception: it failed)."""
     d = tmp_path / "config" / "aircraft" / "rev7"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "px4.toml").write_text(body)
-    return PF.Px4Toml(str(tmp_path), "rev7")
+    (d / "px4.toml").write_text("# AircraftSim reads this; gs only watches its mtime\n")
+    calls = []
+
+    def runner(dir_, name):
+        calls.append((dir_, name))
+        if isinstance(said, Exception):
+            raise said
+        return answer() if said is None else said
+    t = AC.AircraftParams(str(tmp_path), "rev7", runner=runner)
+    t.refresh(wait=True)
+    t.calls = calls
+    return t
 
 
 def ready(tmp_path: Path, **over) -> PF.Inputs:
@@ -150,17 +174,43 @@ def test_the_board_against_px4_toml(tmp_path):
 
 
 def test_px4_toml_not_configured_is_said_and_does_not_block(tmp_path):
-    c = by_key(ready(tmp_path, toml=PF.Px4Toml(None, None)))["params"]
+    c = by_key(ready(tmp_path, toml=AC.AircraftParams(None, None)))["params"]
     assert c["state"] == "off" and c["required"] is False and "--aircraftsim-dir" in c["text"]
-    assert "params" not in PF.blocking(PF.checks(ready(tmp_path, toml=PF.Px4Toml(None, None))))
-    assert "absolute" in PF.Px4Toml("relative/path", "rev7").reason
+    assert "params" not in PF.blocking(PF.checks(ready(tmp_path, toml=AC.AircraftParams(None, None))))
+    assert "absolute" in AC.AircraftParams("relative/path", "rev7").reason
 
 
 def test_an_unreadable_px4_toml_blocks(tmp_path):
     i = ready(tmp_path)
-    i.toml = toml(tmp_path, "[params\n")
+    i.toml = toml(tmp_path, ValueError("AircraftSim said: [params] FW_X: unknown field"))
     c = by_key(i)["params"]
-    assert c["state"] == "nogo" and "could not be read" in c["text"]
+    assert c["state"] == "nogo" and "could not be read" in c["text"] and "unknown field" in c["text"]
+    i.toml = toml(tmp_path, "not json")
+    assert by_key(i)["params"]["state"] == "nogo"
+
+
+def test_the_set_is_aircraftsims_asked_again_only_when_px4_toml_changes(tmp_path):
+    import os
+    t = toml(tmp_path)
+    assert t.calls == [(str(tmp_path), "rev7")]
+    t.refresh(wait=True)
+    assert len(t.calls) == 1
+    os.utime(t.watch, (1, 1))
+    t.refresh(wait=True)
+    assert len(t.calls) == 2
+    m = t.message()
+    assert m["params"] == {"FW_AIRSPD_TRIM": 11.0, "COM_RC_IN_MODE": 0.0} and m["boardOwned"] == OWNED
+    assert AC.board_owned("CAL_GYRO0_ID", OWNED) and not AC.board_owned("CAL_AIR_CMODEL", OWNED)
+    assert not AC.board_owned("RC1_MIN", OWNED)     # AircraftSim's rule: the radio setup is the plane's
+    assert AC.command("/a", "rev7")[-6:] == ["aircraftsim", "board", "params", "--aircraft", "rev7", "--json"]
+
+
+def test_before_aircraftsim_answers_the_line_waits(tmp_path):
+    d = tmp_path / "config" / "aircraft" / "rev7"
+    d.mkdir(parents=True)
+    (d / "px4.toml").write_text("")
+    i = ready(tmp_path, toml=AC.AircraftParams(str(tmp_path), "rev7", runner=lambda *_: answer()))
+    assert by_key(i)["params"]["state"] == "wait"
 
 
 # --- the rest -----------------------------------------------------------------------------------------------------

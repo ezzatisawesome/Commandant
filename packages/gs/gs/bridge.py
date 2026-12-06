@@ -257,6 +257,7 @@ from typing import Any
 import websockets
 
 from gs.calstore import CAL_SET, CalStore, board_commit, board_uid, calibrated_any
+from gs import aircraft as _aircraft
 from gs.presence import Presence
 
 # MAVLink 2, and rebound explicitly: the flag alone does nothing once anything
@@ -1376,7 +1377,8 @@ class Bridge:
         self.mppts = tuple(mppts)            # the declared MPPT node per slot
         # The packs' CAN node ids and the aircraft's px4.toml, as declared: what preflight.py checks against.
         self.packs_declared = tuple(packs) if packs is not None else None
-        self._toml = _preflight.Px4Toml(aircraftsim_dir, aircraft)
+        self._toml = _aircraft.AircraftParams(aircraftsim_dir, aircraft)     # AircraftSim's upload set (aircraft.py)
+        self._toml_told = -1
         # Flashing from the Setup page (flash.py): the image folder and the flash script, as declared.
         self.firmware = _flash.Firmware(firmware_dir, flash_script)
         # The one link, as declared: opened and reopened as given, never
@@ -4485,6 +4487,11 @@ class Bridge:
         if mono - self._preflight_at < PREFLIGHT_MS or not self._clients or self.replaying:
             return
         self._preflight_at = mono
+        self._toml.refresh()
+        if self._toml.version != self._toml_told:      # AircraftSim answered (or failed): every console is told
+            self._toml_told = self._toml.version
+            for ws in list(self._clients):
+                self._spawn(self._send(ws, self._toml.message()))
         common = self._preflight_common()
         for ws in list(self._clients):
             self._send_preflight(ws, common)
@@ -4756,6 +4763,7 @@ class Bridge:
             await self._send(ws, cmd_history)
             self._presence_changed()
             self._send_preflight(ws, self._preflight_common())
+            await self._send(ws, self._toml.message())
             if self.firmware.running is not None:      # mid-flash: what it has said so far, and that the link is down
                 await self._send(ws, self.firmware.state())
             peer = _peer(ws)

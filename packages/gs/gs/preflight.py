@@ -14,13 +14,11 @@ blocks like a no-go, since unknown is not go), "off" – (does not apply here, e
 
 from __future__ import annotations
 
-import os
-import re
-import tomllib
 from dataclasses import dataclass, field
-from pathlib import Path
+import re
 from typing import Any
 
+from .aircraft import AircraftParams
 from .explain import explain
 from .params import param_echo_matches
 
@@ -36,48 +34,6 @@ SENSOR_WORDS = {"gyro": "gyro", "accel": "accelerometer", "mag": "compass", "lev
 #: What can never be armed past: without the link nothing reaches the aircraft, and without command gs refuses.
 NOT_OVERRIDABLE = ("link", "command")
 
-AIRCRAFT_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
-
-
-# --- the aircraft's px4.toml, declared ----------------------------------------------------------------------
-class Px4Toml:
-    """config/aircraft/<name>/px4.toml in an AircraftSim checkout: declared (dir and name), never searched for,
-    re-read when the file changes. `params()` is its [params] numeric literals ("@wiring" ones are generated at
-    the bake and have no value here) or raises OSError/ValueError with why."""
-
-    def __init__(self, aircraftsim_dir: str | None, aircraft: str | None) -> None:
-        self.name = aircraft or None
-        self.path: Path | None = None
-        self.reason: str | None = None
-        missing = [n for n, v in (("--aircraftsim-dir", aircraftsim_dir), ("--aircraft", aircraft)) if not v]
-        if missing:
-            self.reason = (f"not configured: start gs with {' and '.join(missing)} (or AIRCRAFTSIM_DIR and "
-                           "AIRCRAFTSIM_AIRCRAFT) to compare the board with the aircraft's px4.toml")
-        elif not os.path.isabs(aircraftsim_dir or ""):
-            self.reason = f"--aircraftsim-dir must be an absolute path, got {aircraftsim_dir!r}"
-        elif not AIRCRAFT_NAME.match(aircraft or ""):
-            self.reason = f"--aircraft must be an aircraft folder name, got {aircraft!r}"
-        else:
-            self.path = Path(aircraftsim_dir or "") / "config" / "aircraft" / (aircraft or "") / "px4.toml"
-        self._mtime: float | None = None
-        self._params: dict[str, float] = {}
-
-    @property
-    def configured(self) -> bool:
-        return self.path is not None
-
-    def params(self) -> dict[str, float]:
-        assert self.path is not None
-        mtime = self.path.stat().st_mtime
-        if mtime != self._mtime:
-            doc = tomllib.loads(self.path.read_text())
-            table = doc.get("params")
-            if not isinstance(table, dict):
-                raise ValueError(f"{self.path} has no [params] table")
-            self._params = {k: float(v) for k, v in table.items()
-                            if isinstance(v, (int, float)) and not isinstance(v, str)}
-            self._mtime = mtime
-        return self._params
 
 
 # --- the inputs -----------------------------------------------------------------------------------------------
@@ -94,7 +50,7 @@ class Inputs:
     board: dict[str, float] = field(default_factory=dict)      # the board's params as read
     params_complete: bool = False                             # a whole table read since the last reboot
     cal_saved: dict[str, float] | None = None                 # the calibration copy gs keeps for this board
-    toml: Px4Toml | None = None
+    toml: AircraftParams | None = None                        # what `board upload` sends (aircraft.py)
     commit: str | None = None                                 # AUTOPILOT_VERSION's firmware commit
     mission_count: int | None = None                          # the mission read back from the vehicle
     mission_current: bool = False                             # ...and PX4 says it still holds that one
@@ -264,9 +220,11 @@ def params_check(i: Inputs) -> dict[str, Any]:
                       required=False)
     try:
         want = t.params()
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+    except LookupError:
+        return _check("params", "Parameters", "wait", f"{t.name}'s px4.toml: asking AircraftSim")
+    except ValueError as exc:
         return _check("params", "Parameters", "nogo", f"{t.name}'s px4.toml could not be read: {exc}",
-                      f"Fix {t.path}.")
+                      f"Fix {t.watch}, or run `python -m aircraftsim board params --aircraft {t.name}` there.")
     if not i.params_complete:
         return _check("params", "Parameters", "wait", "the board's parameters are not read yet")
     differ = sorted(k for k, v in want.items() if k not in i.board or not param_echo_matches(i.board[k], v))

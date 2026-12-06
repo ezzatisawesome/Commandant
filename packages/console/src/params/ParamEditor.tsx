@@ -14,7 +14,7 @@ import {
 import { telemetryClient } from "@/link/telemetry";
 import { loadParamMeta, lookupMeta, parseParamInput, validateParam, type ParamMeta } from "@/params/paramMeta";
 import { Button } from "@/shell/button";
-import { px4TomlParams } from "@/params/airframePath";
+import { $aircraftParams } from "@/params/aircraftParams.store";
 
 const EPS = 1e-6;
 const ROW_CAP = 400; // cap rendered rows; search narrows beyond this
@@ -73,21 +73,15 @@ export default function ParamEditor() {
 		if (Object.keys($params.get()).length === 0)
 		telemetryClient.refreshParams();
 		loadParamMeta().then(setMeta).catch(() => { /* metadata is optional */ });
-		// A failed defaults fetch is said out loud, so "no markers" cannot be mistaken for "nothing changed".
-		fetch("/api/airframe")
-			.then((r) => r.json())
-			.then((j) => {
-				if (j?.available) {
-					setDefaults(px4TomlParams(j.content as string));
-					setDefaultsNote(null);
-				} else {
-					setDefaultsNote(`the aircraft's px4.toml is unavailable (${j?.reason ?? "no reason given"}) — the ● `
-						+ "differs-from-px4.toml markers are off");
-				}
-			})
-			.catch(() => setDefaultsNote("the aircraft's px4.toml could not be read — the "
-				+ "● differs-from-px4.toml markers are off"));
 	}, []);
+	// px4.toml's values as AircraftSim's `board upload` sends them (gs `aircraft_params`). Missing is said out
+	// loud, so "no markers" cannot be mistaken for "nothing changed".
+	const aircraft = useStore($aircraftParams);
+	useEffect(() => {
+		setDefaults(aircraft?.params ?? {});
+		setDefaultsNote(aircraft?.params ? null : `the aircraft's px4.toml is unavailable (${aircraft?.reason ?? "gs has not said"}) — the ● `
+			+ "differs-from-px4.toml markers are off");
+	}, [aircraft]);
 
 	const { rows, matched } = useMemo(() => {
 		const all = Object.values(params).sort((a, b) => a.name.localeCompare(b.name));

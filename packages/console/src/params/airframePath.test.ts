@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { aircraftConfigPath, px4TomlParams, DIR_ENV, AIRCRAFT_ENV } from "@/params/airframePath";
+import { aircraftConfigPath, DIR_ENV, AIRCRAFT_ENV } from "@/params/airframePath";
 
 describe("the aircraft's px4.toml is declared, never searched for", () => {
 	it("is config/aircraft/<name>/px4.toml in the declared checkout", () => {
@@ -23,25 +23,5 @@ describe("the aircraft's px4.toml is declared, never searched for", () => {
 		expect(aircraftConfigPath("AircraftSim", "rev7").ok).toBe(false);
 		expect(aircraftConfigPath("/repo/AircraftSim", "../rev7").ok).toBe(false);
 		expect(aircraftConfigPath("/repo/AircraftSim", "rev7/px4.toml").ok).toBe(false);
-	});
-});
-
-describe("reading [params] out of px4.toml", () => {
-	const TOML = [
-		"autostart_id = 1102",
-		"[[actuators]]",
-		"name = \"aileron\"",
-		"[params]",
-		"CA_AIRFRAME        = \"@wiring\"",
-		"FW_AIRSPD_TRIM     = 11.0           # EAS",
-		"RWTO_TKOFF         = 1              # kind: vehicle",
-		"# FW_OLD = 3",
-		"SYS_HAS_MAG = false",
-		"[sensors.gps]",
-		"NOT_A_PARAM = 4",
-	].join("\n");
-
-	it("takes the numeric literals of [params] only, comments stripped", () => {
-		expect(px4TomlParams(TOML)).toEqual({ FW_AIRSPD_TRIM: 11, RWTO_TKOFF: 1, SYS_HAS_MAG: 0 });
 	});
 });

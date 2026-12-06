@@ -26,6 +26,7 @@ import { pushFrame, markLinkDiscontinuity, loadHistory, clearRun, type HistoryMe
 import { resetDerived } from "@/shell/derived.store";
 import { $viewerStore } from "@/scene/cesium.store";
 import { simSky } from "@/shell/sources";
+import { $aircraftParams, type AircraftParamsMessage } from "@/params/aircraftParams.store";
 import { applyDaylight } from "@/scene/renderQuality";
 import { $linkState, $commander, $gsReachable, $clientName, loseCommand } from "@/link/link.store";
 import { $commandToken, $tokenRequired } from "@/link/token.store";
@@ -277,6 +278,8 @@ export class TelemetryClient {
 				flashDone(msg as unknown as FlashResult);
 			} else if (type === "preflight") {
 				$preflight.set(msg as unknown as PreflightMessage);
+			} else if (type === "aircraft_params") {
+				$aircraftParams.set(msg as unknown as AircraftParamsMessage);
 			} else if (type === "calibration") {
 				$calibrationCopy.set(msg as unknown as CalibrationMessage);
 			} else if (type === "cal_ack") {
@@ -346,6 +349,7 @@ export class TelemetryClient {
 			$presence.set(null);
 			$preflight.set(null);     // gs's list is not current without gs: the page must not offer Arm
 			$calibrationCopy.set(null);   // nor is which board is on the link
+			$aircraftParams.set(null);
 			// Only the console<->gs leg is down. The last frame, trail and history
 			// stay on screen (wiping them on every WiFi blip was disorienting), but
 			// the paths and sparklines must BREAK here, since no `connected:false`

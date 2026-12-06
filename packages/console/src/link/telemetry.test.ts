@@ -487,3 +487,18 @@ describe("a socket drop is a gap, and the gap must show", () => {
 		expect($derived.get()).toEqual(EMPTY_DERIVED);
 	});
 });
+
+describe("the aircraft's flight settings come from gs, which asks AircraftSim", () => {
+	it("keeps the aircraft_params gs sends, and drops them with the link", async () => {
+		const { $aircraftParams, boardOwnedBy } = await import("@/params/aircraftParams.store");
+		client.connect(); ws().open();
+		const rule = { prefixes: ["CAL_", "TC_"], except: ["CAL_AIR_"] };
+		ws().recv({ type: "aircraft_params", name: "rev7", file: "/x/px4.toml", params: { FW_AIRSPD_TRIM: 11 }, boardOwned: rule, reason: null });
+		expect($aircraftParams.get()?.params).toEqual({ FW_AIRSPD_TRIM: 11 });
+		expect(boardOwnedBy("CAL_GYRO0_ID", rule)).toBe(true);
+		expect(boardOwnedBy("CAL_AIR_TUBELEN", rule)).toBe(false);
+		expect(boardOwnedBy("RC1_MIN", rule)).toBe(false);
+		ws().close();
+		expect($aircraftParams.get()).toBeNull();
+	});
+});

@@ -6,10 +6,9 @@ import { useStore } from "@nanostores/react";
 import { $hudFrame } from "@/link/aircraft.store";
 import { $commander, $gsReachable, $linkState } from "@/link/link.store";
 import { telemetryClient } from "@/link/telemetry";
-import { BOARD_OWNED_PATTERN } from "@/link/protocol.gen";
 import { $presence, heldBy } from "@/link/presence.store";
 import { $params } from "@/params/params.store";
-import { px4TomlParams } from "@/params/airframePath";
+import { $aircraftParams, boardOwnedBy, type BoardOwnedRule } from "@/params/aircraftParams.store";
 import { IS_VIEW } from "@/shell/envs";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
@@ -44,29 +43,36 @@ export function useBoard(): Record<string, number> {
 }
 
 export interface AircraftFiles {
-	/** px4.toml's [params] literals, or null with the reason. */
+	/** What AircraftSim's `board upload` sends (gs `aircraft_params`), or null with the reason. */
 	px4: Record<string, number> | null;
+	/** AircraftSim's rule for the board's own params; null until gs has it. */
+	boardOwned: BoardOwnedRule | null;
 	surfaces: SurfaceModel[];
 	problems: string[];
 	reason: string | null;
 	name: string | null;
 }
 
-/** The aircraft's px4.toml and airframe.toml, read through /api/airframe (the AIRCRAFTSIM_* env). */
+/** The aircraft's flight settings from AircraftSim through gs (`aircraft_params`), and airframe.toml's surfaces
+ *  through /api/airframe. */
 export function useAircraftFiles(): AircraftFiles {
-	const [files, setFiles] = useState<AircraftFiles>({ px4: null, surfaces: [], problems: [], reason: "reading…", name: null });
+	const set = useStore($aircraftParams);
+	const [kin, setKin] = useState<{ surfaces: SurfaceModel[]; problems: string[] }>({ surfaces: [], problems: [] });
 	useEffect(() => {
 		fetch("/api/airframe").then((r) => r.json()).then((j) => {
-			if (!j?.available) { setFiles({ px4: null, surfaces: [], problems: [], reason: `px4.toml not configured: ${j?.reason ?? "no answer"}`, name: null }); return; }
-			const kin = j.airframe?.content ? surfaceModels(j.airframe.content as string) : { surfaces: [], problems: [`airframe.toml: ${j.airframe?.reason ?? "not read"}`] };
-			setFiles({ px4: px4TomlParams(j.content as string), surfaces: kin.surfaces, problems: kin.problems, reason: null, name: j.name as string });
-		}).catch((e) => setFiles({ px4: null, surfaces: [], problems: [], reason: `px4.toml could not be read: ${e instanceof Error ? e.message : "failed"}`, name: null }));
+			setKin(j?.airframe?.content ? surfaceModels(j.airframe.content as string) : { surfaces: [], problems: [`airframe.toml: ${j?.airframe?.reason ?? j?.reason ?? "not read"}`] });
+		}).catch((e) => setKin({ surfaces: [], problems: [`airframe.toml could not be read: ${e instanceof Error ? e.message : "failed"}`] }));
 	}, []);
-	return files;
+	return {
+		px4: set?.params ?? null, boardOwned: set?.boardOwned ?? null, surfaces: kin.surfaces, problems: kin.problems,
+		reason: set ? (set.params ? null : `px4.toml: ${set.reason ?? "not read"}`) : "gs has not said the aircraft's px4.toml yet",
+		name: set?.name ?? null,
+	};
 }
 
-export function boardOwned(name: string): boolean {
-	return BOARD_OWNED_PATTERN.test(name);
+/** The board's own param by AircraftSim's rule; false while the rule is not known. */
+export function boardOwned(name: string, files: AircraftFiles): boolean {
+	return files.boardOwned !== null && boardOwnedBy(name, files.boardOwned);
 }
 
 const BADGE = "w-fit justify-self-start whitespace-nowrap rounded px-1 py-px text-[9px] font-medium";
@@ -74,7 +80,7 @@ const BADGE = "w-fit justify-self-start whitespace-nowrap rounded px-1 py-px tex
 /** Beside a param, as a small badge: a calibration is the board's; anything else is compared with the aircraft's
  *  px4.toml (the full story is in the badge's title). */
 export function Owner({ name, board, files }: { name: string; board: number | undefined; files: AircraftFiles }) {
-	if (boardOwned(name)) return <span className={`${BADGE} bg-white/5 text-white/40`} title="A calibration: the board's own">board</span>;
+	if (boardOwned(name, files)) return <span className={`${BADGE} bg-white/5 text-white/40`} title="The board's own (AircraftSim's rule): not in px4.toml">board</span>;
 	if (!files.px4) return <span className={`${BADGE} bg-white/5 text-white/35`} title={files.reason ?? ""}>no px4.toml</span>;
 	const want = files.px4[name];
 	if (want === undefined) return <span className={`${BADGE} bg-amber-400/10 text-amber-300`} title={`${name} is not in ${files.name}'s px4.toml`}>not in px4.toml</span>;
@@ -119,7 +125,7 @@ export function ChangeSet({ title, wanted, files, onWritten }: {
 		onWritten?.(r);
 	}
 
-	const vehicleConfig = Object.fromEntries(Object.entries(wanted).filter(([k]) => !boardOwned(k)));
+	const vehicleConfig = Object.fromEntries(Object.entries(wanted).filter(([k]) => !boardOwned(k, files)));
 	const differsFromToml = files.px4 ? Object.entries(vehicleConfig).filter(([k, v]) => files.px4![k] === undefined || !sameValue(files.px4![k], v)) : [];
 	const s = result ? summary(result) : null;
 	const restore = result ? restoreOf(result) : [];
