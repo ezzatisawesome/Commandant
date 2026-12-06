@@ -5,7 +5,12 @@
 # the Mac bench) or systemd (mavp2p.service, the Pi) runs this; to flash the
 # board use flash.sh. README.md beside this file.
 #
-#   MAVLINK_BOARD=/dev/cu.usbmodem01 router/router.sh
+#   MAVLINK_BOARD=/dev/cu.usbmodem01 router/router.sh                          # the board's USB
+#   MAVLINK_BOARD=/dev/cu.usbserial-XXXX MAVLINK_BAUD=57600 router/router.sh   # a telemetry radio
+#
+# ONE board link at a time, declared: mavp2p forwards every link's traffic to every
+# other, so USB and a radio together would push the board's USB-rate stream out
+# over the 57600-baud radio and flood it. Bench: the USB. Field: the radio.
 #
 # This file is the ONLY place the port table is written. AircraftSim's HITL rigs
 # declare the two ports that are theirs (14541, 14570) and its tests check them
@@ -21,7 +26,9 @@ if [ -z "${MAVLINK_BOARD:-}" ]; then
        "written by commandant install --board). See router/README.md." >&2
   exit 2
 fi
-BAUD=115200   # USB CDC ignores it; a UART would not
+# The link's rate: USB CDC ignores it, so a USB board declares none; a telemetry
+# radio or a UART must declare its air rate (SiK radios: 57600).
+BAUD="${MAVLINK_BAUD:-115200}"
 
 # The pinned install: built from the tag on the Mac (no macOS release binary),
 # the linux_arm64v8 release on the Pi (commandant install puts it there).

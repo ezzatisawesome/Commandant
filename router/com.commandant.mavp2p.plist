@@ -19,9 +19,12 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <!-- the 5X's application port (its bootloader enumerates on the same name) -->
+    <!-- ONE board link (router.sh). The 5X's USB: /dev/cu.usbmodem01 with no MAVLINK_BAUD.
+         The telemetry radio (FTDI FT231X, paired with the 5X's TELEM radio): below. -->
     <key>MAVLINK_BOARD</key>
-    <string>/dev/cu.usbmodem01</string>
+    <string>/dev/cu.usbserial-D30IJL4O</string>
+    <key>MAVLINK_BAUD</key>
+    <string>57600</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
