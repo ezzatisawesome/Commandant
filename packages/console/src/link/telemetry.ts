@@ -33,6 +33,7 @@ import { $calibrationCopy, type CalibrationMessage } from "@/setup/calibrationCo
 import { $replay } from "@/link/replay.store";
 import { addLog, logKey } from "@/log/log.store";
 import { statusLine, type StatusTextMessage } from "@/commands/lines";
+import { $preflight, type PreflightMessage } from "@/link/preflight.store";
 import {
 	upsertParam, upsertParams, setParamProgress, clearParams, markParamsStale,
 } from "@/params/params.store";
@@ -166,6 +167,7 @@ export class TelemetryClient {
 				setVehicleFence(null);
 				receiveSharedPlan(null);
 				$practice.set(null);
+				$preflight.set(null);
 			}
 			this.hadSession = true;
 			this.hello();
@@ -255,6 +257,8 @@ export class TelemetryClient {
 				this.settlePlan(this.pendingRally, msg as RallyAckMessage);
 			} else if (type === "status") {
 				this.settle(this.pendingStatus, STATUS_ID, msg as StatusMessage);
+			} else if (type === "preflight") {
+				$preflight.set(msg as unknown as PreflightMessage);
 			} else if (type === "calibration") {
 				$calibrationCopy.set(msg as unknown as CalibrationMessage);
 			} else if (type === "cal_ack") {
@@ -321,6 +325,7 @@ export class TelemetryClient {
 		ws.onclose = () => {
 			if (this.ws !== ws) return; // a stale socket from before a reconnect
 			$presence.set(null);
+			$preflight.set(null);     // gs's list is not current without gs: the page must not offer Arm
 			// Only the console<->gs leg is down. The last frame, trail and history
 			// stay on screen (wiping them on every WiFi blip was disorienting), but
 			// the paths and sparklines must BREAK here, since no `connected:false`

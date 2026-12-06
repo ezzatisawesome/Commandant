@@ -127,39 +127,8 @@ export function calPrompt(step: CalStep | null): { big: string; small: string | 
 	}
 }
 
-// --- calibrated, from the board's own params ------------------------------------------------
-
-export type SensorStatus = "calibrated" | "not" | "absent" | "unknown";
-
-const ids = (board: Record<string, number>, type: string) =>
-	Object.keys(board).filter((k) => new RegExp(`^CAL_${type}\\d_ID$`).test(k)).map((k) => ({ k, v: board[k] }));
-
-/** Is this sensor calibrated, by the params PX4 sets? PX4's own check (HealthAndArmingChecks: a CAL_<T>n_ID
- *  holding the live sensor's device id) needs the device id, which MAVLink does not carry; a slot holding any
- *  device id is the param side of it. A compass also needs its slot enabled (PRIO > 0), and none fitted
- *  (SYS_HAS_MAG 0) is absent. Level is SENS_BOARD_X/Y_OFF away from 0, airspeed SENS_DPRES_OFF. */
-export function sensorStatus(what: CalWhat, board: Record<string, number>): SensorStatus {
-	if (Object.keys(board).length === 0) return "unknown";
-	switch (what) {
-		case "gyro": case "accel": {
-			const slots = ids(board, what === "gyro" ? "GYRO" : "ACC");
-			if (slots.length === 0) return "unknown";
-			return slots.some((s) => s.v !== 0) ? "calibrated" : "not";
-		}
-		case "mag": {
-			if (board.SYS_HAS_MAG === 0) return "absent";
-			const slots = ids(board, "MAG");
-			if (slots.length === 0) return "unknown";
-			return slots.some((s) => s.v !== 0 && (board[s.k.replace(/_ID$/, "_PRIO")] ?? 1) > 0) ? "calibrated" : "not";
-		}
-		case "level":
-			if (board.SENS_BOARD_X_OFF === undefined) return "unknown";
-			return board.SENS_BOARD_X_OFF !== 0 || (board.SENS_BOARD_Y_OFF ?? 0) !== 0 ? "calibrated" : "not";
-		case "airspeed":
-			if (board.SENS_DPRES_OFF === undefined) return "absent";
-			return board.SENS_DPRES_OFF !== 0 ? "calibrated" : "not";
-	}
-}
+// --- calibrated: gs works it out from the board's params (gs/preflight.py sensor_status), in the `preflight`
+// message, so the Setup page and Preflight read one answer.
 
 /** The board against the calibration gs kept for it: the writes that put it back, or null when there is nothing
  *  to say (no copy, the board's table not read in full yet, or it already matches). `wiped`: a value the copy

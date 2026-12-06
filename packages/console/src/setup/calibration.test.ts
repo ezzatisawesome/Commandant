@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { CAL_IDLE, calLost, calPrompt, calReduce, sensorStatus, type CalEvent } from "@/setup/calibration";
+import { CAL_IDLE, calLost, calPrompt, calReduce, type CalEvent } from "@/setup/calibration";
 import { CAL_SILENCE_MS } from "@/link/protocol.gen";
 
 const run = (events: CalEvent[]) => events.reduce(calReduce, CAL_IDLE);
@@ -72,27 +72,6 @@ describe("one prompt at a time, from PX4's words", () => {
 		const a = run([{ type: "asked", what: "airspeed", at: 0 }, line("[cal] calibration started: 2 airspeed"), line("[cal] Ensure sensor is not measuring wind")]);
 		expect(calPrompt(a.step)?.big).toBe("Cover the pitot");
 		expect(calPrompt(calReduce(a, line("[cal] Blow into front of pitot without touching")).step)?.big).toBe("Blow into the pitot");
-	});
-});
-
-describe("calibrated, from the board's params", () => {
-	it("a slot holding a device id is calibrated; none is not", () => {
-		expect(sensorStatus("gyro", { CAL_GYRO0_ID: 2490378, CAL_GYRO1_ID: 0 })).toBe("calibrated");
-		expect(sensorStatus("accel", { CAL_ACC0_ID: 0, CAL_ACC1_ID: 0 })).toBe("not");
-		expect(sensorStatus("gyro", {})).toBe("unknown");
-	});
-
-	it("a compass slot must be enabled; no compass fitted is absent", () => {
-		expect(sensorStatus("mag", { CAL_MAG0_ID: 396809, CAL_MAG0_PRIO: 0 })).toBe("not");
-		expect(sensorStatus("mag", { CAL_MAG0_ID: 396809, CAL_MAG0_PRIO: 50 })).toBe("calibrated");
-		expect(sensorStatus("mag", { SYS_HAS_MAG: 0, CAL_MAG0_ID: 0 })).toBe("absent");
-	});
-
-	it("level and airspeed are their offsets", () => {
-		expect(sensorStatus("level", { SENS_BOARD_X_OFF: 0, SENS_BOARD_Y_OFF: 0 })).toBe("not");
-		expect(sensorStatus("level", { SENS_BOARD_X_OFF: 0.4, SENS_BOARD_Y_OFF: 0 })).toBe("calibrated");
-		expect(sensorStatus("airspeed", { SENS_DPRES_OFF: 1.7 })).toBe("calibrated");
-		expect(sensorStatus("airspeed", { CAL_GYRO0_ID: 1 })).toBe("absent");
 	});
 });
 

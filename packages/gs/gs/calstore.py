@@ -79,3 +79,16 @@ def board_uid(msg: Any) -> str | None:
             return raw.hex()
     uid = getattr(msg, "uid", 0) or 0
     return f"{int(uid):016x}" if uid else None
+
+
+def board_commit(msg: Any) -> str | None:
+    """The firmware commit from AUTOPILOT_VERSION: PX4 puts its git hash's first 16 hex digits in
+    flight_custom_version, little-endian; the first 10 are what router/flash.sh and AircraftSim's
+    px4/firmware.py read and compare."""
+    raw = getattr(msg, "flight_custom_version", None)
+    if raw is None:
+        return None
+    b = bytes(raw) if not isinstance(raw, (bytes, bytearray)) else bytes(raw)
+    if len(b) < 8 or not any(b):
+        return None
+    return b[:8][::-1].hex()[:10]

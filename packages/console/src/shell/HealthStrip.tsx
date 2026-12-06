@@ -1,15 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
 import { useStore } from "@nanostores/react";
 
 import { $hudFrame } from "@/link/aircraft.store";
 import { $linkState } from "@/link/link.store";
-import { $params, $paramProgress, $paramsStale } from "@/params/params.store";
-import { $missionItems, $vehicleMission, missionMatchesVehicle } from "@/mission/mission.store";
 import { GROUP_STALE_MS, distanceM, groupAgeMs, isNum } from "@/scene/flightGeometry";
 import { heartbeatStaleMs } from "@/shell/strip";
-import { LANDED_LABEL, preflightChecks, preflightVerdict } from "@/shell/preflight";
+import { $preflight, verdict } from "@/link/preflight.store";
+import type { LandedState } from "@/types/app";
+
+export const LANDED_LABEL: Record<LandedState, string> = {
+	on_ground: "GROUND", in_air: "AIR", takeoff: "TAKEOFF", landing: "LANDING",
+};
 
 // GPS fix-type labels (GPS_RAW_INT.fix_type).
 const GPS_FIX = ["NO GPS", "NO FIX", "2D", "3D", "DGPS", "RTK→", "RTK"];
@@ -115,46 +118,14 @@ function HomeChip() {
 	);
 }
 
-// Pre-arm go/no-go (shell/preflight.ts), shown only while disarmed. Advisory: PX4's arming checks decide.
+// Pre-arm go/no-go, gs's own list (gs/preflight.py) in one word, shown only while disarmed; a click opens Preflight.
 function PreArm() {
-	const [open, setOpen] = useState(false);
-	const frame = useStore($hudFrame);
-	const linkState = useStore($linkState);
-	const params = useStore($params);
-	const progress = useStore($paramProgress);
-	const paramsStale = useStore($paramsStale);
-	const items = useStore($missionItems);
-	const vehicle = useStore($vehicleMission);
-	const checks = preflightChecks({
-		frame, linkState,
-		paramCount: Object.keys(params).length,
-		paramsReading: progress !== null,
-		paramsStale,
-		missionItems: items.length,
-		missionOnVehicle: missionMatchesVehicle(items, vehicle),
-	});
-	const v = preflightVerdict(checks);
-	const mark = { go: "●", nogo: "▲", unknown: "○" } as const;
-	const tone = { go: "text-emerald-400", nogo: "text-red-400", unknown: "text-amber-300" } as const;
+	const p = useStore($preflight);
+	const v = verdict(p);
+	const blocking = p ? p.checks.filter((c) => p.blocking.includes(c.key)) : [];
 	return (
-		<div className="relative">
-			<button onClick={() => setOpen((o) => !o)}
-				title={checks.map((c) => `${mark[c.state]} ${c.label}: ${c.detail}`).join("\n")}>
-				<Chip label="PRE-ARM" ok={v.state === "go"} warn={v.state === "unknown"} text={v.summary} />
-			</button>
-			{open ? (
-				<ul className="absolute bottom-full left-0 z-20 mb-1 w-72 space-y-0.5 rounded border
-					border-white/15 bg-black/90 p-2 text-[10px] leading-snug backdrop-blur">
-					{checks.map((c) => (
-						<li key={c.key} className="flex gap-1.5">
-							<span aria-hidden className={tone[c.state]}>{mark[c.state]}</span>
-							<span className="w-16 shrink-0 text-white/60">{c.label}</span>
-							<span className="text-white/80">{c.detail}</span>
-						</li>
-					))}
-					<li className="pt-1 text-white/35">Advisory: PX4&apos;s own checks decide whether it arms.</li>
-				</ul>
-			) : null}
-		</div>
+		<Link href="/preflight" title={blocking.length ? blocking.map((c) => `✗ ${c.label}: ${c.text}`).join("\n") : "Preflight"}>
+			<Chip label="PRE-ARM" ok={v.state === "go"} warn={v.state === "wait"} text={v.text} />
+		</Link>
 	);
 }

@@ -9,10 +9,11 @@ import { useTypedCommand } from "@/commands/outcome";
 import { CALIBRATIONS } from "@/link/protocol.gen";
 import { telemetryClient } from "@/link/telemetry";
 import { $params } from "@/params/params.store";
+import { $preflight, type SensorStatus } from "@/link/preflight.store";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 import { $calibrationCopy } from "./calibrationCopy.store";
-import { CAL_IDLE, SIDES, calLost, calPrompt, calReduce, calRunning, sensorStatus, type CalStep, type CalWhat, type Side } from "./calibration";
+import { CAL_IDLE, SIDES, calLost, calPrompt, calReduce, calRunning, type CalStep, type CalWhat, type Side } from "./calibration";
 import { applySet, summary, type SetResult } from "./paramSet";
 import { useBoard, useWriteBlocked } from "./common";
 
@@ -34,6 +35,8 @@ export function SensorsTab() {
 	const [cal, dispatch] = useReducer(calReduce, CAL_IDLE);
 	const { status, send } = useTypedCommand();
 	const fed = useRef(new Set<string>());
+	// Calibrated or not, as gs reads the board's params (the same answer Preflight checks).
+	const calibrated = useStore($preflight)?.calibration ?? null;
 
 	// Feed PX4's lines that arrived since the calibration was asked for, each once.
 	useEffect(() => {
@@ -67,7 +70,7 @@ export function SensorsTab() {
 				{ORDER.filter((w) => Object.hasOwn(CALIBRATIONS, w)).map((what) => {
 					const mine = cal.what === what;
 					const running = mine && calRunning(cal);
-					const st = mine && cal.phase === "done" ? "calibrated" : sensorStatus(what, board);
+					const st: SensorStatus = mine && cal.phase === "done" ? "calibrated" : calibrated?.[what] ?? "unknown";
 					return (
 						<div key={what} className="py-2.5">
 							<div className="flex items-center gap-3">
@@ -94,7 +97,7 @@ export function SensorsTab() {
 	);
 }
 
-function Status({ st }: { st: ReturnType<typeof sensorStatus> }) {
+function Status({ st }: { st: SensorStatus }) {
 	if (st === "calibrated") return <span className="inline-flex items-center gap-1 text-emerald-400"><Check className="h-3.5 w-3.5" />Calibrated</span>;
 	if (st === "not") return <span className="text-amber-300">Not calibrated</span>;
 	if (st === "absent") return <span className="text-white/35">None fitted</span>;

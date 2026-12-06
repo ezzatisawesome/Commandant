@@ -255,7 +255,7 @@ from typing import Any
 
 import websockets
 
-from gs.calstore import CAL_SET, CalStore, board_uid, calibrated_any
+from gs.calstore import CAL_SET, CalStore, board_commit, board_uid, calibrated_any
 from gs.presence import Presence
 
 # MAVLink 2, and rebound explicitly: the flag alone does nothing once anything
@@ -284,6 +284,7 @@ from . import protocol as P
 from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here)
 from .events import EventDecoder, find_metadata
 from .explain import Context as ExplainContext, FailingChecks, explain, is_check
+from . import preflight as _preflight
 from .flightlog import FlightLog
 from .ftp import FtpRead
 from .mission import (  # noqa: F401  (tests and frame_diff reach these here)
@@ -508,6 +509,8 @@ STATUSTEXT_RUN_TIMEOUT_MS = 2_000    # a chunked run this quiet is flushed as it
 STATUSTEXT_MAX_CHUNKS = 20
 STREAM_REQ_MIN_MS = 1_000        # re-asking for a stream backs off from this...
 STREAM_REQ_MAX_MS = 60_000       # ...to this
+PREFLIGHT_MS = 500                  # how often the preflight list is worked out (sent only when it changed)
+PREFLIGHT_FAILING_MS = 60_000       # what PX4 listed failing this recently is shown under its own check
 STREAM_STALE_MS = 5_000          # a requested stream this old is asked for again
 PARAM_TYPES_MAX = 4_000
 PARAM_LINK_SHARE = 0.30          # of the link a paced refresh may use
@@ -1310,6 +1313,9 @@ class Bridge:
         mppts: tuple[int, ...] = (),
         scripts_dir: str | None = None,
         raw_allow: str | None = None,
+        packs: tuple[int, ...] | None = None,
+        aircraftsim_dir: str | None = None,
+        aircraft: str | None = None,
     ) -> None:
         # What the vehicle is. The command line has no default; this one is for
         # code that builds a Bridge directly.
@@ -1317,6 +1323,9 @@ class Bridge:
             raise ValueError(f"vehicle must be one of {', '.join(VEHICLE_SOURCES)}, not {vehicle!r}")
         self.vehicle_source = vehicle
         self.mppts = tuple(mppts)            # the declared MPPT node per slot
+        # The packs' CAN node ids and the aircraft's px4.toml, as declared: what preflight.py checks against.
+        self.packs_declared = tuple(packs) if packs is not None else None
+        self._toml = _preflight.Px4Toml(aircraftsim_dir, aircraft)
         # The one link, as declared: opened and reopened as given, never
         # searched for. None serves a replay, which has no link.
         if mavlink_endpoint == _endpoint.AUTO:
@@ -1416,6 +1425,13 @@ class Bridge:
         self._failing = FailingChecks()
         # The board's params as last read (PARAM_VALUE): what the explanations and the preflight checks compare.
         self._board: dict[str, float] = {}
+        self._board_commit: str | None = None       # AUTOPILOT_VERSION's firmware commit, asked after each boot
+        # Preflight (preflight.py): what each console was last sent, and when the list was last worked out.
+        self._preflight_sent: dict[Any, str] = {}
+        self._preflight_at = 0
+        self._fence_want = True                     # gs reads the vehicle's fence itself, once per run
+        self._fence_at = 0
+        self._fence_tries = 0
         self.ws_ping_s = WS_PING_S
         self._cmd_meta: dict[str, dict[str, Any]] = {}     # asyncio only: id -> who asked, until final
         self._cmd_ring: deque[dict[str, Any]] = deque(maxlen=CMD_HISTORY_MAX)
@@ -1622,9 +1638,14 @@ class Bridge:
 
     def _forget_board(self) -> None:
         """The board's params and what it last said was failing belong to the instance that is gone: a reboot
-        reverts what was not saved, and a reopened link may be another board."""
+        reverts what was not saved (or was a flash: the commit is asked again), and a reopened link may be another
+        board."""
         self._board.clear()
         self._failing.clear()
+        self._board_commit = None
+        self._uid_tries = 0
+        self._uid_asked_at = -UID_ASK_MS
+        self._fence_want, self._fence_at, self._fence_tries = True, 0, 0
 
     def _forget_packs(self) -> None:
         """Another vehicle is on the link: its packs are not the last one's."""
@@ -2097,7 +2118,8 @@ class Bridge:
 
     def _ask_board_uid(self, conn: Any) -> None:
         """AUTOPILOT_VERSION once per vehicle: its uid names the board whose calibration gs keeps."""
-        if self._vehicle is None or self._board_uid is not None or self._uid_tries >= UID_ASK_MAX:
+        if (self._vehicle is None or (self._board_uid is not None and self._board_commit is not None)
+                or self._uid_tries >= UID_ASK_MAX):
             return
         now = _mono_ms()
         if now - self._uid_asked_at < UID_ASK_MS:
@@ -2111,6 +2133,7 @@ class Bridge:
             print(f"[gs] AUTOPILOT_VERSION request failed: {exc}")
 
     def _on_autopilot_version(self, conn: Any, now: int, msg: Any) -> None:
+        self._board_commit = board_commit(msg) or self._board_commit
         uid = board_uid(msg)
         if uid is None or uid == self._board_uid:
             return
@@ -2568,6 +2591,12 @@ class Bridge:
             self._start_mission_download(conn, {
                 "mtype": MAV_MISSION_TYPE_MISSION, "rtype": "vehicle_mission",
                 "ack_type": "mission_ack", "auto": True})
+        # The fence, once per run, after the mission: Preflight needs to know it is on the vehicle.
+        elif (self._fence_want and self._mission is None and self._vehicle is not None and want is None
+                and now >= self._fence_at and now - self._foreign_mission_at >= PLAN_AUTO_QUIET_MS):
+            self._fence_want = False
+            self._start_mission_download(conn, {
+                "mtype": MAV_MISSION_TYPE_FENCE, "rtype": "fence", "ack_type": "fence_ack", "own": True})
 
         op = self._mission
         if op is None or now - op["last"] <= MISSION_OP_TIMEOUT_MS:
@@ -2624,7 +2653,7 @@ class Bridge:
         op = {"op": "download", "id": job.get("id"), "count": None,
               "items": {}, "next": 0, "last": _mono_ms(), "tries": 0,
               "mtype": job["mtype"], "rtype": job["rtype"], "ack_type": job["ack_type"],
-              "auto": bool(job.get("auto")), "verify": job.get("verify")}
+              "auto": bool(job.get("auto")), "verify": job.get("verify"), "own": bool(job.get("own"))}
         self._mission = op
         try:
             conn.mav.mission_request_list_send(self.tsys, self.tcomp, job["mtype"])
@@ -2644,6 +2673,11 @@ class Bridge:
         consoles; the readback of an upload fails that upload; gs's own read is
         retried a few times and otherwise says nothing, since nobody asked."""
         verify = op.get("verify")
+        if op.get("own"):       # gs's own read of the fence: quiet, retried a few times
+            self._fence_tries += 1
+            if retry and self._fence_tries < PLAN_AUTO_TRIES:
+                self._fence_want, self._fence_at = True, _mono_ms() + PLAN_AUTO_RETRY_MS
+            return
         if verify is not None:
             self._report_mission_ack(
                 verify["id"], ok=False, result=-1, ack_type=op["ack_type"],
@@ -2665,6 +2699,11 @@ class Bridge:
     def _plan_read(self, op: dict[str, Any], items: list[dict[str, Any]]) -> None:
         """A plan download completed: say what the vehicle holds."""
         asked = {"type": op["rtype"], "count": len(items), "items": items}
+        if op.get("own"):
+            # gs's own read of the fence, for Preflight: kept, not broadcast, since a console takes a `fence`
+            # as its draft and the operator may be editing one.
+            self._last_fence = asked
+            return
         if op["mtype"] != MAV_MISSION_TYPE_MISSION:
             self._broadcast(asked)
             return
@@ -3015,6 +3054,10 @@ class Bridge:
         present = getattr(msg, "onboard_control_sensors_present", 0)   # a hand-built SYS_STATUS may lack it
         self.latest["rcReceiver"] = (None if not present & rc
                                      else "ok" if msg.onboard_control_sensors_health & rc else "fail")
+        # PX4's own verdict on its pre-arm checks (the bit PX4 sets in SYS_STATUS), null where not reported.
+        pre = M.MAV_SYS_STATUS_PREARM_CHECK
+        self.latest["prearmOk"] = (None if not present & pre
+                                   else bool(msg.onboard_control_sensors_health & pre))
 
     def _fold_rc(self, now: int, msg: Any) -> None:
         """RC_CHANNELS: what the receiver gives PX4, each channel in microseconds before any calibration (the
@@ -3974,6 +4017,17 @@ class Bridge:
             if why:
                 await self._refuse(ws, "ack", rid, why)
                 return
+            if msg.get("name") == "arm" and args.get("preflight") is True:
+                # The Preflight page's Arm: the same list the page shows (preflight.py), checked again now.
+                checks = self._preflight_list(ws, self._preflight_common())
+                why = _preflight.gate(checks, args.get("override"))
+                if why:
+                    await self._refuse(ws, "ack", rid, why)
+                    return
+                past = _preflight.blocking(checks)
+                if past:
+                    self._record("refusal", text=f"armed anyway past {', '.join(past)}, confirmed by "
+                                                 f"{self._presence.who(ws)}", checks=past)
             relay = _RELAYS.get(mav_cmd)
             if relay is not None:
                 # A second one would meet PX4 busy, and its "busy" ack would be
@@ -4139,6 +4193,73 @@ class Bridge:
                 if rid is not None:
                     self._pending_clients[rid] = ws
                 self._mission_queue.put({"kind": "set_current", "id": rid, "seq": seq})
+
+    # --- preflight (preflight.py) -------------------------------------------------------
+    def _preflight_inputs(self) -> _preflight.Inputs:
+        """What the checks read, from what gs already holds."""
+        mono = _mono_ms()
+        with self._lock:
+            frame = dict(self.latest)
+            ages = {g: mono - at for g, at in self._src_at.items()}
+            last = self.last_mav_at or self.last_json_at
+            volts = {_bms.unit_of(i + 1): p[0] for i, p in self._packs.items() if i != PX4_INSTANCE0_BATTERY_ID}
+        held = self._last_mission
+        return _preflight.Inputs(
+            link=self._link_state(mono, last), frame=frame, ages=ages, stale_ms=STREAM_STALE_MS,
+            packs_declared=self.packs_declared, pack_volts=volts,
+            board=dict(self._board),
+            params_complete=(not self._param_refresh_active and self._param_count > 0
+                             and len(self._board) >= self._param_count),
+            cal_saved=(self._cal_saved or {}).get("params") if self._cal_saved else None,
+            toml=self._toml, commit=self._board_commit,
+            mission_count=None if held is None else held["count"],
+            mission_current=held is not None and (self._held_mission_id == self._seen_mission_id
+                                                  or not self._seen_mission_id),
+            fence_count=None if self._last_fence is None else self._last_fence.get("count",
+                                                                                len(self._last_fence.get("items") or [])),
+            prearm_ok=frame.get("prearmOk"),
+            failing=self._failing.recent(mono, PREFLIGHT_FAILING_MS))
+
+    def _preflight_common(self) -> list[dict[str, Any]]:
+        return _preflight.checks(self._preflight_inputs())
+
+    def _preflight_list(self, ws: Any, common: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The list as one console sees it: whether IT holds command goes second."""
+        holder = self._presence.who(self._commander) if self._commander is not None else None
+        return [common[0], _preflight.command_check(ws is self._commander, holder), *common[1:]]
+
+    def _send_preflight(self, ws: Any, common: list[dict[str, Any]]) -> None:
+        checks = self._preflight_list(ws, common)
+        with self._lock:
+            armed = self.latest.get("armed")
+        msg = {"type": "preflight", "checks": checks, "blocking": _preflight.blocking(checks),
+               "armed": armed if isinstance(armed, bool) else None,
+               "calibration": _preflight.calibration(self._board) if self._board else None}
+        payload = dumps(msg)
+        if self._preflight_sent.get(ws) == payload:
+            return
+        # A console that is not reading (its socket's buffer not empty) is sent the list once it drains: a send
+        # awaiting it would hold a task, and the tick, behind that one tab.
+        transport = getattr(ws, "transport", None)
+        try:
+            backed_up = transport is not None and transport.get_write_buffer_size() > 0
+        except Exception:
+            backed_up = False
+        if backed_up:
+            return
+        self._preflight_sent[ws] = payload
+        self._spawn(self._send(ws, msg))
+
+    def _service_preflight(self) -> None:
+        """Every PREFLIGHT_MS: work the list out once and send each console its own copy when it changed. Never
+        relayed: the public viewer cannot arm."""
+        mono = _mono_ms()
+        if mono - self._preflight_at < PREFLIGHT_MS or not self._clients or self.replaying:
+            return
+        self._preflight_at = mono
+        common = self._preflight_common()
+        for ws in list(self._clients):
+            self._send_preflight(ws, common)
 
     # --- acks, delivered on the asyncio loop to the console that asked ------------------
     def _presence_changed(self) -> None:
@@ -4405,6 +4526,7 @@ class Bridge:
             self._presence.join(ws, _now_ms())
             await self._send(ws, cmd_history)
             self._presence_changed()
+            self._send_preflight(ws, self._preflight_common())
             peer = _peer(ws)
             self._record("console", text=f"console connected from {peer}", peer=peer,
                          clients=len(self._clients))
@@ -4428,6 +4550,7 @@ class Bridge:
                 pass  # connection dropped; cleaned up below
             finally:
                 self._clients.discard(ws)
+                self._preflight_sent.pop(ws, None)
                 self._names.pop(ws, None)
                 self._presence.leave(ws)
                 self._presence_changed()
@@ -4467,6 +4590,7 @@ class Bridge:
                     self._service_host()
                     self._broadcast_tick()
                     self._service_practice()
+                    self._service_preflight()
                 except Exception as exc:
                     # This loop IS the daemon: lose the tick, keep the daemon.
                     self.broadcast_errors += 1

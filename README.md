@@ -51,6 +51,12 @@ well is refused), and nothing can be commanded. Every frame carries
 from there, and a recording without one needs `--replay-owner mavlink|feed`.
 `--mppts 124,125` (`GS_MPPTS`) declares the solar MPPT in each slot by DroneCAN
 node id; an MPPT not listed is not shown, and gs says so once.
+`--packs 40,41` (`GS_PACKS`) declares the battery packs the aircraft flies on, by
+CAN node id, and `--aircraftsim-dir` + `--aircraft` (`AIRCRAFTSIM_DIR`,
+`AIRCRAFTSIM_AIRCRAFT`) its `px4.toml`: what the **Preflight** page checks
+against. Preflight lists every check as one line (✓ ✗ …) with the fix under each
+that fails, and one Arm button that gs holds to the same list
+(`docs/ws-contract.md`, `preflight`).
 
 **`--mavlink` (or `GS_MAVLINK`) is required with `--vehicle mavlink`: the vehicle
 link is declared, never searched for.** gs opens that one endpoint, reopens the same one after a drop,

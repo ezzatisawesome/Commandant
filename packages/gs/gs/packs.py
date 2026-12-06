@@ -111,6 +111,20 @@ CHARGE_ONLY = frozenset(n for n, _m, does, _s, _d in FAULTS if does == "charge o
 STAYS_OFF = frozenset(n for n, _m, _does, _s, do in FAULTS if do == _STAYS_OFF_DO)
 
 
+def parse_packs(text: str) -> tuple[int, ...] | None:
+    """`--packs 40,41`: the CAN node ids of the packs this aircraft flies on, or None when not declared (empty).
+    Preflight requires each of them on and reporting. Raises ValueError with the reason."""
+    if not text.strip():
+        return None
+    try:
+        nodes = tuple(int(x) for x in text.replace(" ", "").split(",") if x)
+    except ValueError:
+        raise ValueError(f"--packs {text!r}: a comma-separated list of pack CAN node ids, e.g. --packs 40,41") from None
+    if not nodes or len(set(nodes)) != len(nodes) or not all(NODE_FIRST <= n <= NODE_LAST for n in nodes):
+        raise ValueError(f"--packs {text!r}: different node ids, each {NODE_FIRST}..{NODE_LAST}")
+    return nodes
+
+
 def unit_of(node: int) -> int:
     return node - 39
 

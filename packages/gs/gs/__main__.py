@@ -18,6 +18,7 @@ from . import __version__
 from . import console as _console
 from . import endpoint as _endpoint
 from .bridge import VEHICLE_SOURCES, Bridge, parse_mppts
+from .packs import parse_packs
 from .replay import recorded_session, replay_owner as _replay_owner
 
 
@@ -223,6 +224,15 @@ def main() -> int:
                         help="the DroneCAN node id of the solar MPPT in each slot, in slot "
                              "order, e.g. 124,125 ($GS_MPPTS). An MPPT not listed is not "
                              "shown, and gs says so once")
+    parser.add_argument("--packs", default=os.environ.get("GS_PACKS", ""), metavar="NODE[,NODE...]",
+                        help="the CAN node ids of the packs this aircraft flies on, e.g. 40,41 ($GS_PACKS). "
+                             "Preflight requires each one on, reporting, fault-free and within 0.3 V of the "
+                             "others; undeclared, its Packs line says so")
+    parser.add_argument("--aircraftsim-dir", default=os.environ.get("AIRCRAFTSIM_DIR", ""), metavar="DIR",
+                        help="the AircraftSim checkout, absolute ($AIRCRAFTSIM_DIR): with --aircraft, Preflight "
+                             "compares the board's params with config/aircraft/<name>/px4.toml")
+    parser.add_argument("--aircraft", default=os.environ.get("AIRCRAFTSIM_AIRCRAFT", ""), metavar="NAME",
+                        help="the aircraft folder in --aircraftsim-dir ($AIRCRAFTSIM_AIRCRAFT)")
     parser.add_argument("--wait-for-port", action="store_true",
                         default=os.environ.get("GS_WAIT_FOR_PORT", "") not in ("", "0"),
                         help="when the serial port is held by another process at start, "
@@ -333,6 +343,7 @@ def main() -> int:
         return print_status(args.ws_host, args.ws_port, as_json=args.json)
     try:
         mppts = parse_mppts(args.mppts)
+        packs = parse_packs(args.packs)
         # A replay talks to no vehicle; who owned its keys is the recording's to say.
         owner = (_replay_owner(args.replay, args.replay_owner, VEHICLE_SOURCES)
                  if args.replay else None)
@@ -413,6 +424,9 @@ def main() -> int:
     Bridge(
         vehicle=args.vehicle,
         mppts=mppts,
+        packs=packs,
+        aircraftsim_dir=args.aircraftsim_dir or None,
+        aircraft=args.aircraft or None,
         mavlink_endpoint=args.mavlink or None,
         json_port=args.json_port,
         json_host=args.json_host,

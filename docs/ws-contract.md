@@ -436,6 +436,45 @@ readback, disarmed and commander only) or Keep the board's (`cal_keep`,
 commander only). gs never writes the copy to the board on its own. Sent to a
 console as it connects and whenever it changes; never relayed.
 
+### `preflight` (go / no-go, gs → each console)
+```json
+{ "type": "preflight", "armed": false, "blocking": ["packs"],
+  "checks": [ { "key": "link", "label": "Link", "state": "go", "text": "telemetry is live", "required": true },
+              { "key": "command", "label": "Command", "state": "go", "text": "you hold command", "required": true },
+              { "key": "packs", "label": "Packs", "state": "nogo", "text": "Pack 2 is off",
+                "fix": "Switch Pack 2 On (its tile → On).", "required": true,
+                "do": [ { "label": "Pack 2 On", "command": "pack", "args": { "node": 41, "action": "on" } } ] },
+              "…" ],
+  "calibration": { "gyro": "calibrated", "accel": "calibrated", "mag": "absent", "level": "not", "airspeed": "calibrated" } }
+```
+gs works the list out (`preflight.py`) every 0.5 s and sends each console its
+own copy when it changed (whether that console holds command is its own line);
+never relayed. `state`: `go` ✓, `nogo` ✗, `wait` … (not known yet: it blocks
+like a no-go), `off` – (does not apply: px4.toml not configured, RC not
+required by `COM_RC_IN_MODE`, no wind estimate). `blocking` is the required
+checks that are not `go`. With the link down only `link` (and `command`) are
+sent. `calibration` is each sensor's state from the board's params, which the
+Setup page shows too. The checks, in order: link; command; packs (each
+`--packs` node reporting within 5 s, On, fault-free, voltages within 0.3 V,
+the BMS equalisation limit; SoC is not used); calibration (each sensor's
+params, and the board against the copy gs keeps); parameters against the
+aircraft's `px4.toml` (`--aircraftsim-dir` + `--aircraft`, or
+`AIRCRAFTSIM_DIR` + `AIRCRAFTSIM_AIRCRAFT`; unset, `off` and said so);
+firmware commit (AUTOPILOT_VERSION, asked again after every reboot); GPS 3D
+fix; RC (only with `COM_RC_IN_MODE` 0); the mission read back from the vehicle
+and still the one PX4 holds; the geofence (gs reads it itself once per run, and
+does not broadcast that read); PX4's own pre-arm bit (`SYS_STATUS`, the frame's
+`prearmOk`) with what PX4 last listed failing; wind (never required).
+
+**The Arm gate.** `{"type":"command","name":"arm","args":{"preflight":true}}`
+(the Preflight page's button) is refused unless `blocking` is empty when gs
+receives it: `refused: not ready to arm (Packs: Pack 2 is off)`. The page may
+send `"override": ["packs", …]` after the operator typed ANYWAY: accepted only
+if it covers every blocking check and names neither `link` nor `command`
+(`refused: the checks changed since you confirmed (...)` otherwise), and
+recorded in the event log. A plain `arm` (the console, the command bar) is not
+held to the list; PX4's own checks decide it as before.
+
 ### `hello` (a console names itself) and `presence` (who is connected)
 ```json
 { "type": "hello", "name": "Ezzat's MacBook" }
@@ -551,6 +590,7 @@ Merged into the `telemetry` frame (not separate messages):
 - `ekfOk` (bool, from `EKF_STATUS_REPORT` flags), `gpsFix` (int, `GPS_RAW_INT.fix_type`),
   `gpsSats` (int | null: `null` when the receiver does not say, which MAVLink
   sends as 255), `failsafe` (bool), `sysHealthy` (bool, from `SYS_STATUS`),
+  `prearmOk` (bool | null: PX4's pre-arm check bit in `SYS_STATUS`; null where not reported),
   `batteryWarning` (string | null), `landedState` (`"on_ground"` | `"in_air"` |
   `"takeoff"` | `"landing"` | null, from `EXTENDED_SYS_STATE.landed_state`;
   ages group `landed`), `homeLat` / `homeLon` (deg) / `homeAlt` (m AMSL), from
