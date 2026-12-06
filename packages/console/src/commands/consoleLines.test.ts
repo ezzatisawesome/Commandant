@@ -77,6 +77,20 @@ describe("Logs lines", () => {
 		expect(p.detail).toContain("Now: Locked out");
 	});
 
+	it("shows gs's plain sentence and fix for a PX4 message it explained, PX4's words kept small", () => {
+		const l = statusLine("e", { severity: 2, text: "Preflight Fail: vertical velocity unstable", t: T,
+			why: "The position estimate has not settled yet.", fix: "Wait 30–60 s with the aircraft still." });
+		expect(l).toMatchObject({ who: "PX4", text: "The position estimate has not settled yet.",
+			fix: "Wait 30–60 s with the aircraft still.", orig: "Preflight Fail: vertical velocity unstable" });
+		expect(l.detail).toContain("PX4 said: Preflight Fail");
+	});
+
+	it("passes a message gs did not explain through unchanged", () => {
+		const l = statusLine("f", { severity: 4, text: "Takeoff detected", t: T });
+		expect(l.text).toBe("Takeoff detected");
+		expect(l.fix).toBeUndefined();
+	});
+
 	it("turns practice transitions into fired, cleared and graded lines", () => {
 		const plan = { ...EMPTY_PLAN, faults: [{ id: "f1", kind: "gps_loss" as const, label: "", trigger: { at: "manual" as const }, params: { durationS: 30 }, expect: { mode: "AUTO.LOITER", withinS: 20 }, note: "" }] };
 		const base: PracticeState = { enabled: true, active: true, clockUpMs: 0, events: [], modes: [] };

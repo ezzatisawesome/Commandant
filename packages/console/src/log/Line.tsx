@@ -28,7 +28,14 @@ export const Line = memo(function Line({ line, open, onToggle }: { line: Console
 				<span className="text-white/30">{clock(line.t)}</span>
 				<span className={`truncate ${WHO_TONE[line.tone]}`} title={line.who}>{line.who}</span>
 				<span className={tone}>{MARK[line.kind]}</span>
-				<span className={`[overflow-wrap:anywhere] ${tone} ${line.kind === "sent" ? "font-medium" : ""}`}>{line.text}</span>
+				{line.fix ? (
+					// gs explained PX4's words (gs explain.py): the plain sentence bold, the fix, PX4's own words small.
+					<span className={`[overflow-wrap:anywhere] ${tone}`}>
+						<span className="font-semibold">{line.text}</span>
+						<span className="block text-white/80">{line.fix}</span>
+						<span className="block text-[10px] text-white/35">{line.orig}</span>
+					</span>
+				) : <span className={`[overflow-wrap:anywhere] ${tone} ${line.kind === "sent" ? "font-medium" : ""}`}>{line.text}</span>}
 				<span className="text-white/30 max-sm:hidden">{line.meta}</span>
 			</button>
 			{open && line.detail ? (

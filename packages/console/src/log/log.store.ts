@@ -46,10 +46,14 @@ export function pushStatus(severity: number, text: string, t: number = Date.now(
 export interface StatusEntry {
 	id: string;        // the line's key: stable for React and for dismissing
 	severity: number;  // MAV_SEVERITY: 0 emergency … 7 debug
-	text: string;
+	text: string;      // the plain sentence where gs explained PX4's words, else the words as said
 	t: number;         // ms epoch
+	fix?: string;      // what to do, where gs explained it
+	orig?: string;     // PX4's own words, where `text` is gs's plain sentence
 }
 
 export const $statusTexts = computed($logLines, (lines): StatusEntry[] =>
 	lines.filter((l) => l.sev !== undefined)
-		.map((l) => ({ id: l.key, severity: l.sev as number, text: l.said ?? l.text, t: l.t })));
+		.map((l) => (l.fix
+			? { id: l.key, severity: l.sev as number, text: l.text, t: l.t, fix: l.fix, orig: l.orig }
+			: { id: l.key, severity: l.sev as number, text: l.said ?? l.text, t: l.t })));

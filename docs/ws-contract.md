@@ -540,6 +540,21 @@ begin `gs:`. A battery pack's events come this way too, with `source: "pack"`
 and the structured fields in "Battery packs" above; a client that ignores them
 still shows the sentence. Every one is appended to gs's event log.
 
+**Plain words and the fix.** Where gs knows one of PX4's messages (a refusal,
+a failsafe, a preflight failure: the one table is gs `explain.py`), it adds
+`why` (a plain sentence) and `fix` (what to do on this aircraft: the pack that
+is off by name, the HITL bridge when `SYS_HITL` is set). `text` stays PX4's
+own words. For `Arming denied: Resolve system health failures first`, `checks`
+lists the failing checks PX4 reported in the 5 s before it (the STATUSTEXT and
+EVENT of one check counted once), and `why`/`fix` cover each. A message gs does
+not know has neither field; the console shows `why` bold, `fix` under it and
+`text` small.
+```json
+{ "type": "statustext", "severity": 2, "text": "Arming denied: Resolve system health failures first",
+  "why": "PX4 will not arm: battery 2 is not ready to fly (a pack is off, quiet, or too few packs are On).",
+  "fix": "Switch Pack 2 On (its tile in Commandant → On).", "checks": ["Battery 2: failed to arm."], "t": 1730000000000 }
+```
+
 ## Parameters
 console → gs:
 ```json

@@ -32,7 +32,7 @@ import { $presence, type PresenceMessage } from "@/link/presence.store";
 import { $calibrationCopy, type CalibrationMessage } from "@/setup/calibrationCopy.store";
 import { $replay } from "@/link/replay.store";
 import { addLog, logKey } from "@/log/log.store";
-import { statusLine } from "@/commands/lines";
+import { statusLine, type StatusTextMessage } from "@/commands/lines";
 import {
 	upsertParam, upsertParams, setParamProgress, clearParams, markParamsStale,
 } from "@/params/params.store";
@@ -195,7 +195,7 @@ export class TelemetryClient {
 				$linkState.set((msg as { state: LinkState }).state);
 			} else if (type === "statustext") {
 				// The one log (log/log.store.ts): the Logs panel, the feed and the alerts all read it.
-				addLog(statusLine(logKey("s"), msg as unknown as Parameters<typeof statusLine>[1]));
+				addLog(statusLine(logKey("s"), msg as unknown as StatusTextMessage));
 			} else if (type === "params") {
 				// gs coalesces streamed PARAM_VALUEs into batches (one store write each).
 				const items = (msg as { items?: unknown }).items;

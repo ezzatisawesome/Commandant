@@ -74,7 +74,14 @@ export default function Alerts() {
 								: "border-amber-400/40 bg-amber-950/60 text-amber-100"}`}
 					>
 						<AlertTriangle className={`mt-px h-3.5 w-3.5 shrink-0 ${bad ? "text-red-400" : "text-amber-400"}`} />
-						<span className="flex-1 leading-snug">{a.text}</span>
+						{a.fix ? (
+							// gs explained PX4's words: the plain sentence, the fix, and PX4's own words small.
+							<span className="flex-1 leading-snug">
+								<span className="block font-semibold">{a.text}</span>
+								<span className="block">{a.fix}</span>
+								<span className="block font-mono text-[10px] opacity-55">{a.orig}</span>
+							</span>
+						) : <span className="flex-1 leading-snug">{a.text}</span>}
 						<button
 							onClick={() => setDismissed((d) => new Set(d).add(a.id))}
 							className="shrink-0 text-white/40 hover:text-white"

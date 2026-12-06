@@ -283,6 +283,7 @@ from . import packs as _bms
 from . import protocol as P
 from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here)
 from .events import EventDecoder, find_metadata
+from .explain import Context as ExplainContext, FailingChecks, explain, is_check
 from .flightlog import FlightLog
 from .ftp import FtpRead
 from .mission import (  # noqa: F401  (tests and frame_diff reach these here)
@@ -1368,6 +1369,10 @@ class Bridge:
         self._cal_values: dict[str, float] = {}     # the board's CALIBRATION_SET values, as last read
         self._cal_saved: dict[str, Any] | None = None
         self._cal_snapshot_due = False
+        # The checks PX4 last reported failing (explain.py): the reasons behind its next health refusal.
+        self._failing = FailingChecks()
+        # The board's params as last read (PARAM_VALUE): what the explanations and the preflight checks compare.
+        self._board: dict[str, float] = {}
         self.ws_ping_s = WS_PING_S
         self._cmd_meta: dict[str, dict[str, Any]] = {}     # asyncio only: id -> who asked, until final
         self._cmd_ring: deque[dict[str, Any]] = deque(maxlen=CMD_HISTORY_MAX)
@@ -1546,6 +1551,7 @@ class Bridge:
         self._board_uid, self._cal_saved, self._uid_tries = None, None, 0
         self._cal_values.clear()
         self._cal_snapshot_due = False
+        self._forget_board()
         with self._lock:
             self._vehicle = None
             # The packs and their ages are kept: a reopen is usually the same
@@ -1570,6 +1576,12 @@ class Bridge:
         self._meta_failures = 0
         if self._events_source == "vehicle":
             self._events_source = "previous vehicle"
+
+    def _forget_board(self) -> None:
+        """The board's params and what it last said was failing belong to the instance that is gone: a reboot
+        reverts what was not saved, and a reopened link may be another board."""
+        self._board.clear()
+        self._failing.clear()
 
     def _forget_packs(self) -> None:
         """Another vehicle is on the link: its packs are not the last one's."""
@@ -2328,6 +2340,7 @@ class Bridge:
         self._storm_reported = False
         print(f"[gs] vehicle rebooted (uptime restarted at {boot_ms} ms)")
         self._forget_run()
+        self._forget_board()
         aborted = self._abandon_in_flight("vehicle rebooted")
         # The new instance never saw our stream requests: ask again, promptly.
         # The extra streams have to be re-requested: the new instance is back on
@@ -3186,9 +3199,26 @@ class Bridge:
                 self._battery_bus()
         self._say_pack_events()
 
-    def _emit_statustext(self, severity: int, text: str, **more: Any) -> None:
-        """A status text from the vehicle. An error while a mode change is
-        unconfirmed is, overwhelmingly, why it is not happening: kept for the verdict."""
+    def _explain_context(self) -> ExplainContext:
+        """What the explanations may say about this aircraft now (explain.py)."""
+        with self._lock:
+            L = self.latest
+            packs = {int(k[4:-5]): L[k] for k in list(L) if k.startswith("pack") and k.endswith("State")
+                     and k[4:-5].isdigit()}
+        hitl = self._board.get("SYS_HITL")
+        return ExplainContext(packs=packs, hitl=None if hitl is None else hitl != 0,
+                              failing=self._failing.recent(_mono_ms()))
+
+    def _emit_statustext(self, severity: int, text: str, check: bool = False, **more: Any) -> None:
+        """A status text from the vehicle, with its plain words and fix where explain.py knows them. An error
+        while a mode change is unconfirmed is, overwhelmingly, why it is not happening: kept for the verdict."""
+        if severity <= M.MAV_SEVERITY_WARNING and (check or is_check(text)):
+            self._failing.heard(text, _mono_ms())
+        said = explain(text, self._explain_context())
+        if said is not None:
+            more = {**more, **said}
+            if text.startswith("Arming denied: Resolve system health"):
+                more["checks"] = list(self._failing.recent(_mono_ms()))
         if self._mode_verify and severity <= M.MAV_SEVERITY_ERROR:
             for v in self._mode_verify.values():
                 v["reason"] = text
@@ -3250,7 +3280,8 @@ class Bridge:
             return
         d = self._events.decode(bytes(msg.get_msgbuf()))
         if d is not None:
-            self._emit_statustext(d["severity"], d["text"], event=d["event"])
+            self._emit_statustext(d["severity"], d["text"], check=d.get("group") in ("arming_check", "health"),
+                                  event=d["event"])
 
     def _on_param_value(self, conn: Any, now: int, msg: Any) -> None:
         pid = msg.param_id
@@ -3275,6 +3306,8 @@ class Bridge:
                 self._outmap[name] = value
         if CAL_SET.match(name):
             self._cal_values[name] = value
+        if name and (name in self._board or len(self._board) < PARAM_TYPES_MAX):
+            self._board[name] = value
         # The TYPE is remembered (never the value: a reboot invalidates that).
         if name and len(self._param_types) < PARAM_TYPES_MAX:
             self._param_types[name] = int(msg.param_type)

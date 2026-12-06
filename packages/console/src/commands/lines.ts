@@ -31,6 +31,10 @@ export interface ConsoleLine {
 	/** The sentence as it was said, when `text` is a shortened form (a pack's whole "what, now, do"). The feed
 	 *  and the alerts show this. */
 	said?: string;
+	/** gs's fix for a PX4 message it explained (gs explain.py): `text` is then the plain sentence and `orig`
+	 *  PX4's own words, shown small. */
+	fix?: string;
+	orig?: string;
 }
 
 export const MARK: Record<LineKind, string> = { sent: "›", ok: "✓", wait: "…", retry: "↻", fail: "✗", px4: "·", fault: "◆" };
@@ -174,12 +178,19 @@ export function inFlight(logs: CmdLog[], now = Date.now()): Map<number, string> 
 
 const SEV = ["emergency", "alert", "critical", "error", "warning", "notice", "info", "debug"];
 
+/** A statustext as gs sends it (docs/ws-contract.md): `why` and `fix` when gs explained PX4's words, `checks` the
+ *  failing checks PX4 listed before a health refusal. */
+export interface StatusTextMessage {
+	severity: number; text: string; t?: number; source?: string; pack?: number; what?: string; now?: string; do?: string;
+	why?: string; fix?: string; checks?: string[];
+}
+
 /** A statustext as a Logs line: gs's notices begin `gs:`, practice's `practice:`; a pack's event is gs's. */
-export function statusLine(key: string, m: { severity: number; text: string; t?: number; source?: string; pack?: number; what?: string; now?: string; do?: string }): ConsoleLine {
+export function statusLine(key: string, m: StatusTextMessage): ConsoleLine {
 	return { ...statusLineOf(key, m), said: m.text };
 }
 
-function statusLineOf(key: string, m: { severity: number; text: string; t?: number; source?: string; pack?: number; what?: string; now?: string; do?: string }): ConsoleLine {
+function statusLineOf(key: string, m: StatusTextMessage): ConsoleLine {
 	const t = m.t ?? Date.now();
 	const sevName = SEV[m.severity] ?? String(m.severity);
 	const base = `STATUSTEXT sev ${m.severity} (${sevName.toUpperCase()})`;
@@ -192,6 +203,11 @@ function statusLineOf(key: string, m: { severity: number; text: string; t?: numb
 	}
 	if (/^practice:/.test(m.text)) {
 		return { key, t, who: "practice", tone: "fault", kind: "fault", sev: m.severity, text: m.text.replace(/^practice:\s*/, ""), meta: sevName, detail: `${base} · said to the commander only` };
+	}
+	if (m.why) {
+		const checks = m.checks?.length ? `\nPX4 listed: ${m.checks.join(" · ")}` : "";
+		return { key, t, who: "PX4", tone: "px4", kind: "px4", sev: m.severity, text: m.why, fix: m.fix, orig: m.text, meta: sevName,
+			detail: `${base} · from the autopilot\nPX4 said: ${m.text}${checks}` };
 	}
 	return { key, t, who: "PX4", tone: "px4", kind: "px4", sev: m.severity, text: m.text, meta: sevName, detail: `${base} · from the autopilot` };
 }
