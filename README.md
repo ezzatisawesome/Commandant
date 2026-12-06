@@ -24,7 +24,7 @@ Terminal 1 — the daemon:
 ```sh
 cd packages/gs
 uv venv && uv pip install -e ".[dev]"        # first time
-uv run python -m gs --vehicle mavlink --mavlink udpin:0.0.0.0:14550   # PX4 SITL in, ws://0.0.0.0:8790 out
+uv run python -m gs --vehicle mavlink --mavlink udpin:0.0.0.0:14550   # PX4 SITL in, ws://127.0.0.1:8790 out
 ```
 
 Ask a running daemon what it is doing — the field question, answered over ssh

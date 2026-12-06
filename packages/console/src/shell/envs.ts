@@ -1,3 +1,5 @@
+import { WS_PORT } from "@/link/protocol.gen";
+
 const PROD = process.env.NODE_ENV === "production";
 
 // Two deployments: COCKPIT (default; the hub, local gs, command authority, no internet needed) and VIEW (NEXT_PUBLIC_MODE=view at build;
@@ -22,9 +24,9 @@ function resolveWsEndpoint(): string {
 	if (typeof window !== "undefined" && window.location?.hostname) {
 		// A page served over https cannot open ws:// (SecurityError), so follow the page's scheme.
 		const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-		return `${scheme}://${window.location.hostname}:8790`;
+		return `${scheme}://${window.location.hostname}:${WS_PORT}`;
 	}
-	return "ws://localhost:8790";
+	return `ws://localhost:${WS_PORT}`;
 }
 
 export default {

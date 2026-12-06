@@ -274,7 +274,7 @@ def main() -> int:
                              "(repeatable; env GS_CONSOLE_ORIGINS, comma-separated). A browser socket from "
                              "any other page is refused. Default: the dev console on this machine, "
                              + ", ".join(P.DEFAULT_CONSOLE_ORIGINS))
-    parser.add_argument("--ws-port", type=int, default=8790,
+    parser.add_argument("--ws-port", type=int, default=P.WS_PORT,
                         help="WebSocket port for the console UI")
     parser.add_argument("--relay", default=os.environ.get("COMMANDANT_RELAY", ""),
                         help="publish telemetry outbound to a relay, e.g. "

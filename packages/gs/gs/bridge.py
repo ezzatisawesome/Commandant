@@ -1,6 +1,6 @@
 """MAVLink + the simulator's JSON feed -> the WebSocket the console reads.
 
-    PX4 ──MAVLink──► [gs] ──JSON/WS:8790──► console
+    PX4 ──MAVLink──► [gs] ──JSON/WS (WS_PORT)──► console
          flightlink JSON/UDP:14555 ─┘  (the sim's power model and scene: FEED_KEYS)
 
 gs cannot tell a simulated PX4 from the aircraft, which is what makes "sim ==
@@ -1337,7 +1337,7 @@ class Bridge:
         json_port: int = 14555,
         json_host: str = "0.0.0.0",
         ws_host: str = "127.0.0.1",
-        ws_port: int = 8790,
+        ws_port: int = P.WS_PORT,
         baud: int = DEFAULT_SERIAL_BAUD,
         relay: Any = None,
         budget_bps: float | None = None,

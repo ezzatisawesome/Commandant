@@ -50,7 +50,7 @@ commandant install --board /dev/serial/by-id/usb-<the board>-if00   # ls -l /dev
 
 installs mavp2p's pinned linux_arm64v8 release into `/usr/local/bin` (its version
 checked), writes `/etc/commandant/mavp2p.env`, enables `mavp2p.service` beside
-`gs.service`, and points gs at the router (`GS_MAVLINK=udpin:0.0.0.0:14550`)
+`gs.service`, and points gs at the router (`GS_MAVLINK=udpin:127.0.0.1:14550`, loopback only)
 unless `--radio` says otherwise. `commandant status` / `logs` include it.
 
 ## Flashing: one command

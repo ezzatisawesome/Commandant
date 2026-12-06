@@ -47,7 +47,7 @@ exec "$MAVP2P" --hb-disable --streamreq-disable --idle-timeout=8760h \
   udpc:127.0.0.1:14552 \
   udpc:127.0.0.1:14541 \
   udps:127.0.0.1:14570
-# 14550 Commandant's gs (GS_MAVLINK=udpin:0.0.0.0:14550)
+# 14550 Commandant's gs (GS_MAVLINK=udpin:127.0.0.1:14550: loopback, never the LAN)
 # 14552 a Guppi rack's fc1 (port udp:14552, forward false): reads only
 # 14541 an AircraftSim HITL run: board configuration, then the sim's link
 #       (not 14540: a SITL run's PX4 sends there)

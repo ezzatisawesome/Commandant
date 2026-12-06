@@ -55,7 +55,10 @@ SAVED_KEYS = tuple(k for k in DEFAULTS if k not in ("radio", "board"))
 # the port table): installed when the hub declares a board on USB (--board).
 ROUTER_UNIT = "mavp2p.service"
 ROUTER_ENV = "/etc/commandant/mavp2p.env"
-ROUTER_GS_LINK = "udpin:0.0.0.0:14550"      # router.sh's gs endpoint
+# router.sh sends gs's copy to this machine only, so gs listens on loopback for it, never the LAN. The same as
+# gs protocol.ROUTER_GS_ENDPOINT (gs tests/test_ports.py holds this file to it; the CLI does not import gs).
+ROUTER_GS_LINK = "udpin:127.0.0.1:14550"
+WS_PORT = "8790"                             # gs protocol.WS_PORT, when gs.env names none
 MAVP2P_VERSION = "v1.3.4"
 MAVP2P_BIN = "/usr/local/bin/mavp2p"        # where router.sh runs it on Linux
 MAVP2P_URL = ("https://github.com/bluenviron/mavp2p/releases/download/"
@@ -421,7 +424,7 @@ def _declared_radio(o: dict[str, str]) -> bool:
           "   Re-run with --radio <endpoint>, for example:\n"
           "     --radio serial:/dev/serial/by-id/<the radio>:57600   (ls -l /dev/serial/by-id/)\n"
           "     --radio serial:/dev/serial0:57600                    (a radio on a Pi's UART)\n"
-          "     --radio udpin:0.0.0.0:14550                          (SITL, or a HITL bridge)\n"
+          "     --radio udpin:0.0.0.0:14550                          (SITL, or a HITL bridge on another machine)\n"
           "   `python -m gs --vehicle mavlink` with no --mavlink lists what this machine can see.",
           file=sys.stderr)
     return False
@@ -442,7 +445,7 @@ def _gs_status(o: dict[str, str]) -> dict[str, Any] | None:
     py = Path(o["repo"]) / "packages/gs/.venv/bin/python"
     if not py.exists():
         return None
-    port = _env_value(_read(GS_ENV, elevate=True), "GS_WS_PORT") or "8790"
+    port = _env_value(_read(GS_ENV, elevate=True), "GS_WS_PORT") or WS_PORT
     r = _probe([str(py), "-m", "gs", "--status", "--json", "--ws-port", port], timeout=20)
     for line in reversed(r.stdout.splitlines() if r else []):
         try:

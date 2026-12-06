@@ -1,7 +1,7 @@
 """The vehicle link is declared, never hunted for.
 
-gs used to default to `--mavlink auto`: probe every USB serial device, then UDP
-14550, then TCP, take the first that heartbeats, and probe again on every
+gs used to default to `--mavlink auto`: probe every USB serial device, then the
+UDP GCS port, then TCP, take the first that heartbeats, and probe again on every
 reopen. A probe opens the device and reads from it, and its "is another
 process using this" check was Linux-only with unknown counted as free. On
 2026-12-03, on a Mac, it opened a Pixhawk's USB port out from under the
@@ -21,9 +21,12 @@ import os
 import shutil
 import subprocess
 
+from . import protocol as P
+
 DEFAULT_SERIAL_BAUD = 57600
-# Where PX4 SITL, a HITL bridge and mavlink-router send a ground station's copy.
-CONVENTIONAL_UDP = "udpin:0.0.0.0:14550"
+# Where PX4 SITL or a HITL bridge on another machine sends a ground station's copy; the hub's own router sends to
+# loopback (P.ROUTER_GS_ENDPOINT).
+CONVENTIONAL_UDP = P.NETWORK_GS_ENDPOINT
 # The name gs used to accept as "find one for me". Still recognised, so an old
 # unit file or habit gets the list and an exit instead of a pymavlink error.
 AUTO = "auto"
@@ -264,8 +267,10 @@ def usage(given: str | None) -> str:
     if not found:
         lines.append("    none plugged in")
     lines += ["", "  network",
-              "    UDP 14550, where PX4 SITL, a HITL bridge and mavlink-router send to a ground station",
-              f"      --mavlink {CONVENTIONAL_UDP}", "",
+              f"    UDP {P.MAVLINK_GCS_PORT}, where PX4 SITL and a HITL bridge send to a ground station",
+              f"      --mavlink {CONVENTIONAL_UDP}",
+              "    the hub's MAVLink router (router/router.sh), on this machine only",
+              f"      --mavlink {P.ROUTER_GS_ENDPOINT}", "",
               "The baud shown is the usual one (a flight controller's USB ignores it; a SiK",
               "radio ships at 57600): change it if yours is set otherwise."]
     return "\n".join(lines)

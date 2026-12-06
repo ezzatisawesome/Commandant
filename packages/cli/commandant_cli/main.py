@@ -40,7 +40,7 @@ def _add_provision_opts(p: argparse.ArgumentParser) -> None:
                       "udpin:0.0.0.0:14550. Required on a first install: gs does not search for it"),
             ("board", "the flight controller's USB serial device (/dev/serial/by-id/...): the "
                       "hub runs the MAVLink router on it (router/README.md) and gs reaches "
-                      "the board through it (udpin:0.0.0.0:14550) unless --radio says otherwise"),
+                      "the board through it (udpin:127.0.0.1:14550, this machine only) unless --radio says otherwise"),
             ("hostname", f"Hub hostname (default: {DEFAULTS['hostname']})"),
             ("user", f"Service user (default: {DEFAULTS['user']})"),
             ("iface", "WiFi interface to run the AP on (default: the machine's only one; "
