@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useStore } from "@nanostores/react";
 
 import { $hudFrame } from "@/link/aircraft.store";
-import { $commander, $linkState } from "@/link/link.store";
+import { $commander, $gsReachable, $linkState } from "@/link/link.store";
 import { telemetryClient } from "@/link/telemetry";
 import { BOARD_OWNED_PATTERN } from "@/link/protocol.gen";
 import { $presence, heldBy } from "@/link/presence.store";
@@ -32,12 +32,14 @@ export function useWriteBlocked(): string | null {
 	return null;
 }
 
-/** The board's params as plain values; asks for the table once if none is held. */
+/** The board's params as plain values; asks for the table once gs is there, if none is held. (Asked before the
+ *  socket opened, on a page loaded straight to Setup, the send threw and took the tab down.) */
 export function useBoard(): Record<string, number> {
 	const params = useStore($params);
+	const reachable = useStore($gsReachable);
 	useEffect(() => {
-		if (Object.keys($params.get()).length === 0) telemetryClient.refreshParams();
-	}, []);
+		if (reachable && Object.keys($params.get()).length === 0) telemetryClient.refreshParams();
+	}, [reachable]);
 	return useMemo(() => Object.fromEntries(Object.values(params).map((p) => [p.name, p.value])), [params]);
 }
 

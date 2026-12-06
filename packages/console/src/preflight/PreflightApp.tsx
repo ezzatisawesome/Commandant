@@ -1,14 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useStore } from "@nanostores/react";
 
-import { $commander } from "@/link/link.store";
+import { $commander, $gsReachable } from "@/link/link.store";
 import { $preflight, MARK, armChoice, type CheckAction, type PreflightCheck } from "@/link/preflight.store";
 import { telemetryClient } from "@/link/telemetry";
 import { pushStatus } from "@/log/log.store";
-import { useBoard } from "@/setup/common";
+import { $params } from "@/params/params.store";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 
@@ -24,7 +24,11 @@ type Sent = { ok: boolean | null; text: string } | null;
 export default function PreflightApp() {
 	const p = useStore($preflight);
 	const commander = useStore($commander);
-	useBoard();     // the calibration and px4.toml checks need the board's params: asked for once if none are held
+	const reachable = useStore($gsReachable);
+	// The calibration and px4.toml checks need the board's params: asked for once gs is there, if none are held.
+	useEffect(() => {
+		if (reachable && Object.keys($params.get()).length === 0) telemetryClient.refreshParams();
+	}, [reachable]);
 	const [asking, setAsking] = useState<null | "arm" | "anyway">(null);
 	const [word, setWord] = useState("");
 	const [sent, setSent] = useState<Sent>(null);
