@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { clock, commandLines, inFlight, passesFilter, practiceLines, readCmdLog, statusLine, MARK, SENT_EXPIRY_MS, type CmdLog } from "@/commands/lines";
+import { ALL_KINDS, clock, commandLines, inFlight, passesFilter, passesKinds, readKinds, toggleKind, practiceLines, readCmdLog, statusLine, MARK, SENT_EXPIRY_MS, type CmdLog } from "@/commands/lines";
 import { FINAL_TIMEOUT_MS } from "@/commands/runner";
 import { splitScript } from "@/commands/script";
 import { $cmdLogs, addCmdLog, cmdSocketOpened, pastRunsSummary, setCmdHistory } from "@/commands/console.store";
@@ -103,6 +103,32 @@ describe("Logs lines", () => {
 		expect(passesFilter(warn, "warn")).toBe(true);
 		expect(passesFilter(px4, "warn")).toBe(false);
 		expect(passesFilter(gs, "gs")).toBe(true);
+	});
+
+	it("shows a line matching ANY picked kind; all picked is everything", () => {
+		const px4 = statusLine("a", { severity: 6, text: "Ready", t: T });
+		const warn = statusLine("b", { severity: 4, text: "Denied", t: T });
+		const gs = statusLine("c", { severity: 6, text: "gs: hi", t: T });
+		const note = { ...px4, key: "n", who: "you", tone: "you" as const, kind: "ok" as const };
+		const pick = new Set(["warn", "gs"] as const);
+		expect([px4, warn, gs, note].map((l) => passesKinds(l, pick))).toEqual([false, true, true, false]);
+		expect([px4, warn, gs, note].every((l) => passesKinds(l, new Set(ALL_KINDS)))).toBe(true);
+		expect(passesKinds(px4, new Set())).toBe(false);
+	});
+
+	it("a click toggles one kind, and the last one stays picked", () => {
+		const all = new Set(ALL_KINDS);
+		const noGs = toggleKind(all, "gs");
+		expect([...noGs].sort()).toEqual(["faults", "px4", "warn"]);
+		expect(toggleKind(noGs, "gs").has("gs")).toBe(true);
+		expect([...toggleKind(new Set(["warn"] as const), "warn")]).toEqual(["warn"]);
+	});
+
+	it("reads the stored pick strictly: junk or empty is All", () => {
+		expect([...readKinds(JSON.stringify(["warn", "bogus"]))]).toEqual(["warn"]);
+		expect(readKinds("not json").size).toBe(ALL_KINDS.length);
+		expect(readKinds("[]").size).toBe(ALL_KINDS.length);
+		expect(readKinds(null).size).toBe(ALL_KINDS.length);
 	});
 });
 

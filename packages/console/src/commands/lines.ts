@@ -238,16 +238,44 @@ export function practiceLines(prev: PracticeState | null, next: PracticeState, p
 	return out;
 }
 
-export type LogFilter = "all" | "px4" | "warn" | "faults" | "gs";
+export type LogKind = "px4" | "warn" | "faults" | "gs";
 
-export const LOG_FILTERS: [LogFilter, string][] = [["all", "All"], ["px4", "PX4 text"], ["warn", "Warnings"], ["faults", "Faults"], ["gs", "gs"]];
+/** The kinds of line the Logs pane can show, each picked on its own. "All" is not a kind: it picks every one. */
+export const LOG_KINDS: [LogKind, string][] = [["px4", "PX4 text"], ["warn", "Warnings"], ["faults", "Faults"], ["gs", "gs"]];
+export const ALL_KINDS: readonly LogKind[] = LOG_KINDS.map(([k]) => k);
 
-export function passesFilter(l: ConsoleLine, f: LogFilter): boolean {
+export function passesFilter(l: ConsoleLine, f: LogKind): boolean {
 	switch (f) {
-		case "all": return true;
 		case "px4": return l.kind === "px4" && l.tone === "px4";
 		case "warn": return (l.kind === "px4" && (l.sev ?? 7) <= 4) || l.kind === "fail";
 		case "faults": return l.kind === "fault" || l.graded === true;
 		case "gs": return l.tone === "gs";
+	}
+}
+
+/** Every kind picked is "All": every line, including the ones no kind names (this console's notes). Otherwise a
+ *  line shows if it is ANY picked kind; none picked shows nothing. */
+export function passesKinds(l: ConsoleLine, picked: ReadonlySet<LogKind>): boolean {
+	if (ALL_KINDS.every((k) => picked.has(k))) return true;
+	for (const k of picked) if (passesFilter(l, k)) return true;
+	return false;
+}
+
+/** A click on a kind's name: picked becomes unpicked and back. The last one picked stays picked (an empty pane
+ *  reads as a broken log). */
+export function toggleKind(picked: ReadonlySet<LogKind>, k: LogKind): Set<LogKind> {
+	const next = new Set(picked);
+	if (next.has(k)) { if (next.size > 1) next.delete(k); } else next.add(k);
+	return next;
+}
+
+/** The picked kinds as stored, read back strictly: anything unreadable or empty is All. */
+export function readKinds(raw: string | null): Set<LogKind> {
+	try {
+		const v: unknown = raw ? JSON.parse(raw) : null;
+		const ks = Array.isArray(v) ? v.filter((x): x is LogKind => (ALL_KINDS as readonly string[]).includes(x)) : [];
+		return new Set(ks.length ? ks : ALL_KINDS);
+	} catch {
+		return new Set(ALL_KINDS);
 	}
 }
