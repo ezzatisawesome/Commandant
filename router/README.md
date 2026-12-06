@@ -32,6 +32,8 @@ GOBIN=~/.local/bin CGO_ENABLED=0 go install -ldflags "-X main.version=v1.3.4" gi
 The service (edit the plist's paths and `MAVLINK_BOARD` first on another Mac):
 
 ```bash
+mkdir -p ~/Library/Application\ Support/Commandant
+install -m 755 router/router.sh ~/Library/Application\ Support/Commandant/router.sh   # launchd can't run files under ~/Documents
 cp router/com.commandant.mavp2p.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.commandant.mavp2p.plist
 launchctl print gui/$UID/com.commandant.mavp2p | grep -E 'state|pid'   # state = running
@@ -78,3 +80,6 @@ the device under the uploader.
   the bootloader, so the router never opens it.
 - mavp2p sends HIL_SENSOR/HIL_GPS from the bridge (no target) to every endpoint:
   about 17 kB/s more to gs, fc1 and the sim during a HITL run.
+
+After editing `router.sh`, install it again and restart the service:
+`install -m 755 router/router.sh ~/Library/Application\ Support/Commandant/router.sh && launchctl kickstart -k gui/$UID/com.commandant.mavp2p`.

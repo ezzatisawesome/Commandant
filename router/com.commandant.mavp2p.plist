@@ -2,9 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   The MAVLink router on the Mac bench, as a launchd LaunchAgent: router.sh at
-  login, restarted whenever it exits. README.md beside this file. The paths and
-  the board's device are this bench's (launchd expands no ~ or $HOME): on
-  another Mac, edit them before installing.
+  login, restarted whenever it exits. README.md beside this file. launchd runs
+  the INSTALLED copy in ~/Library/Application Support/Commandant/ (macOS bars a
+  background job from running files under ~/Documents); the repo's router.sh is
+  the one you edit, and the README's install step copies it. The paths and the
+  board's device are this bench's (launchd expands no ~ or $HOME): on another
+  Mac, edit them before installing.
 -->
 <plist version="1.0">
 <dict>
@@ -12,7 +15,7 @@
   <string>com.commandant.mavp2p</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/ezzatsuhaime/Documents/Commandant/router/router.sh</string>
+    <string>/Users/ezzatsuhaime/Library/Application Support/Commandant/router.sh</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
