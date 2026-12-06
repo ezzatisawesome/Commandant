@@ -504,7 +504,7 @@ def test_h8_frame_carries_a_wall_timestamp_and_a_monotone_one(ports, monkeypatch
     monkeypatch.setattr(bridgemod, "_MONO_ORIGIN_MS", bridgemod._mono_ms())
 
     async def scenario(ws):
-        frames = await _telemetry_frames(ws, 8)
+        frames = await _telemetry_frames(ws, 12)
         assert len(frames) >= 4
         wall_now = int(time.time() * 1000)
         assert abs(frames[-1]["t"] - wall_now) < 5000, "`t` is not a wall clock"
