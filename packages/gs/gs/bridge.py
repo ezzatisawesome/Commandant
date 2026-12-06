@@ -4893,6 +4893,9 @@ class Bridge:
         frame["dataAgeMs"] = (mono - last) if last else None
         if src_at:      # a group never seen is absent: "no estimate yet" is not "an old estimate"
             frame["ages"] = {g: mono - at for g, at in src_at.items()}
+        rc_at = src_at.get("rc")
+        frame["rcState"] = P.rc_state(frame.get("rcReceiver"), frame.get("rcCount"),
+                                      None if rc_at is None else mono - rc_at, STREAM_STALE_MS)
         return frame
 
     def _broadcast_tick(self) -> None:

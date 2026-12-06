@@ -260,12 +260,72 @@ def rc_check(i: Inputs) -> dict[str, Any]:
         return _check("rc", "RC", "wait", "COM_RC_IN_MODE not read yet")
     if mode != 0:
         return _check("rc", "RC", "off", f"not required (COM_RC_IN_MODE {mode:g})", required=False)
-    rx = i.frame.get("rcReceiver")
-    if rx == "ok" and _fresh(i, "health"):
-        count = i.frame.get("rcCount")
+    state = P.rc_state(i.frame.get("rcReceiver"), i.frame.get("rcCount"), i.ages.get("rc"), i.stale_ms)
+    count = i.frame.get("rcCount")
+    if state == "ok" and _fresh(i, "health"):
         return _check("rc", "RC", "go", "receiver OK" + (f" · {count} channels" if count else ""))
-    return _check("rc", "RC", "nogo", "no RC receiver" if rx is None else "the RC link is down",
+    if state == "heard":
+        if i.board.get(P.RC_CHAN_CNT_PARAM) == 0:
+            return _check("rc", "RC", "nogo", f"receiver heard ({count} channels), not used: the radio is not calibrated",
+                          "Setup → Radio → Calibrate.")
+        return _check("rc", "RC", "nogo", f"receiver heard ({count} channels), but PX4 does not report it in use",
+                      "Check Setup → Radio: the calibration and the stick channels.")
+    return _check("rc", "RC", "nogo", "the RC link is down" if state == "fail" else "no RC receiver",
                   "Switch the transmitter on and check the receiver is bound (Setup → Radio).")
+
+
+def _radio_problems(board: dict[str, float]) -> tuple[list[str], list[str]]:
+    """(what is wrong, what is not read) with the calibration of each channel the sticks and mode switch use.
+    PX4's own order is MIN <= TRIM <= MAX (a throttle's trim sits at its MIN); the range is PX4's bounds."""
+    bad: list[str] = []
+    unread: list[str] = []
+    for m in P.RC_CALIBRATED_MAPS:
+        ch = board.get(m)
+        if ch is None:
+            unread.append(m)
+            continue
+        if not ch:
+            continue        # not mapped: nothing to calibrate
+        ch = int(ch)
+        v = {k: board.get(f"RC{ch}_{k}") for k in ("MIN", "TRIM", "MAX")}
+        if any(x is None for x in v.values()):
+            unread.append(f"RC{ch}_*")
+            continue
+        lo, trim, hi = v["MIN"], v["TRIM"], v["MAX"]
+        fn = m.removeprefix("RC_MAP_").lower()
+        if not P.RC_MIN_RANGE[0] <= lo <= P.RC_MIN_RANGE[1]:
+            bad.append(f"ch {ch} ({fn}) MIN {lo:g} outside {P.RC_MIN_RANGE[0]}..{P.RC_MIN_RANGE[1]}")
+        elif not P.RC_MAX_RANGE[0] <= hi <= P.RC_MAX_RANGE[1]:
+            bad.append(f"ch {ch} ({fn}) MAX {hi:g} outside {P.RC_MAX_RANGE[0]}..{P.RC_MAX_RANGE[1]}")
+        elif not (lo < hi and lo <= trim <= hi):
+            bad.append(f"ch {ch} ({fn}) MIN {lo:g} TRIM {trim:g} MAX {hi:g} out of order")
+    return bad, unread
+
+
+def radio_check(i: Inputs) -> dict[str, Any]:
+    """Radio calibrated: RC_CHAN_CNT > 0 (without it PX4 ignores the sticks and mode switch) and each mapped stick
+    and mode-switch channel's RC<n>_MIN/TRIM/MAX in order and in PX4's bounds. Required wherever PX4 reads the RC
+    transmitter (COM_RC_IN_MODE in RC_IN_USES_RC)."""
+    mode = i.board.get(P.RC_IN_MODE_PARAM)
+    if mode is None:
+        return _check("radio", "Radio calibrated", "wait", "COM_RC_IN_MODE not read yet")
+    if int(mode) not in P.RC_IN_USES_RC:
+        return _check("radio", "Radio calibrated", "off", f"PX4 does not read the radio (COM_RC_IN_MODE {mode:g})",
+                      required=False)
+    if not i.params_complete:
+        return _check("radio", "Radio calibrated", "wait", "the board's parameters are not read yet")
+    count = i.board.get(P.RC_CHAN_CNT_PARAM)
+    if count is None:
+        return _check("radio", "Radio calibrated", "wait", "RC_CHAN_CNT not read")
+    if count <= 0:
+        return _check("radio", "Radio calibrated", "nogo",
+                      "not calibrated: PX4 ignores the sticks and mode switch (RC_CHAN_CNT 0)", "Setup → Radio → Calibrate.")
+    bad, unread = _radio_problems(i.board)
+    if bad:
+        return _check("radio", "Radio calibrated", "nogo", "; ".join(bad), "Setup → Radio → Calibrate.")
+    if unread:
+        return _check("radio", "Radio calibrated", "wait", "not read: " + ", ".join(unread))
+    return _check("radio", "Radio calibrated", "go", f"{count:g} channels")
 
 
 def mission_check(i: Inputs) -> dict[str, Any]:
@@ -318,7 +378,7 @@ def checks(i: Inputs) -> list[dict[str, Any]]:
     if i.link != "alive":
         return [link_check(i)]
     return [link_check(i), pack_check(i), calibration_check(i), params_check(i), firmware_check(i), gps_check(i),
-            rc_check(i), mission_check(i), fence_check(i), px4_check(i), wind_check(i)]
+            rc_check(i), radio_check(i), mission_check(i), fence_check(i), px4_check(i), wind_check(i)]
 
 
 def blocking(cs: list[dict[str, Any]]) -> list[str]:

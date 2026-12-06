@@ -151,6 +151,30 @@ FLTMODE_REPORTS = {v: mode_name(main, sub) for v, (main, sub) in {
     0: (1, 0), 1: (2, 0), 2: (3, 0), 3: (4, 4), 4: (4, 3), 5: (4, 5), 6: (5, 0), 8: (7, 0), 10: (4, 2), 11: (4, 6),
 }.items()}
 RC_IN_MODE_PARAM = "COM_RC_IN_MODE"
+#: The COM_RC_IN_MODE values where PX4 reads the RC transmitter (commander rcCalibrationCheck: 0, 2, 3).
+RC_IN_USES_RC = (0, 2, 3)
+#: How many channels PX4 reads. While it is 0 PX4 ignores the radio entirely (rc_update: `_rc_calibrated =
+#: RC_CHAN_CNT > 0`, manual_control_input.valid follows it): a calibration writes it.
+RC_CHAN_CNT_PARAM = "RC_CHAN_CNT"
+#: PX4's bounds on RC<n>_MIN and RC<n>_MAX (rc_update params.c).
+RC_MIN_RANGE = (800, 1500)
+RC_MAX_RANGE = (1500, 2200)
+#: What a radio is calibrated for: the sticks and the mode switch.
+RC_CALIBRATED_MAPS = ("RC_MAP_THROTTLE", "RC_MAP_ROLL", "RC_MAP_PITCH", "RC_MAP_YAW", "RC_MAP_FLTMODE")
+#: The receiver, one word each (the frame's `rcState`, rc_state): PX4 says it is OK or failing; PX4 does not report
+#: an RC sensor but RC_CHANNELS arrive with channels in them (PX4 marks the sensor present only once RC is valid,
+#: i.e. after calibration: the receiver is heard and not used); or nothing arrives.
+RC_STATES = ("ok", "fail", "heard", "none")
+
+
+def rc_state(receiver: str | None, count: int | None, rc_age_ms: int | None, stale_ms: int) -> str:
+    """The receiver as RC_STATES says it, from SYS_STATUS's RC sensor (`rcReceiver`), RC_CHANNELS.chancount and
+    how long ago RC_CHANNELS last came."""
+    if receiver in ("ok", "fail"):
+        return receiver
+    if count and rc_age_ms is not None and rc_age_ms <= stale_ms:
+        return "heard"
+    return "none"
 RC_IN_MODES = {0: "RC transmitter only", 1: "joystick (MAVLink) only", 2: "RC and joystick, with fallback",
                3: "RC or joystick, whichever came first", 4: "stick input disabled"}
 #: The calibration gs keeps a copy of per board (calstore.py): each sensor slot's values, the level offsets and
@@ -357,6 +381,11 @@ def typescript() -> str:
         f"export const FLIGHT_MODE_GROUPS: Record<string, Record<number, string>> = {_js(FLIGHT_MODE_GROUPS)};",
         f"export const FLTMODE_REPORTS: Record<number, string> = {_js(FLTMODE_REPORTS)};",
         f"export const RC_IN_MODE_PARAM = {_js(RC_IN_MODE_PARAM)};",
+        f"export const RC_IN_USES_RC = {_js(list(RC_IN_USES_RC))} as const;",
+        f"export const RC_CHAN_CNT_PARAM = {_js(RC_CHAN_CNT_PARAM)};",
+        f"export const RC_MIN_RANGE: [number, number] = {_js(list(RC_MIN_RANGE))};",
+        f"export const RC_MAX_RANGE: [number, number] = {_js(list(RC_MAX_RANGE))};",
+        f"export const RC_STATES = {_js(list(RC_STATES))} as const;",
         f"export const RC_IN_MODES: Record<number, string> = {_js(RC_IN_MODES)};",
         f"export const DISARMED_PARAMS_PATTERN = new RegExp({_js(DISARMED_PARAMS_PATTERN)});",
         f"export const CAL_RESTORE_FIELD = {_js(CAL_RESTORE_FIELD)};",

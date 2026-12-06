@@ -19,7 +19,11 @@ from _helpers import ack_for, claim, run_ws, send, ws_bridge
 
 CAL = {"CAL_GYRO0_ID": 2490378, "CAL_ACC0_ID": 2490378, "CAL_MAG0_ID": 396809, "CAL_MAG0_PRIO": 50,
        "SENS_BOARD_X_OFF": 0.4, "SENS_BOARD_Y_OFF": 0.0, "SENS_DPRES_OFF": 1.7}
-BOARD = {**CAL, "COM_RC_IN_MODE": 0, "FW_AIRSPD_TRIM": 11.0}
+# The bench's radio after a calibration: X8R SBUS 982..2006, throttle on ch 1 trimmed at its bottom.
+RADIO = {"RC_CHAN_CNT": 16, "RC_MAP_THROTTLE": 1, "RC_MAP_ROLL": 2, "RC_MAP_PITCH": 3, "RC_MAP_YAW": 4,
+         "RC_MAP_FLTMODE": 5, "RC1_MIN": 982, "RC1_TRIM": 982, "RC1_MAX": 2006,
+         **{f"RC{n}_{k}": v for n in (2, 3, 4, 5) for k, v in (("MIN", 982), ("TRIM", 1494), ("MAX", 2006))}}
+BOARD = {**CAL, **RADIO, "COM_RC_IN_MODE": 0, "FW_AIRSPD_TRIM": 11.0}
 
 
 OWNED = {"prefixes": ["CAL_", "TC_", "SENS_BOARD_"], "except": ["CAL_AIR_"]}
@@ -73,7 +77,7 @@ def by_key(i: PF.Inputs) -> dict[str, dict]:
 def test_everything_known_good_is_go(tmp_path):
     cs = PF.checks(ready(tmp_path))
     assert [c["key"] for c in cs] == ["link", "packs", "calibration", "params", "firmware", "gps", "rc",
-                                      "mission", "fence", "px4", "wind"]
+                                      "radio", "mission", "fence", "px4", "wind"]
     assert PF.blocking(cs) == []
     assert all(c["state"] == "go" for c in cs), [c for c in cs if c["state"] != "go"]
     assert by_key(ready(tmp_path))["packs"]["text"] == "both on · 25.10 V, 25.25 V · 0.15 V apart"
@@ -310,3 +314,79 @@ def test_every_console_is_sent_its_own_list(ports):
         assert held["checks"][1]["text"] == "you hold command" and "command" not in held["blocking"]
 
     run_ws(b, ports, scenario)
+
+
+# --- the radio ----------------------------------------------------------------------------------------------------
+def test_rc_heard_but_uncalibrated_is_not_no_receiver(tmp_path):
+    """PX4 reports its RC sensor only once RC is valid (RC_CHAN_CNT > 0): 18 channels arriving with no sensor is a
+    receiver heard and not used, and the fix is to calibrate, not to switch the transmitter on."""
+    i = ready(tmp_path)
+    i.frame.update(rcReceiver=None, rcCount=18)
+    i.ages["rc"] = 100
+    i.board["RC_CHAN_CNT"] = 0
+    c = by_key(i)["rc"]
+    assert (c["state"], c["fix"]) == ("nogo", "Setup → Radio → Calibrate.")
+    assert "not calibrated" in c["text"] and "no RC receiver" not in c["text"]
+
+
+def test_no_rc_receiver_only_when_no_channels_arrive(tmp_path):
+    for frame, ages in (({"rcReceiver": None, "rcCount": 18}, {}),                 # never heard
+                        ({"rcReceiver": None, "rcCount": 18}, {"rc": 60_000}),     # stopped
+                        ({"rcReceiver": None, "rcCount": 0}, {"rc": 100})):        # no channels in them
+        i = ready(tmp_path)
+        i.frame.update(frame)
+        i.ages.update(ages)
+        c = by_key(i)["rc"]
+        assert (c["state"], c["text"]) == ("nogo", "no RC receiver")
+        assert "Switch the transmitter on" in c["fix"]
+
+
+def test_rc_state_is_one_rule_in_the_frame():
+    from gs import protocol as P
+    assert P.rc_state("ok", 0, None, 5000) == "ok"
+    assert P.rc_state("fail", 18, 100, 5000) == "fail"
+    assert P.rc_state(None, 18, 100, 5000) == "heard"
+    assert P.rc_state(None, 18, 6000, 5000) == "none"
+    assert P.rc_state(None, 0, 100, 5000) == "none"
+
+
+def test_a_calibrated_radio_is_go_with_a_throttle_trimmed_at_its_bottom(tmp_path):
+    c = by_key(ready(tmp_path))["radio"]
+    assert (c["state"], c["text"], c["required"]) == ("go", "16 channels", True)
+
+
+def test_rc_chan_cnt_0_is_not_calibrated_whatever_the_ranges_say(tmp_path):
+    """The defaults (1000/1500/2000) look calibrated; PX4 still ignores the radio until RC_CHAN_CNT > 0."""
+    i = ready(tmp_path)
+    i.board.update({"RC_CHAN_CNT": 0, **{f"RC{n}_{k}": v for n in range(1, 6)
+                                         for k, v in (("MIN", 1000), ("TRIM", 1500), ("MAX", 2000))}})
+    c = by_key(i)["radio"]
+    assert (c["state"], c["fix"]) == ("nogo", "Setup → Radio → Calibrate.")
+    assert "radio" in PF.blocking(PF.checks(i))
+
+
+@pytest.mark.parametrize("change,said", [
+    ({"RC2_MIN": 700}, "ch 2 (roll) MIN 700 outside 800..1500"),
+    ({"RC3_MAX": 2400}, "ch 3 (pitch) MAX 2400 outside 1500..2200"),
+    ({"RC4_TRIM": 2100}, "ch 4 (yaw) MIN 982 TRIM 2100 MAX 2006 out of order"),
+])
+def test_a_mapped_channel_out_of_order_or_bounds_is_named(tmp_path, change, said):
+    i = ready(tmp_path)
+    i.board.update(change)
+    c = by_key(i)["radio"]
+    assert (c["state"], c["text"]) == ("nogo", said)
+
+
+def test_an_unmapped_channel_is_not_held_to_a_calibration(tmp_path):
+    i = ready(tmp_path)
+    i.board.update({"RC_MAP_YAW": 0, "RC4_MIN": 0})
+    assert by_key(i)["radio"]["state"] == "go"
+
+
+@pytest.mark.parametrize("mode,required", [(0, True), (2, True), (3, True), (1, False), (4, False)])
+def test_the_radio_is_required_where_px4_reads_it(tmp_path, mode, required):
+    i = ready(tmp_path)
+    i.board["COM_RC_IN_MODE"] = mode
+    i.board["RC_CHAN_CNT"] = 0
+    c = by_key(i)["radio"]
+    assert c["required"] is required and c["state"] == ("nogo" if required else "off")
