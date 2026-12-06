@@ -13,8 +13,13 @@ import { FlightModesTab } from "./FlightModesTab";
 import { ActuatorsTab } from "./ActuatorsTab";
 import { PowerTab } from "./PowerTab";
 import { FirmwareTab } from "./FirmwareTab";
+import dynamic from "next/dynamic";
 
-const TABS = [["sensors", "Sensors"], ["radio", "Radio"], ["modes", "Flight modes"], ["actuators", "Actuators"], ["power", "Power"], ["firmware", "Firmware"]] as const;
+// The full parameter list and the airframe view: big, so loaded only when their tab opens.
+const ParamEditor = dynamic(() => import("@/params/ParamEditor"), { ssr: false });
+const AirframeConfig = dynamic(() => import("@/params/AirframeConfig"), { ssr: false });
+
+const TABS = [["sensors", "Sensors"], ["radio", "Radio"], ["modes", "Flight modes"], ["actuators", "Actuators"], ["power", "Power"], ["firmware", "Firmware"], ["params", "Parameters"], ["airframe", "Airframe"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 // The Setup page: sections straight on the page, no box around them. Every write here is the command holder's,
@@ -47,7 +52,8 @@ export default function SetupApp() {
 				<div className="mt-3">
 					<ErrorBoundary name={tab}>
 						{tab === "sensors" ? <SensorsTab /> : tab === "radio" ? <RadioTab files={files} /> : tab === "modes" ? <FlightModesTab files={files} />
-							: tab === "actuators" ? <ActuatorsTab files={files} /> : tab === "power" ? <PowerTab /> : <FirmwareTab />}
+							: tab === "actuators" ? <ActuatorsTab files={files} /> : tab === "power" ? <PowerTab /> : tab === "firmware" ? <FirmwareTab />
+							: tab === "params" ? <ParamEditor /> : <AirframeConfig />}
 					</ErrorBoundary>
 				</div>
 			</div>

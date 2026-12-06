@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
-import { ClipboardCheck, Terminal, Eye, Route, Sliders, Users } from "lucide-react";
+import { ClipboardCheck, Terminal, Eye, Route, Users } from "lucide-react";
 
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { IS_VIEW } from "@/shell/envs";
@@ -20,8 +20,6 @@ const CommandsPanel = dynamic(() => import("@/commands/CommandsPanel"), { ssr: f
 const Hud = dynamic(() => import("@/scene/Hud"), { ssr: false });
 const MapStatus = dynamic(() => import("@/scene/MapStatus"), { ssr: false });
 const ViewControls = dynamic(() => import("@/scene/ViewControls"), { ssr: false });
-const AirframeConfig = dynamic(() => import("@/params/AirframeConfig"), { ssr: false });
-const ParamEditor = dynamic(() => import("@/params/ParamEditor"), { ssr: false });
 const MissionLayer = dynamic(() => import("@/mission/MissionLayer"), { ssr: false });
 const MissionPanel = dynamic(() => import("@/mission/MissionPanel"), { ssr: false });
 const MissionView = dynamic(() => import("@/mission/MissionView"), { ssr: false });
@@ -70,15 +68,6 @@ export default function FlightPage() {
 				<PanelTabs tabs={[
 					{ key: "wp", label: "Waypoints", content: <ErrorBoundary name="Mission"><MissionPanel /></ErrorBoundary> },
 					{ key: "fence", label: "Fence / rally", content: <ErrorBoundary name="Geofence"><GeoPanel /></ErrorBoundary> },
-				]} />
-			),
-		},
-		{
-			key: "config", label: "Vehicle configuration", icon: <Sliders className={ICON} />, cockpitOnly: true,
-			panel: (
-				<PanelTabs tabs={[
-					{ key: "params", label: "Parameters", content: <ErrorBoundary name="Parameters"><ParamEditor /></ErrorBoundary> },
-					{ key: "airframe", label: "Airframe", content: <ErrorBoundary name="Airframe"><AirframeConfig /></ErrorBoundary> },
 				]} />
 			),
 		},
