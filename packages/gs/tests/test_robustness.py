@@ -18,7 +18,7 @@ import pytest
 import websockets
 
 from gs import bridge as bridgemod
-from gs.bridge import Bridge, dumps, param_decode, param_encode
+from gs.bridge import Bridge, dumps, param_decode, param_echo_matches, param_encode
 from pymavlink import mavutil
 
 from _helpers import TEST_MANIFEST  # noqa: E402
@@ -645,3 +645,22 @@ def test_an_accepted_ack_is_not_proof_the_vehicle_obeyed():
     # And when it DOES apply, the frame is what says so.
     b._on_mav(conn, heartbeat(base_mode=128, custom_mode=MISSION_MODE))
     assert b.latest["mode"] == "AUTO.MISSION"
+
+
+def test_an_int_param_echo_one_off_is_a_rejection_and_the_ack_carries_the_boards_value():
+    """Float32 ulps span several integers above ~2M: a device id one off must not read as set, and the ack's value
+    is the board's echo, not the value sent (the console compares that)."""
+    assert not param_echo_matches(2490378, 2490379.0, m.MAV_PARAM_TYPE_INT32)
+    assert not param_echo_matches(2490378, 2490379.0)             # an int from param_decode is an int param
+    assert param_echo_matches(2490378, 2490378.0, m.MAV_PARAM_TYPE_INT32)
+    b, emitted, conn = rig()
+    param_set(b, conn, "s1", "CAL_ACC0_ID", 2490379, ptype=m.MAV_PARAM_TYPE_INT32)
+    kept = struct.unpack("<f", struct.pack("<i", 2490378))[0]
+    b._on_mav(conn, pvalue(b"CAL_ACC0_ID", kept, ptype=m.MAV_PARAM_TYPE_INT32))
+    acks = emitted_by(emitted, "_emit_param_ack")
+    assert acks[-1]["ok"] is False and acks[-1]["value"] == 2490378 and acks[-1]["sent"] == 2490379
+
+    b, emitted, conn = rig()
+    param_set(b, conn, "s1", "X", 5.0)
+    b._on_mav(conn, pvalue(b"X", 5.0, count=1))
+    assert emitted_by(emitted, "_emit_param_ack")[-1]["value"] == 5.0

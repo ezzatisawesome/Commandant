@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { applySet, diff, restoreOf, summary, tomlLines } from "@/setup/paramSet";
+import { ackOutcome, applySet, diff, restoreOf, sameValue, summary, tomlLines } from "@/setup/paramSet";
 
 describe("a Setup write is a set: diffed, written, read back, restorable", () => {
 	it("writes only what differs, and refuses what the board has not reported", () => {
@@ -42,5 +42,18 @@ describe("a Setup write is a set: diffed, written, read back, restorable", () =>
 	it("px4.toml lines, aligned and sorted", () => {
 		expect(tomlLines({ RC_MAP_ROLL: 1, COM_FLTMODE1: 4, COM_RC_IN_MODE: 0.5 })).toBe(
 			"COM_FLTMODE1   = 4\nCOM_RC_IN_MODE = 0.5\nRC_MAP_ROLL    = 1");
+	});
+});
+
+describe("readback is the board's echo", () => {
+	it("compares integers exactly, past where float32 runs out", () => {
+		expect(sameValue(2490379, 2490378)).toBe(false);
+		expect(sameValue(33554433, 33554432)).toBe(false);   // equal as float32
+		expect(sameValue(0.1, Math.fround(0.1))).toBe(true);
+	});
+	it("takes the echoed value, and an ok with no echo is no confirmation", () => {
+		expect(ackOutcome({ ok: true, value: 7 })).toEqual({ ok: true, value: 7 });
+		expect(ackOutcome({ ok: true, value: null }).ok).toBe(false);
+		expect(ackOutcome({ ok: false, value: 3, text: "rejected (vehicle kept 3)" })).toEqual({ ok: false, text: "rejected (vehicle kept 3)" });
 	});
 });

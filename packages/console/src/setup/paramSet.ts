@@ -27,9 +27,19 @@ export function diff(board: Record<string, number | undefined>, wanted: Record<s
 	return { changes, unknown };
 }
 
-/** Equal as the board stores it (a float32). */
+/** Equal as the board stores it: two integers exactly (an int32 param; as float32 a device id above 2^24 would
+ *  "match" its neighbour), anything else as a float32. */
 export function sameValue(a: number, b: number): boolean {
+	if (Number.isInteger(a) && Number.isInteger(b)) return a === b;
 	return Math.fround(a) === Math.fround(b);
+}
+
+/** A param_ack as a write's outcome: the board's echoed value, never the value sent. An ok with no echo is not
+ *  a confirmation. */
+export function ackOutcome(ack: { ok: boolean; value: number | null; text?: string }): WriteOutcome {
+	if (!ack.ok) return { ok: false, text: ack.text || "refused" };
+	if (typeof ack.value !== "number") return { ok: false, text: "gs reported no value read back from the board" };
+	return { ok: true, value: ack.value };
 }
 
 /** Write each change in order; stop at the first failure. A confirmation whose value is not the one asked for

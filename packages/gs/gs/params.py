@@ -52,8 +52,16 @@ def wire_f32(v: float) -> float:
 # 1e-4: 25000.1 comes back as 25000.0996 (a false "rejected"), and a gain of
 # 1e-4 "matched" a stale echo of 5e-5 (a false "set"). Equal as float32, or
 # within a few float32 ulps of each other, is the vehicle's own value.
-def param_echo_matches(echoed: float, sent: float) -> bool:
-    """Is a PARAM_VALUE echo the value we set? Compared as float32, within a few ulps."""
+def param_echo_matches(echoed: float, sent: float, ptype: int | None = None) -> bool:
+    """Is a PARAM_VALUE echo the value we set? An integer param (PARAM_VALUE's param_type an integer type, or a
+    value param_decode returned as an int, which it does only for those) is compared exactly: as float32 a few
+    ulps span several integers above ~2M, so a device id one off "matched". A float param compares as float32,
+    within a few ulps."""
+    if ptype in _INT_PTYPES or (ptype is None and isinstance(echoed, int) and not isinstance(echoed, bool)):
+        try:
+            return float(sent) == int(echoed) and float(sent).is_integer()
+        except (TypeError, ValueError, OverflowError):
+            return False
     try:
         a, b = wire_f32(echoed), wire_f32(sent)
     except (OverflowError, struct.error, TypeError, ValueError):

@@ -13,7 +13,7 @@ import { px4TomlParams } from "@/params/airframePath";
 import { IS_VIEW } from "@/shell/envs";
 import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
-import { applySet, diff, restoreOf, sameValue, summary, tomlLines, type ParamChange, type SetResult } from "./paramSet";
+import { ackOutcome, applySet, diff, restoreOf, sameValue, summary, tomlLines, type ParamChange, type SetResult } from "./paramSet";
 import { surfaceModels, type SurfaceModel } from "./outputs";
 
 // What every Setup tab shares: whether a write may go now, the board's values, the aircraft's own files, who owns
@@ -112,7 +112,7 @@ export function ChangeSet({ title, wanted, files, onWritten }: {
 		setCopied(false);
 		const r = await applySet(set, async (name, value) => {
 			const ack = await telemetryClient.setParam(name, value, ptypeOf(name), { setup: true });
-			return ack.ok ? { ok: true, value: ack.value } : { ok: false, text: ack.text || "refused" };
+			return ackOutcome(ack);
 		});
 		setResult(r);
 		setBusy(false);

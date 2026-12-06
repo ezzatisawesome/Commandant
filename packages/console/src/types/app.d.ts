@@ -270,7 +270,8 @@ export interface ParamAckMessage {
     type: "param_ack",
     id: string,             // the param_set's id
     name: string,
-    value: number,          // the value gs read back after the set
+    value: number | null,   // the board's own PARAM_VALUE echo (null when none came); never the value sent
+    sent?: number,          // what was asked
     ok: boolean,
     text: string,
 }

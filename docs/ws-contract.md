@@ -669,7 +669,7 @@ gs → console:
 { "type": "param_progress", "received": 850, "count": 900 }
 { "type": "param_progress", "received": 900, "count": 900, "done": true }
 { "type": "param_progress", "received": 612, "count": 900, "done": true, "error": "timeout" }
-{ "type": "param_ack", "id": "<uuid>", "name": "FW_AIRSPD_TRIM", "value": 15.0, "ok": true, "text": "set" }
+{ "type": "param_ack", "id": "<uuid>", "name": "FW_AIRSPD_TRIM", "value": 15.0, "sent": 15.0, "ok": true, "text": "set" }
 ```
 - `param_refresh` → `PARAM_REQUEST_LIST`; `PARAM_VALUE`s are **coalesced into
   `params` batches** (≤64 items or ~50 ms, whichever first) so a ~1000-param list
@@ -679,7 +679,10 @@ gs → console:
   precedes the `done` marker. (A single `param` message is still accepted by the
   console for back-compat.)
 - `param_set` → `PARAM_SET`; confirm against the echoed `PARAM_VALUE`
-  (value match) → `param_ack`; mismatch/timeout → `ok:false`.
+  (value match) → `param_ack`; mismatch/timeout → `ok:false`. `value` is the
+  board's own echo (null when none came), `sent` what was asked: the console
+  compares `value`. An integer param (the echo's `param_type`) matches only
+  exactly; a float param as float32 within a few ulps.
 
 ## Stream control
 

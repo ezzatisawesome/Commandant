@@ -1925,11 +1925,13 @@ class Bridge:
         notice: the client keeps waiting for the real one."""
         self._post(self._emit_ack, {"id": cid, "ok": ok, "result": result, "text": text, "final": final})
 
-    def _report_param_ack(self, job: dict[str, Any], ok: bool, text: str) -> None:
+    def _report_param_ack(self, job: dict[str, Any], ok: bool, text: str, echoed: float | None = None) -> None:
+        """`value` is the board's own PARAM_VALUE echo (None when none came): what the console compares with what
+        it asked for, never the value sent. `sent` is what was asked."""
         if ok and job.get("retyped"):
             text = f"{text} (sent as the vehicle's own type)"   # the client's idea of the type was wrong
-        self._post(self._emit_param_ack, {"id": job["id"], "name": job["name"], "value": job["value"],
-                                          "ok": ok, "text": text})
+        self._post(self._emit_param_ack, {"id": job["id"], "name": job["name"], "value": echoed,
+                                          "sent": job["value"], "ok": ok, "text": text})
 
     def _report_mission_ack(self, mid: Any, ok: bool, result: int, text: str,
                             ack_type: str = "mission_ack") -> None:
@@ -3448,14 +3450,15 @@ class Bridge:
         job = self._param_set_pending.get(name)
         if job is None:
             return
-        if param_echo_matches(value, job["value"]):
+        ptype = int(msg.param_type)
+        if param_echo_matches(value, job["value"], ptype):
             del self._param_set_pending[name]
-            self._report_param_ack(job, ok=True, text="set")
-        elif any(param_echo_matches(value, v) for v in job.get("stale", ())):
+            self._report_param_ack(job, ok=True, text="set", echoed=value)
+        elif any(param_echo_matches(value, v, ptype) for v in job.get("stale", ())):
             pass        # the superseded set's echo; ours is still coming
         elif idx == 65535 and job["tries"] > 0:
             del self._param_set_pending[name]
-            self._report_param_ack(job, ok=False, text=f"rejected (vehicle kept {value})")
+            self._report_param_ack(job, ok=False, text=f"rejected (vehicle kept {value})", echoed=value)
 
     def _on_command_ack(self, conn: Any, now: int, msg: Any) -> None:
         # A command that needed a retry is owed one ACK per extra send. The

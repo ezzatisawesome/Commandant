@@ -119,7 +119,7 @@ export default function ParamEditor() {
 				setEdits((e) => { const n = { ...e }; delete n[name]; return n; });
 				// Reflect the confirmed value even if the echo broadcast was missed.
 				const cur = $params.get()[name];
-				if (cur) upsertParam({ ...cur, value: ack.value });
+				if (cur && typeof ack.value === "number") upsertParam({ ...cur, value: ack.value });
 			}
 		} catch (err) {
 			setRowStatus((s) => ({ ...s, [name]: { ok: false, text: err instanceof Error ? err.message : "failed" } }));

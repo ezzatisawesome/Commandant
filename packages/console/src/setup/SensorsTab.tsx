@@ -14,7 +14,7 @@ import { Button } from "@/shell/button";
 import { SMALL_BTN } from "@/shell/ui";
 import { $calibrationCopy } from "./calibrationCopy.store";
 import { CAL_IDLE, SIDES, calLost, restoreUid, calPrompt, calReduce, calRunning, type CalStep, type CalWhat, type Side } from "./calibration";
-import { applySet, summary, type SetResult } from "./paramSet";
+import { ackOutcome, applySet, summary, type SetResult } from "./paramSet";
 import { useBoard, useWriteBlocked } from "./common";
 
 const NAMES: Record<CalWhat, string> = { gyro: "Gyroscope", accel: "Accelerometer", mag: "Compass", level: "Level horizon", airspeed: "Airspeed" };
@@ -182,7 +182,7 @@ function CalibrationKept({ board, blocked, busy }: { board: Record<string, numbe
 		setWriting(true);
 		setResult(await applySet(lost.changes, async (name, value) => {
 			const ack = await telemetryClient.setParam(name, value, $params.get()[name]?.ptype, { setup: true, calUid: uid });
-			return ack.ok ? { ok: true, value: ack.value } : { ok: false, text: ack.text || "refused" };
+			return ackOutcome(ack);
 		}));
 		setWriting(false);
 	}
