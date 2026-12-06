@@ -42,15 +42,11 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 		<div className="flex flex-col gap-3 text-[12px]">
 			<section>
 				<SurfaceViewer deg={NEUTRAL} />
-				<div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-					<span className="rounded bg-white/5 px-1 py-px text-[9px] text-white/45"
-						title={`Which output drives what is ${files.name ?? "the aircraft"}'s px4.toml ([[actuators]], "@wiring"): change it there`}>wiring from px4.toml</span>
-					<span className="text-white/50">No surface model yet: surfaces drawn neutral.</span>
-					{testing ? <span className="text-sky-300">Testing {testing.row.output}: {testing.pwm ?? "?"} µs</span> : null}
-				</div>
+				{testing ? <div className="mt-1 text-[11px] text-sky-300">Testing {testing.row.output}: {testing.pwm ?? "?"} µs</div> : null}
 			</section>
 
-			<section>
+			{rows.length === 0 ? <div className={CAPTION}>Connect the board to see and test its outputs.</div> : (
+			<section title={`Which output drives what is ${files.name ?? "the aircraft"}'s px4.toml ([[actuators]]): change it there`}>
 				<div className="grid grid-cols-[3.5rem_5rem_7rem_8rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 text-[11px]">
 					<span className="text-white/40">output</span><span className="text-white/40">function</span><span className="text-white/40">surface</span>
 					<span className="text-white/40" title="PWM min / disarmed / max">PWM</span><span className="text-white/40">test</span>
@@ -76,10 +72,10 @@ export function ActuatorsTab({ files }: { files: AircraftFiles }) {
 						];
 					})}
 				</div>
-				{rows.length === 0 ? <div className={CAPTION}>No output functions read from the board yet (PWM_*_FUNCn).</div> : null}
 				{board.COM_MOT_TEST_EN === 0 ? <div className="mt-1 text-amber-300" title="COM_MOT_TEST_EN = 0">PX4 has actuator testing off: it will refuse a test.</div> : null}
 				{status ? <div className={`mt-1 ${status.ok === false ? "text-red-400" : status.ok ? "text-emerald-400" : "text-white/50"}`}>{status.text}</div> : null}
 			</section>
+			)}
 		</div>
 	);
 }

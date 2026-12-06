@@ -33,7 +33,7 @@ describe("the Actuators view parses no airframe file", () => {
 	it("has no surface parser: the view draws surfaces neutral until AircraftSim states the kinematics", async () => {
 		const mod = await import("@/setup/outputs");
 		expect(Object.keys(mod)).not.toContain("surfaceModels");
-		expect(readSrc("setup/ActuatorsTab.tsx")).toContain("No surface model yet");
+		expect(readSrc("setup/ActuatorsTab.tsx")).toContain("<SurfaceViewer deg={NEUTRAL} />");
 		expect(readSrc("setup/ActuatorsTab.tsx")).not.toMatch(/controls\.surface|rateDegS|lagS/);
 	});
 });
