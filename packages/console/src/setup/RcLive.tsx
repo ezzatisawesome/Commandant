@@ -51,11 +51,12 @@ function modeLabel(mode: string): string {
 	return mode === "Altitude" ? "Assisted" : mode;
 }
 
-function ModeSwitch({ m, compact = false, quiet = false }: { m: RcModeSwitch; compact?: boolean; quiet?: boolean }) {
+function ModeSwitch({ m, compact = false, quiet = false, height }: { m: RcModeSwitch; compact?: boolean; quiet?: boolean; height?: number }) {
 	const here = m.positions.find((p) => p.slot === m.slot);
 	const differs = m.px4 !== null && m.expected !== null && m.px4 !== m.expected;
 	return (
-		<div data-mode-switch className={`flex flex-col ${compact ? "min-w-[4.25rem] gap-px rounded border border-white/10 p-px text-[9px] leading-tight" : "min-w-[7rem] gap-0.5"}`} title={`mode switch: ch ${m.ch}${m.slot ? ` · slot ${m.slot}` : ""}`}>
+		<div data-mode-switch style={compact && height ? { height } : undefined}
+			className={`flex flex-col ${compact ? "min-w-[4.25rem] justify-between text-[9px] leading-tight" : "min-w-[7rem] gap-0.5"}`} title={`mode switch: ch ${m.ch}${m.slot ? ` · slot ${m.slot}` : ""}`}>
 			{m.positions.map((p) => (
 				<div key={p.slot} title={p.mode === modeLabel(p.mode) ? undefined : `PX4 ${p.mode} mode`}
 					className={`flex items-center gap-1 rounded-sm ${compact ? "px-1 py-px" : "px-1.5 py-0.5"} ${p.slot === m.slot ? "bg-emerald-400/20 text-emerald-200" : "text-white/40"}`}>
@@ -127,6 +128,8 @@ export function RcLive({ calibrate }: { calibrate?: ReactNode }) {
 /** The pilot's controls beside the attitude ball (the Flight HUD and the floating ball): the same sticks and switch,
  *  small, with no words while RC is fine and one short word when it is not (gs's rcState, the board's RC_CHAN_CNT). */
 export const RC_MINI_W = 156;
+/** The compact sticks' size, px, border included; the mode switch beside them is drawn the same height. */
+const MINI_STICK = 38;
 export function RcMini() {
 	const f = useStore($hudFrame);
 	const board = useBoard();
@@ -140,9 +143,9 @@ export function RcMini() {
 		<div data-rc-mini="live" className="flex flex-col items-stretch gap-1 rounded-md bg-black/45 p-1.5 text-white backdrop-blur-sm"
 			style={{ width: RC_MINI_W }}>
 			<div className="flex items-center justify-between gap-1.5">
-				<Gimbal x={v.sticks.yaw} y={v.sticks.throttle} xFn="yaw" yFn="throttle" board={board} size={38} caption={false} />
-				<Gimbal x={v.sticks.roll} y={v.sticks.pitch} xFn="roll" yFn="pitch" board={board} size={38} caption={false} />
-				{v.mode ? <ModeSwitch m={v.mode} compact quiet={word !== null} /> : null}
+				<Gimbal x={v.sticks.yaw} y={v.sticks.throttle} xFn="yaw" yFn="throttle" board={board} size={MINI_STICK} caption={false} />
+				<Gimbal x={v.sticks.roll} y={v.sticks.pitch} xFn="roll" yFn="pitch" board={board} size={MINI_STICK} caption={false} />
+				{v.mode ? <ModeSwitch m={v.mode} compact quiet={word !== null} height={MINI_STICK} /> : null}
 			</div>
 			{word ? <div className="text-center text-[9px] font-medium uppercase tracking-wide text-amber-300">{word}</div> : null}
 		</div>
