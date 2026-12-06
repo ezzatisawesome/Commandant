@@ -10,7 +10,7 @@ const SHELL = readSrc("shell", "Shell.tsx");
 const DOCK = readSrc("shell", "Dock.tsx");
 
 const PANELS = [
-	"MissionPanel", "GeoPanel", "ParamEditor", "AirframeConfig",
+	"MissionPanel", "GeoPanel",
 	"ViewControls", "CommandsPanel", "OpsPanel", "MissionView",
 ];
 
@@ -94,11 +94,11 @@ describe("flight page screen budget", () => {
 		expect(PAGE).toContain("<PanelTabs");
 	});
 
-	it("leaves parameters and the crew panel out of the hosted view, and only those", () => {
+	it("leaves the crew panel out of the hosted view, and only that (parameters live on Setup)", () => {
 		// The view build drops exactly the entries marked cockpitOnly (one filter, no per-entry ternaries).
 		const cockpitOnly = [...PAGE.matchAll(/key: "([a-z]+)", label: "[^"]*", icon: [^,]*, cockpitOnly: true/g)]
 			.map((m) => m[1]);
-		expect(cockpitOnly.sort()).toEqual(["config", "ops"]);
+		expect(cockpitOnly.sort()).toEqual(["ops"]);
 		expect(PAGE).toContain("all.filter((i) => !(IS_VIEW && i.cockpitOnly))");
 		expect(PAGE).not.toMatch(/\.\.\.\(IS_VIEW \?/);
 	});

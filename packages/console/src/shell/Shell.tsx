@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useStore } from "@nanostores/react";
 import { Shield } from "lucide-react";
 import { saira } from "@/shell/fonts";
+import { FloatingHorizon } from "@/shell/FloatingHorizon";
 
 import { ErrorBoundary } from "@/shell/ErrorBoundary";
 import { IS_VIEW } from "@/shell/envs";
@@ -210,6 +211,7 @@ export default function Shell() {
 		<>
 			<TopBar />
 			<ErrorBoundary name="Telemetry strip"><TelemetryStrip /></ErrorBoundary>
+			<ErrorBoundary name="Attitude"><FloatingHorizon /></ErrorBoundary>
 			{/* Autopilot warnings and failsafes, in front of everything. */}
 			<ErrorBoundary name="Alerts"><Alerts /></ErrorBoundary>
 			{/* Only renders when gs has refused a claim for want of its token. */}

@@ -347,6 +347,20 @@ export function hudGating(
 	return { noTelemetry, attitudeCold, attitudeDead: noTelemetry || attitudeCold };
 }
 
+/** The attitude ball's input, degrees, or nulls when it cannot be trusted (no telemetry, or the ATTITUDE stream cold).
+ * One rule for every ball: the Flight HUD's and the floating one on the other pages. */
+export function ballAttitude(
+	f: { roll?: number; pitch?: number; connected?: boolean } | null | undefined,
+	linkState: string, attitudeAgeMs: number | null | undefined,
+): { rollDeg: number | null; pitchDeg: number | null } {
+	const { attitudeDead } = hudGating(linkState, f?.connected, attitudeAgeMs);
+	const deg = (rad: number | undefined) =>
+		quantize(typeof rad === "number" && Number.isFinite(rad) ? (rad * 180) / Math.PI : null, HUD_STEP.attitudeDeg);
+	const rollDeg = deg(f?.roll), pitchDeg = deg(f?.pitch);
+	const known = rollDeg !== null && pitchDeg !== null && !attitudeDead;
+	return { rollDeg: known ? rollDeg : null, pitchDeg: known ? pitchDeg : null };
+}
+
 /** The AGL caption under the altitude tape, or `undefined`; gated like the tape's value because `Tape` draws `sub` regardless. */
 export function altSub(noTelemetry: boolean, aglM: number | null): string | undefined {
 	if (noTelemetry || aglM === null) return undefined;

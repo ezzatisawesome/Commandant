@@ -10,7 +10,7 @@ import { isNum, GROUP_STALE_MS, groupAgeMs } from "@/scene/flightGeometry";
 import {
 	headingTicks, tapeTicks, wrap360, ballPitchMarks, BALL_BANK_TICKS,
 	bankMajor, rollLabel, pitchLabel, quantize, HUD_STEP,
-	ballCentre, BALL_LABEL_DROP, hudGating, altSub,
+	ballCentre, BALL_LABEL_DROP, hudGating, altSub, ballAttitude,
 	TAPE_READOUT_HALF_PX, tapeLabelClear, tapeSpineBottomPx,
 	SPEED_TAPE, ALT_TAPE, type TapeSpec,
 } from "@/scene/hudGeometry";
@@ -42,7 +42,7 @@ const LADDER_DIM = "rgba(255,255,255,0.5)";
 const REF = "#ffc24a";           // the fixed aircraft reference, and the roll pointer
 
 /** Attitude ball: radius, and pixels per degree of pitch inside it. */
-const BALL_R = 46;
+export const BALL_R = 46;
 const BALL_PX_PER_DEG = 1.2;
 
 export default function Hud() {
@@ -78,18 +78,13 @@ export default function Hud() {
 	const attitudeAge = groupAgeMs(f?.ages, "attitude");
 	const attitudeCold = isNum(attitudeAge) && attitudeAge > GROUP_STALE_MS;
 	// `noTelemetry` blanks everything; a cold ATTITUDE stream blanks only attitude (altitude and airspeed stay valid).
-	const { noTelemetry, attitudeDead } = hudGating(linkState, f?.connected, attitudeAge);
-	const rollDeg = quantize(isNum(f?.roll) ? (f!.roll * 180) / Math.PI : null,
-		HUD_STEP.attitudeDeg);
-	const pitchDeg = quantize(isNum(f?.pitch) ? (f!.pitch * 180) / Math.PI : null,
-		HUD_STEP.attitudeDeg);
+	const { noTelemetry } = hudGating(linkState, f?.connected, attitudeAge);
+	const ball = ballAttitude(f, linkState, attitudeAge);
 	// Yaw is as old as ATTITUDE, so a cold stream falls back to the GPS course and blanks only if that is missing too.
 	const headingDeg = quantize(
 		(!attitudeCold && isNum(f?.yaw)) ? wrap360((f!.yaw * 180) / Math.PI)
 			: (isNum(f?.heading) ? wrap360(f!.heading) : null),
 		HUD_STEP.headingDeg);
-
-	const attitudeKnown = rollDeg !== null && pitchDeg !== null && !attitudeDead;
 
 	// Airspeed where the vehicle reports it, groundspeed otherwise, and captioned as which.
 	const speedIsAir = isNum(f?.airspeed) && f!.airspeed > 0;
@@ -124,8 +119,8 @@ export default function Hud() {
 				{/* ---- attitude ball, top right ---- */}
 				<AttitudeBall
 					{...ballCentre(w, h, BALL_R)}
-					rollDeg={attitudeKnown ? rollDeg : null}
-					pitchDeg={attitudeKnown ? pitchDeg : null}
+					rollDeg={ball.rollDeg}
+					pitchDeg={ball.pitchDeg}
 				/>
 			</svg>
 		</div>
@@ -133,7 +128,7 @@ export default function Hud() {
 }
 
 /** The attitude ball: the horizon rotates by minus the bank and moves down as the nose comes up; the reference is fixed. */
-const AttitudeBall = memo(function AttitudeBall({
+export const AttitudeBall = memo(function AttitudeBall({
 	cx, cy, rollDeg, pitchDeg,
 }: { cx: number; cy: number; rollDeg: number | null; pitchDeg: number | null }) {
 	const known = rollDeg !== null && pitchDeg !== null;
