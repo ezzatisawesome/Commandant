@@ -43,6 +43,7 @@ export const ACTUATOR_TEST_SLOTS = 8;
 export const ACTUATOR_FUNC_MOTOR1 = 1;
 export const ACTUATOR_FUNC_SERVO1 = 33;
 export const MOTOR_TEST_CONFIRM = "PROPOFF";
+export const PREFLIGHT_NOT_OVERRIDABLE = ["link", "command"] as const;
 export const DISARMED_ONLY = ["calibrate", "calibrate_cancel", "actuator_test"] as const;
 export const SURFACE_TYPES: Record<number, string> = {"1": "left_aileron", "2": "right_aileron", "3": "elevator", "4": "rudder"};
 export const RC_CHANNELS_MAX = 18;

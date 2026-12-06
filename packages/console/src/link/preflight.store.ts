@@ -1,5 +1,7 @@
 import { atom } from "nanostores";
 
+import { PREFLIGHT_NOT_OVERRIDABLE } from "@/link/protocol.gen";
+
 // Preflight go / no-go as gs works it out (gs/preflight.py): one list per console (whether IT holds command is
 // its own line), sent when it changes. gs holds the Preflight page's Arm to this same list, so the console only
 // draws it and never decides a check itself.
@@ -37,8 +39,8 @@ export const $preflight = atom<PreflightMessage | null>(null);
 
 export const MARK: Record<CheckState, string> = { go: "✓", nogo: "✗", wait: "…", off: "–" };
 
-/** What can never be armed past: gs refuses an override that names these (preflight.py NOT_OVERRIDABLE). */
-const HARD = new Set(["link", "command"]);
+/** What can never be armed past: gs refuses an override that names these (protocol.py PREFLIGHT_NOT_OVERRIDABLE). */
+const HARD = new Set<string>(PREFLIGHT_NOT_OVERRIDABLE);
 
 /** The page's one button: Arm when nothing blocks; Arm anyway (confirmed, naming each check) when only checks an
  *  operator may knowingly fly past block; nothing while the link or command is the problem. */

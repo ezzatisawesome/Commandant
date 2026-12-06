@@ -514,7 +514,9 @@ receives it: `refused: not ready to arm (Packs: Pack 2 is off)`. The page may
 send `"override": ["packs", …]` after the operator typed ANYWAY: accepted only
 if it covers every blocking check and names neither `link` nor `command`
 (`refused: the checks changed since you confirmed (...)` otherwise), and
-recorded in the event log. A plain `arm` (the console, the command bar) is not
+recorded in the event log (`preflight_override`, with who confirmed it). An arm
+from Preflight is never forced (`force` is refused): "anyway" goes past gs's
+list, never PX4's own checks. A plain `arm` (the console, the command bar) is not
 held to the list; PX4's own checks decide it as before.
 
 ### Flashing the board: `firmware_list`, `flash`

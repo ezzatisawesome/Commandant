@@ -4192,7 +4192,12 @@ class Bridge:
                 await self._refuse(ws, "ack", rid, why)
                 return
             if msg.get("name") == "arm" and args.get("preflight") is True:
-                # The Preflight page's Arm: the same list the page shows (preflight.py), checked again now.
+                # The Preflight page's Arm: the same list the page shows (preflight.py), checked again now. It
+                # never forces: "anyway" goes past gs's list, never past PX4's own checks.
+                if args.get("force"):
+                    await self._refuse(ws, "ack", rid, "refused: an arm from Preflight is never forced; PX4 runs "
+                                                       "its own checks")
+                    return
                 checks = self._preflight_list(ws, self._preflight_common())
                 why = _preflight.gate(checks, args.get("override"))
                 if why:
@@ -4200,8 +4205,8 @@ class Bridge:
                     return
                 past = _preflight.blocking(checks)
                 if past:
-                    self._record("refusal", text=f"armed anyway past {', '.join(past)}, confirmed by "
-                                                 f"{self._presence.who(ws)}", checks=past)
+                    self._record("preflight_override", text=f"arm sent past {', '.join(past)}, confirmed by "
+                                                            f"{self._presence.who(ws)}", checks=past, id=rid)
             relay = _RELAYS.get(mav_cmd)
             if relay is not None:
                 # A second one would meet PX4 busy, and its "busy" ack would be

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from . import protocol as P
 from .aircraft import AircraftParams
 from .explain import explain
 from .params import param_echo_matches
@@ -32,7 +33,7 @@ SENSOR_WORDS = {"gyro": "gyro", "accel": "accelerometer", "mag": "compass", "lev
                 "airspeed": "airspeed"}
 
 #: What can never be armed past: without the link nothing reaches the aircraft, and without command gs refuses.
-NOT_OVERRIDABLE = ("link", "command")
+NOT_OVERRIDABLE = P.PREFLIGHT_NOT_OVERRIDABLE
 
 
 

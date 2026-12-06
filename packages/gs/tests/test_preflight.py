@@ -283,6 +283,9 @@ def test_an_arm_from_the_page_is_held_to_the_list_and_a_plain_arm_is_not(ports):
         assert sent == []
         await send(ws, type="command", id="a2", name="arm", args={"preflight": True, "override": ["link"]})
         assert (await ack_for(ws, "a2", "ack"))["ok"] is False
+        await send(ws, type="command", id="a2f", name="arm", args={"preflight": True, "force": True})
+        ack = await ack_for(ws, "a2f", "ack")
+        assert ack["ok"] is False and "never forced" in ack["text"]
         await send(ws, type="command", id="a3", name="arm", args={})
         for _ in range(50):
             if sent:
