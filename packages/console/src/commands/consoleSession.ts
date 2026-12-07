@@ -274,7 +274,7 @@ function sendNow(action: Action, text: string): string | null {
 	if (mav !== null) {
 		const busy = inFlightNow().get(mav);
 		if (busy) {
-			addLocal({ who: "console", tone: "gs", kind: "fail", text: `${text}: MAV_CMD ${mav} is still waiting for its answer (#${busy.slice(0, 4)}); nothing sent`, meta: "not sent", detail: "One command per MAV_CMD number is in flight at a time." });
+			addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `${text}: MAV_CMD ${mav} is still waiting for its answer (#${busy.slice(0, 4)}); nothing sent`, meta: "not sent", detail: "One command per MAV_CMD number is in flight at a time." });
 			return null;
 		}
 	}
@@ -297,7 +297,7 @@ function askConfirm(pc: Omit<PromptConfirm, "at">) {
 		confirmTimer = null;
 		if ($promptConfirm.get() !== asked) return;
 		$promptConfirm.set(null);
-		addLocal({ who: "console", tone: "gs", kind: "fail", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${asked.text} not sent`, meta: "expired",
+		addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${asked.text} not sent`, meta: "expired",
 			detail: "The vehicle may have changed since it was asked. Type the command again to be asked again." });
 	}, CONFIRM_TTL_MS);
 }
@@ -319,10 +319,10 @@ export function submit(typed: string): string | null {
 		clearConfirm();
 		if (!answers) {
 			// Anything else typed is the next command: the pending one is dropped and this one runs as usual.
-			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Cancelled the pending ${pc.text}: nothing sent`, meta: "cancelled", detail: `"${text}" was typed instead of confirming it.` });
+			addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Cancelled the pending ${pc.text}: nothing sent`, meta: "cancelled", detail: `"${text}" was typed instead of confirming it.` });
 		} else {
 			if (Date.now() - pc.at >= CONFIRM_TTL_MS) {
-				addLocal({ who: "console", tone: "gs", kind: "fail", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${pc.text} not sent`, meta: "expired", detail: "Type the command again to be asked again." });
+				addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${pc.text} not sent`, meta: "expired", detail: "Type the command again to be asked again." });
 				return null;
 			}
 			// Decided again against the vehicle as it is NOW: if what it needs changed, ask again rather than send.
@@ -359,7 +359,8 @@ export function submit(typed: string): string | null {
 		runner().abort(`"${p.text}" typed at the prompt instead of ${scriptWaits.word}`);
 	}
 	if (!p.ok) {
-		addLocal({ who: "console", tone: "gs", kind: "fail", text: helpfulError(text, p.error, suggestContext()), meta: "not sent", detail: `"${text}" was parsed in the console; nothing went to the aircraft.` });
+		// A typo or a parse refusal is the operator's to fix: amber in the command list, never an alert (log/level.ts).
+		addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: helpfulError(text, p.error, suggestContext()), meta: "not sent", detail: `"${text}" was parsed in the console; nothing went to the aircraft.` });
 		return null;
 	}
 	if (p.dry) {
@@ -389,7 +390,7 @@ export function cancelConfirm() {
 	const pc = $promptConfirm.get();
 	if (pc) {
 		clearConfirm();
-		addLocal({ who: "console", tone: "gs", kind: "fail", text: `Cancelled  ${pc.text}`, meta: "not sent", detail: "Esc at the confirmation: nothing was sent." });
+		addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Cancelled  ${pc.text}`, meta: "not sent", detail: "Esc at the confirmation: nothing was sent." });
 		return;
 	}
 	const run = $run.get();
