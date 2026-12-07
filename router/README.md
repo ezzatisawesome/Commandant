@@ -11,7 +11,7 @@ Everything about it is in this folder:
 
 | file | what |
 |---|---|
-| `router.sh` | the one mavp2p command line: the board's ONE link (`MAVLINK_BOARD`, required, no default: its USB on the bench, or a telemetry radio with `MAVLINK_BAUD=57600`; never both, since the router would flood the radio with the USB stream), the binary, and **the port table** (14550 gs, 14552 Guppi fc1, 14541 an AircraftSim HITL run, 14570 its JSBSim bridge), each flag and port with its reason |
+| `router.sh` | the one mavp2p command line: the board's link: its USB (`MAVLINK_BOARD`, required, no default) and, optionally, a telemetry radio (`MAVLINK_RADIO` + `MAVLINK_RADIO_BAUD`), in that order: the USB whenever the board is plugged in, the radio when not, one at a time (both would flood the radio with the USB stream); a change must hold 2 s to go back to USB and 10 s to fall back to the radio, so a reboot doesn't bounce the link, the binary, and **the port table** (14550 gs, 14552 Guppi fc1, 14541 an AircraftSim HITL run, 14570 its JSBSim bridge), each flag and port with its reason |
 | `flash.sh` | flash the board: stops the router, flashes, starts it again, checks the commit |
 | `com.commandant.mavp2p.plist` | the Mac bench's launchd LaunchAgent (sets `MAVLINK_BOARD`) |
 | `mavp2p.service` | the Pi's systemd unit (`MAVLINK_BOARD` in `/etc/commandant/mavp2p.env`) |
