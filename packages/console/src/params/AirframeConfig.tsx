@@ -49,7 +49,7 @@ export default function AirframeConfig() {
 	const problem = error ?? (data && !data.available ? data.reason : null);
 	return (
 		// Drawn directly: the dock owns opening, closing and the frame.
-		<div className="flex max-h-[70vh] w-[30rem] max-w-[calc(100vw-5rem)] flex-col">
+		<div className="flex max-h-[calc(100dvh-14rem)] w-full flex-col">
 					<div className="flex items-center justify-between border-b border-white/10 pb-2">
 						<span className="text-xs font-semibold text-white">
 							PX4 config · {shown?.name ?? "—"}

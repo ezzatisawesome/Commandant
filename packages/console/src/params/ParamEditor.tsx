@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@nanostores/react";
+import { $gsReachable } from "@/link/link.store";
 
 import {
 	$params, $paramProgress, $paramError, $paramsStale, upsertParam,
@@ -68,10 +69,13 @@ export default function ParamEditor() {
 	const [defaults, setDefaults] = useState<Record<string, number>>({});
 	const [meta, setMeta] = useState<Record<string, ParamMeta>>({});
 
-	// Pull the full list (~1000 params over the radio) only when nothing is loaded; Refresh is explicit.
+	// Pull the full list (~1000 params over the radio) only when nothing is loaded, and only once gs is there:
+	// asked before the socket opened (a page loaded straight to Setup → Parameters) the send threw. Refresh is explicit.
+	const reachable = useStore($gsReachable);
 	useEffect(() => {
-		if (Object.keys($params.get()).length === 0)
-		telemetryClient.refreshParams();
+		if (reachable && Object.keys($params.get()).length === 0) telemetryClient.refreshParams();
+	}, [reachable]);
+	useEffect(() => {
 		loadParamMeta().then(setMeta).catch(() => { /* metadata is optional */ });
 	}, []);
 	// px4.toml's values as AircraftSim's `board upload` sends them (gs `aircraft_params`). Missing is said out
@@ -122,7 +126,7 @@ export default function ParamEditor() {
 
 	return (
 		// Drawn directly: the dock owns opening, closing and the frame.
-		<div className="flex max-h-[70vh] w-[30rem] max-w-[calc(100vw-5rem)] flex-col">
+		<div className="flex max-h-[calc(100dvh-14rem)] w-full flex-col">
 				<div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
 						<span className="text-xs font-semibold text-white">PX4 parameters</span>
 						<div className="flex items-center gap-2">
