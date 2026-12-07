@@ -24,7 +24,7 @@ import {
 import { $viewerStore } from "@/scene/cesium.store";
 import { IS_VIEW } from "@/shell/envs";
 import { $aircraftEntityStore, $aircraftStore } from "@/link/aircraft.store";
-import { $followAircraft, $showFence } from "@/scene/viewControls.store";
+import { $cameraMode, $showFence } from "@/scene/viewControls.store";
 import { FenceMaterialProperty } from "@/geo/fenceMaterial";
 import { endHandleDrag, setHandleDrag } from "@/mission/drag.store";
 import { openRadiusEntry } from "@/mission/radiusEntry.store";
@@ -187,7 +187,7 @@ export default function GeoLayer() {
 									perimeterM: () => ringPerimeterM(corners()),
 									heightM: () => fenceCeilingStepM() - FENCE_BASE_M,
 									aircraft: (time) => {
-										if (!$followAircraft.get()) return undefined;
+										if ($cameraMode.get() === "free") return undefined;
 										return $aircraftEntityStore.get()?.position?.getValue(time);
 									},
 									viewMatrix: () => $viewer.camera.viewMatrix,

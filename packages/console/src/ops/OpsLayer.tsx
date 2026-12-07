@@ -35,7 +35,8 @@ import {
 	addStation, updateStation, autoShare,
 } from "@/ops/ops.store";
 import { telemetryClient } from "@/link/telemetry";
-import { $followAircraft, $showTriad, $showHorizPlane, $showClearance } from "@/scene/viewControls.store";
+import type { CameraMode } from "@/scene/cameraRig";
+import { $cameraMode, $showTriad, $showHorizPlane, $showClearance } from "@/scene/viewControls.store";
 import {
 	EYE_MAX_ZOOM, ROLES, dragHead, eyePitchRad, lineOfSight, solarNoonMs, zoomFovyRad, type HeightAt, type Station,
 } from "@/ops/ops";
@@ -236,7 +237,7 @@ export default function OpsLayer() {
 		const scene = $viewer.scene;
 		const camera = $viewer.camera;
 		let saved: {
-			follow: boolean; triad: boolean; plane: boolean; clearance: boolean; fov: number;
+			camera: CameraMode; triad: boolean; plane: boolean; clearance: boolean; fov: number;
 			position: Cartesian3; direction: Cartesian3; up: Cartesian3;
 			clock: JulianDate | null;
 		} | null = null;
@@ -277,7 +278,7 @@ export default function OpsLayer() {
 		const enter = () => {
 			const frustum = camera.frustum as PerspectiveFrustum;
 			saved = {
-				follow: $followAircraft.get(), triad: $showTriad.get(), plane: $showHorizPlane.get(),
+				camera: $cameraMode.get(), triad: $showTriad.get(), plane: $showHorizPlane.get(),
 				clearance: $showClearance.get(),
 				fov: frustum.fov ?? CesiumMath.toRadians(NATURAL_FOV_DEG),
 				// World frame: camera.position is aircraft-relative while tracking, and restoring it showed a blank blue screen.
@@ -292,7 +293,7 @@ export default function OpsLayer() {
 				$viewer.clock.currentTime = JulianDate.fromDate(new Date(solarNoonMs(st.lon)));
 				$eyeMidday.set(true);
 			}
-			$followAircraft.set(false);
+			$cameraMode.set("free");
 			$viewer.trackedEntity = undefined;
 			$eyeTracking.set(true);
 			// The globe's own pan, tilt and zoom would walk the camera away from the station.
@@ -311,7 +312,7 @@ export default function OpsLayer() {
 			(camera.frustum as PerspectiveFrustum).fov = s.fov;
 			camera.lookAtTransform(Matrix4.IDENTITY);
 			camera.setView({ destination: s.position, orientation: { direction: s.direction, up: s.up } });
-			$followAircraft.set(s.follow);
+			$cameraMode.set(s.camera);
 			ground = null;
 			scene.requestRender();
 		};
@@ -394,8 +395,8 @@ export default function OpsLayer() {
 		const unsubHead = $eyeHead.subscribe(() => scene.requestRender());
 		const unsubTrack = $eyeTracking.subscribe(() => scene.requestRender());
 		const unsubReal = $eyeRealistic.subscribe((on) => { if (saved) realism(on); scene.requestRender(); });
-		// Following the aircraft again is a way out of the ground view too.
-		const unsubFollow = $followAircraft.subscribe((on) => { if (on && saved) $eyeStation.set(null); });
+		// Tracking the aircraft again (any camera mode but Free) is a way out of the ground view too.
+		const unsubFollow = $cameraMode.listen((m) => { if (m !== "free" && saved) $eyeStation.set(null); });
 
 		return () => {
 			onPre();

@@ -40,8 +40,9 @@ import {
 } from "@/link/aircraft.store";
 import { isNum } from "@/scene/flightGeometry";
 import {
-	$showTriad, $showHorizPlane, $followAircraft, $exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads,
+	$showTriad, $showHorizPlane, $cameraMode, $exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads, $showPaths,
 } from "@/scene/viewControls.store";
+import { driveCamera } from "@/scene/cameraDriver";
 import { $linkState } from "@/link/link.store";
 import { $eyeStation, $opsEdit } from "@/ops/ops.store";
 import { pushStatus } from "@/log/log.store";
@@ -275,6 +276,7 @@ export default function Aircraft() {
 			while (chunkEntities.length < chunks.length) {
 				const idx = chunkEntities.length;
 				chunkEntities.push($viewer.entities.add({
+					show: $showPaths.get(),
 					polyline: {
 						positions: chunks[idx] as Cartesian3[],  // static: uploaded once, never again
 						width: 2,
@@ -293,6 +295,7 @@ export default function Aircraft() {
 		const unsubChunks = $trailChunks.subscribe(syncChunks);
 
 		const trail = $viewer.entities.add({
+			show: $showPaths.get(),
 			polyline: {
 				positions: new CallbackProperty(() => $trailTail.get(), false),
 				width: 2,
@@ -307,6 +310,7 @@ export default function Aircraft() {
 			while (targetChunkEntities.length < chunks.length) {
 				const idx = targetChunkEntities.length;
 				targetChunkEntities.push($viewer.entities.add({
+					show: $showPaths.get(),
 					polyline: {
 						positions: chunks[idx] as Cartesian3[],
 						width: 2,
@@ -325,6 +329,7 @@ export default function Aircraft() {
 		const unsubTargetChunks = $targetChunks.subscribe(syncTargetChunks);
 
 		const targetTrail = $viewer.entities.add({
+			show: $showPaths.get(),
 			polyline: {
 				positions: new CallbackProperty(() => $targetTail.get(), false),
 				width: 2,
@@ -335,6 +340,7 @@ export default function Aircraft() {
 
 		// The single point PX4 is steering toward.
 		const targetPoint = $viewer.entities.add({
+			show: $showPaths.get(),
 			position: new CallbackPositionProperty(() => {
 				const f = $aircraftStore.get();
 				if (!f || !hasFix(f.targetLat, f.targetLon) || !isNum(f.alt)) {
@@ -354,13 +360,14 @@ export default function Aircraft() {
 			model.id, trail.id, targetTrail.id, targetPoint.id,
 			axisX.id, axisY.id, axisZ.id, horizPlane.id,
 		];
-		$aircraftEntityStore.set(model);
-		// Follow is applied here, where the entity lives, so the View panel closing does not cancel it.
-		const unsubFollow = $followAircraft.subscribe((on) => {
-			if ($viewer.isDestroyed()) return;
-			if (on) $viewer.trackedEntity = model;
-			else if ($viewer.trackedEntity === model) $viewer.trackedEntity = undefined;
+		// The View panel's Paths word: only the drawing; the trail and setpoint path keep being recorded.
+		const unsubPaths = $showPaths.listen((on) => {
+			for (const e of [trail, targetTrail, targetPoint, ...chunkEntities, ...targetChunkEntities]) e.show = on;
+			$viewer.scene.requestRender();
 		});
+		$aircraftEntityStore.set(model);
+		// The camera mode is applied here, where the entity lives, so the View panel closing does not cancel it.
+		const stopCamera = driveCamera($viewer, model);
 
 		// Fly to here: double-click (so it does not fight drag/zoom) commands a reposition; gs enforces authority and its ack goes to the status log.
 		const clickHandler = new ScreenSpaceEventHandler($viewer.scene.canvas);
@@ -393,7 +400,7 @@ export default function Aircraft() {
 				return;
 			}
 			flown = true;
-			if ($followAircraft.get()) return;   // the chase camera already has it
+			if ($cameraMode.get() !== "free") return;   // a tracking camera already has it
 			$viewer.camera.flyTo({
 				destination: Cartesian3.fromDegrees(f.lon!, f.lat!, f.alt! + 1200),
 				duration: 1.5,
@@ -402,8 +409,8 @@ export default function Aircraft() {
 
 		return () => {
 			stopEasing();
-			unsubFollow();
-			if (!$viewer.isDestroyed() && $viewer.trackedEntity === model) $viewer.trackedEntity = undefined;
+			stopCamera();
+			unsubPaths();
 			animating = false;
 			countFrame();
 			unsubscribe();

@@ -3,11 +3,15 @@
 import { useStore } from "@nanostores/react";
 
 import {
-	$showTriad, $showHorizPlane, $showClearance, $showWind, $showSun, $followAircraft,
-	$exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads, $showFence,
+	$showTriad, $showHorizPlane, $showClearance, $showWind, $showSun, $cameraMode,
+	$exaggerateSurfaces, SURFACE_EXAGGERATION, $showWingLoads, $showFence, $showPlan, $showPaths,
 	$showClouds, $showPhotoreal, $photorealState,
 } from "@/scene/viewControls.store";
-import { $aircraftEntityStore } from "@/link/aircraft.store";
+import { CAMERA_MODES } from "@/scene/cameraRig";
+
+// A row of words, like the log's kind filter: the picked or shown ones white, the rest dim.
+const WORD = "rounded px-1.5 py-0.5";
+const wordClass = (on: boolean) => `${WORD} ${on ? "bg-white/15 text-white" : "text-white/45 hover:text-white/80"}`;
 
 // Scene-inspection toggles; state lives in viewControls.store so Aircraft can drive the Cesium entities.
 export default function ViewControls() {
@@ -17,9 +21,10 @@ export default function ViewControls() {
 	const showWind = useStore($showWind);
 	const showSun = useStore($showSun);
 	const showFence = useStore($showFence);
-	// Follow is applied by Aircraft.tsx so it outlives this panel (which closes on any press on the globe).
-	const entity = useStore($aircraftEntityStore);
-	const follow = useStore($followAircraft);
+	// The camera mode is applied by Aircraft.tsx (scene/cameraDriver) so it outlives this panel (which closes on any press on the globe).
+	const camera = useStore($cameraMode);
+	const showPlan = useStore($showPlan);
+	const showPaths = useStore($showPaths);
 	const exaggerate = useStore($exaggerateSurfaces);
 	const wingLoads = useStore($showWingLoads);
 	const clouds = useStore($showClouds);
@@ -27,18 +32,25 @@ export default function ViewControls() {
 	const photorealState = useStore($photorealState);
 
 	return (
-		<div className="w-64 text-xs text-white">
+		<div className="w-72 text-xs text-white">
 			<div className="mb-2 text-[10px] uppercase tracking-wide text-white/50">View</div>
 			<div className="flex flex-col gap-1.5">
-				<label className="flex items-center gap-2">
-					<input
-						type="checkbox"
-						checked={follow}
-						disabled={!entity}
-						onChange={(e) => $followAircraft.set(e.target.checked)}
-					/>
-					Follow aircraft (chase cam)
-				</label>
+				<div className="flex items-center gap-1" role="group" aria-label="Camera">
+					<span className="w-12 text-white/50" title="C cycles them">Camera</span>
+					{CAMERA_MODES.map((m) => (
+						<button key={m.mode} type="button" aria-pressed={camera === m.mode} title={m.title}
+							onClick={() => $cameraMode.set(m.mode)} className={wordClass(camera === m.mode)}>{m.label}</button>
+					))}
+				</div>
+				<div className="flex items-center gap-1" role="group" aria-label="Draw">
+					<span className="w-12 text-white/50">Draw</span>
+					<button type="button" aria-pressed={showPlan} title="The mission: route, waypoints, loiter rings, approach (always while editing it)"
+						onClick={() => $showPlan.set(!showPlan)} className={wordClass(showPlan)}>Plan</button>
+					<button type="button" aria-pressed={showFence} title="The fence's walls and corners; the vehicle enforces it whether drawn or not"
+						onClick={() => $showFence.set(!showFence)} className={wordClass(showFence)}>Fence</button>
+					<button type="button" aria-pressed={showPaths} title="The flown track (cyan) and the setpoint path and point (orange); still recorded while hidden"
+						onClick={() => $showPaths.set(!showPaths)} className={wordClass(showPaths)}>Paths</button>
+				</div>
 				<label className="flex items-center gap-2">
 					<input type="checkbox" checked={exaggerate} onChange={(e) => $exaggerateSurfaces.set(e.target.checked)} />
 					Exaggerate control surfaces (×{SURFACE_EXAGGERATION})
@@ -77,10 +89,6 @@ export default function ViewControls() {
 				<label className="flex items-center gap-2" title="Vertical line to the terrain below, coloured by clearance">
 					<input type="checkbox" checked={showClearance} onChange={(e) => $showClearance.set(e.target.checked)} />
 					Terrain clearance
-				</label>
-				<label className="flex items-center gap-2" title="The fence's walls and corners; the vehicle enforces it whether drawn or not">
-					<input type="checkbox" checked={showFence} onChange={(e) => $showFence.set(e.target.checked)} />
-					Geofence boundaries
 				</label>
 				<label className="flex items-center gap-2" title="Arrow pointing the way the wind blows, scaled by speed">
 					<input type="checkbox" checked={showWind} onChange={(e) => $showWind.set(e.target.checked)} />

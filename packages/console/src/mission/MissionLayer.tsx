@@ -25,6 +25,7 @@ import {
 } from "cesium";
 
 import { $viewerStore } from "@/scene/cesium.store";
+import { $showPlan } from "@/scene/viewControls.store";
 import { IS_VIEW } from "@/shell/envs";
 import {
 	$missionItems,
@@ -379,12 +380,19 @@ export default function MissionLayer() {
 					}));
 				}
 			}
+			showPlan();
+		};
+		// The View panel's Plan word hides the drawing (never while editing it); the plan itself is untouched.
+		const showPlan = () => {
+			const on = $showPlan.get() || editing();
+			for (const e of [approach, legalRing, route, ...markers]) if (e.show !== on) e.show = on;
 			$viewer.scene.requestRender();
 		};
 		rebuildMarkers();
 		const unsubItems = $missionItems.subscribe(rebuildMarkers);
 		// Toggling edit mode adds/removes the grabbers, so it is a structural change.
-		const unsubEdit = $missionEdit.subscribe(rebuildMarkers);
+		const unsubEdit = $missionEdit.subscribe(() => { rebuildMarkers(); showPlan(); });
+		const unsubShow = $showPlan.listen(showPlan);
 
 		// --- authoring: double-click to add, drag to move/raise/resize --------
 		const handler = new ScreenSpaceEventHandler($viewer.scene.canvas);
@@ -574,6 +582,7 @@ export default function MissionLayer() {
 		return () => {
 			unsubItems();
 			unsubEdit();
+			unsubShow();
 			handler.destroy();
 			markers.forEach((m) => $viewer.entities.remove(m));
 			markers = [];
