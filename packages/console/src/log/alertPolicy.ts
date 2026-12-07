@@ -1,6 +1,7 @@
 // Which autopilot messages interrupt the operator, and for how long. Pure, so the policy is testable.
 
 import type { StatusEntry } from "@/log/log.store";
+import { levelRank, present } from "@/log/level";
 
 /** MAV_SEVERITY: 0 emergency, 1 alert, 2 critical, 3 error, 4 warning, 5 notice, 6 info, 7 debug. */
 export const SEV_ERROR = 3;
@@ -36,9 +37,12 @@ export function selectAlerts(
 	const alerts: Alert[] = [];
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const e = entries[i];
-		if (!isAlerting(e.severity) || dismissed.has(e.id)) continue;
-		alerts.push({ ...e, sticky: dwellMs(e.severity) === null });
+		// gs's level decides (log/level.ts): amber or red, and an amber repeat does not interrupt again.
+		const p = present(e);
+		if (!p.toast || dismissed.has(e.id)) continue;
+		alerts.push({ ...e, sticky: p.sticky });
 	}
-	alerts.sort((a, b) => a.severity - b.severity);     // stable: recency survives
+	// Worst level first, then worst severity: stable, so recency survives.
+	alerts.sort((a, b) => levelRank(present(a).level) - levelRank(present(b).level) || a.severity - b.severity);
 	return { visible: alerts.slice(0, limit), overflow: alerts.slice(limit) };
 }

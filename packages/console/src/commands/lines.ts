@@ -7,6 +7,7 @@ import { describeFault } from "@/ops/faultScript";
 import { MAV_RESULT_NAMES as MAV_RESULT } from "@/link/protocol.gen";
 import { mavCmdLabel } from "@/commands/parse";
 import { FINAL_TIMEOUT_MS } from "@/commands/runner";
+import { levelOf, type Level } from "@/log/level";
 
 /** sent ›, ok ✓, wait …(interim), retry ↻, fail ✗, px4 · (autopilot text), fault ◆. */
 export type LineKind = "sent" | "ok" | "wait" | "retry" | "fail" | "px4" | "fault";
@@ -35,6 +36,14 @@ export interface ConsoleLine {
 	 *  PX4's own words, shown small. */
 	fix?: string;
 	orig?: string;
+	/** How loud it is (gs loudness.py; log/level.ts reads it): absent, the severity decides. */
+	level?: Level;
+	/** The n-th time the same message came within gs's repeat window: shown as one line, "×n". */
+	repeat?: number;
+	/** The key repeats share (gs loudness.same_key). */
+	same?: string;
+	/** Why gs shows it at another level than PX4's severity says. */
+	levelWhy?: string;
 }
 
 export const MARK: Record<LineKind, string> = { sent: "›", ok: "✓", wait: "…", retry: "↻", fail: "✗", px4: "·", fault: "◆" };
@@ -56,6 +65,8 @@ export interface CmdLog {
 	ok?: boolean;
 	result?: number;
 	text?: string;
+	/** gs's level for a final that failed but is worth knowing rather than a refusal (an MPPT readback). */
+	level?: Level;
 }
 
 /** Normalise a wire cmd_log (or a cmd_history item); null if it carries no request id. */
@@ -149,6 +160,7 @@ export function commandLines(logs: CmdLog[], ctx: CmdContext): ConsoleLine[] {
 			const ok = m.ok === true;
 			const local = m.result === undefined || m.result < 0;
 			out.push({
+				...(m.level ? { level: m.level } : {}),
 				key, t, who: local ? "gs" : "PX4", tone: local ? "gs" : "px4", kind: ok ? "ok" : "fail",
 				text: ok ? (m.text || "accepted") : `${m.text || "failed"}  ${what}`,
 				meta: `${since !== null ? `${latency(since)} · ` : ""}${meta}`,
@@ -183,11 +195,20 @@ const SEV = ["emergency", "alert", "critical", "error", "warning", "notice", "in
 export interface StatusTextMessage {
 	severity: number; text: string; t?: number; source?: string; pack?: number; what?: string; now?: string; do?: string;
 	why?: string; fix?: string; checks?: string[];
+	level?: Level; repeat?: number; same?: string; levelWhy?: string;
 }
 
 /** A statustext as a Logs line: gs's notices begin `gs:`, practice's `practice:`; a pack's event is gs's. */
 export function statusLine(key: string, m: StatusTextMessage): ConsoleLine {
-	return { ...statusLineOf(key, m), said: m.text };
+	const l: ConsoleLine = { ...statusLineOf(key, m), said: m.text };
+	if (m.level) l.level = m.level;
+	if (m.repeat !== undefined) l.repeat = m.repeat;
+	if (m.same) l.same = m.same;
+	if (m.levelWhy) {
+		l.levelWhy = m.levelWhy;
+		l.detail = `${l.detail}\nShown as ${m.level}: ${m.levelWhy}`;
+	}
+	return l;
 }
 
 function statusLineOf(key: string, m: StatusTextMessage): ConsoleLine {
@@ -263,10 +284,17 @@ export const ALL_KINDS: readonly LogKind[] = LOG_KINDS.map(([k]) => k);
 export function passesFilter(l: ConsoleLine, f: LogKind): boolean {
 	switch (f) {
 		case "px4": return l.kind === "px4" && l.tone === "px4";
-		case "warn": return (l.kind === "px4" && (l.sev ?? 7) <= 4) || l.kind === "fail";
-		case "faults": return l.kind === "fault" || l.graded === true;
+		// Amber and red, whoever said it, and every command that did not go through.
+		case "warn": return (l.kind === "px4" && isLoud(l)) || l.kind === "fail";
+		// Only what is red after gs's classification (log/level.ts), and the practice faults and their verdicts.
+		case "faults": return (l.kind === "px4" && levelOf(l) === "error") || l.kind === "fault" || l.graded === true;
 		case "gs": return l.tone === "gs";
 	}
+}
+
+function isLoud(l: ConsoleLine): boolean {
+	const v = levelOf(l);
+	return v === "error" || v === "warning";
 }
 
 /** Every kind picked is "All": every line, including the ones no kind names (this console's notes). Otherwise a

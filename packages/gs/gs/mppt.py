@@ -123,10 +123,16 @@ def ack_text(params: list[float], result: int, param2: int, px4_said: str | None
         if param2 == want:
             return True, f"{asked}: confirmed, the MPPT reports {param2 / P.MPPT_VALUE_SCALE:g}"
         return False, (f"{asked}: PX4 accepted it but the MPPT reports {param2 / P.MPPT_VALUE_SCALE:g} "
-                       f"({param2}), not {params[2]:g} ({want})")
+                       f"({param2}), not {params[2]:g} ({want}). The command reached the MPPT; what it reports "
+                       "back may be its live state rather than the setting. Read its tile before sending again")
     if result == 2:
         return False, f"{asked}: {_DENIED}" + (f". PX4 said: {px4_said}" if px4_said else "")
     return False, f"{asked}: " + _REFUSALS.get(result, f"MAV_RESULT {result}") + (f". PX4 said: {px4_said}" if px4_said else "")
+
+
+def readback_differs(result: int, ok: bool) -> bool:
+    """PX4 accepted the command but the MPPT's readback is another value: worth knowing (amber), not a refusal."""
+    return result == 0 and not ok
 
 
 def no_answer(params: list[float]) -> str:

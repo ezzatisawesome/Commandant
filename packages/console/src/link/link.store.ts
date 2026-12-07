@@ -5,6 +5,10 @@ import type { LinkState } from "@/types/app";
 // Link health from each frame's `linkState`; "lost" until the first connect attempt.
 export const $linkState = atom<LinkState>("lost");
 
+// Why the link is down when gs expected it ("reboot": the vehicle was told to reboot, or is being flashed), else
+// null. A drop gs expected is not a fault: the link dot shows it plainly instead of red.
+export const $linkExpected = atom<string | null>(null);
+
 // Whether the socket to gs (or the relay) is open: "connecting" alone cannot tell no daemon from no vehicle.
 export const $gsReachable = atom<boolean>(false);
 

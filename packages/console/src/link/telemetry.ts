@@ -28,7 +28,7 @@ import { $viewerStore } from "@/scene/cesium.store";
 import { simSky } from "@/shell/sources";
 import { $aircraftParams, type AircraftParamsMessage } from "@/params/aircraftParams.store";
 import { applyDaylight } from "@/scene/renderQuality";
-import { $linkState, $commander, $gsReachable, $clientName, loseCommand } from "@/link/link.store";
+import { $linkState, $linkExpected, $commander, $gsReachable, $clientName, loseCommand } from "@/link/link.store";
 import { $commandToken, $tokenRequired } from "@/link/token.store";
 import { $presence, type PresenceMessage } from "@/link/presence.store";
 import { $calibrationCopy, type CalibrationMessage } from "@/setup/calibrationCopy.store";
@@ -197,7 +197,9 @@ export class TelemetryClient {
 			if (type === "ack") {
 				this.resolveAck(msg as AckMessage);
 			} else if (type === "link") {
-				$linkState.set((msg as { state: LinkState }).state);
+				const lm = msg as { state: LinkState; expected?: string };
+				$linkState.set(lm.state);
+				$linkExpected.set(lm.state !== "alive" && typeof lm.expected === "string" ? lm.expected : null);
 			} else if (type === "statustext") {
 				// The one log (log/log.store.ts): the Logs panel, the feed and the alerts all read it.
 				addLog(statusLine(logKey("s"), msg as unknown as StatusTextMessage));

@@ -286,6 +286,7 @@ from . import protocol as P
 from .endpoint import stable_device_path  # noqa: F401  (its tests reach it here)
 from .events import EventDecoder, find_metadata
 from .explain import Context as ExplainContext, FailingChecks, explain, is_check
+from . import loudness as _loud
 from . import preflight as _preflight
 from . import flash as _flash
 from .flightlog import FlightLog
@@ -1489,6 +1490,10 @@ class Bridge:
         self._cal_snapshot_due = False
         # The checks PX4 last reported failing (explain.py): the reasons behind its next health refusal.
         self._failing = FailingChecks()
+        # How loud each status text is (loudness.py): repeats counted, and what the situation needs to know.
+        self._repeats = _loud.Repeats()
+        self._arm_asked_at: int | None = None       # mono ms an operator's ARM last went through gs
+        self._reboot_told_at: int | None = None     # mono ms gs last saw the vehicle told to reboot, or restart
         # The board's params as last read (PARAM_VALUE): what the explanations and the preflight checks compare.
         self._board: dict[str, float] = {}
         self._board_commit: str | None = None       # AUTOPILOT_VERSION's firmware commit, asked after each boot
@@ -1960,6 +1965,11 @@ class Bridge:
         for item in _drain(self._cmd_queue):
             self._pending[item["id"]] = {**item, "tries": 0, "last_send_ms": 0,
                                          "expect_mode": expected_mode(item["mav_cmd"], item["params"])}
+            params = item.get("params") or [0.0]
+            if item["mav_cmd"] == M.MAV_CMD_COMPONENT_ARM_DISARM and params and params[0] == 1.0:
+                self._arm_asked_at = now        # PX4's refusal in the next seconds is this arm's answer
+            elif item["mav_cmd"] == M.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN:
+                self._reboot_told_at = now
         # Mode commands PX4 accepted but has not carried out.
         for cid, v in list(self._mode_verify.items()):
             if now > v["until"]:
@@ -2022,10 +2032,15 @@ class Bridge:
         if loop is not None:
             loop.call_soon_threadsafe(fn, *args)
 
-    def _report(self, cid: str, ok: bool, result: int, text: str, final: bool = True) -> None:
+    def _report(self, cid: str, ok: bool, result: int, text: str, final: bool = True,
+                level: str | None = None) -> None:
         """A command's result, for WS delivery. `final=False` is an interim
-        notice: the client keeps waiting for the real one."""
-        self._post(self._emit_ack, {"id": cid, "ok": ok, "result": result, "text": text, "final": final})
+        notice: the client keeps waiting for the real one. `level` (loudness.py's
+        words) marks a failure that is worth knowing rather than a refusal."""
+        event = {"id": cid, "ok": ok, "result": result, "text": text, "final": final}
+        if level is not None:
+            event["level"] = level
+        self._post(self._emit_ack, event)
 
     def _report_param_ack(self, job: dict[str, Any], ok: bool, text: str, echoed: float | None = None) -> None:
         """`value` is the board's own PARAM_VALUE echo (None when none came): what the console compares with what
@@ -2070,6 +2085,8 @@ class Bridge:
         if kind == "fence":
             self._last_fence = obj
         elif kind == "statustext":      # every status text is saved, whoever is connected
+            if "level" not in obj:
+                obj = _loud.tag(obj, self._situation(), self._repeats, _mono_ms())
             self._record("pack" if obj.get("source") == "pack" else "statustext",
                          **{k: v for k, v in obj.items() if k not in ("type", "t")})
         # The public viewer (relay) sees what a console asked and was answered,
@@ -2542,6 +2559,7 @@ class Bridge:
             return
         self._storm_reported = False
         print(f"[gs] vehicle rebooted (uptime restarted at {boot_ms} ms)")
+        self._reboot_told_at = now_mono      # its packs may restart with it (loudness.py)
         self._forget_run()
         self._forget_board()
         aborted = self._abandon_in_flight("vehicle rebooted")
@@ -3421,6 +3439,22 @@ class Bridge:
                 self._battery_bus()
         self._say_pack_events()
 
+    def _situation(self) -> _loud.Situation:
+        """What loudness.py may know now: armed, an operator arming, the estimator's grace, a reboot told."""
+        now = _mono_ms()
+        armed = self.latest.get("armed")
+        up = self._last_pos_boot_ms
+        return _loud.Situation(
+            armed=None if armed is None else bool(armed),
+            arming=self._arm_asked_at is not None and now - self._arm_asked_at <= _loud.ARM_ATTEMPT_MS,
+            settled=None if up < 0 else up >= _loud.ESTIMATOR_SETTLE_MS,
+            rebooting=self._rebooting(now))
+
+    def _rebooting(self, now: int) -> bool:
+        """The vehicle was told to reboot (or flashed, or restarted) within REBOOT_EXPECT_MS."""
+        told = self._reboot_told_at is not None and now - self._reboot_told_at <= _loud.REBOOT_EXPECT_MS
+        return told or bool(getattr(self.firmware, "running", None))
+
     def _explain_context(self) -> ExplainContext:
         """What the explanations may say about this aircraft now (explain.py)."""
         with self._lock:
@@ -3474,6 +3508,10 @@ class Bridge:
             # declared a readback complete with a real item missing --
             # the console showing a plan the vehicle does not hold.
             return
+        if (t == "COMMAND_ACK" and msg.command == M.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN
+                and msg.result in (M.MAV_RESULT_ACCEPTED, M.MAV_RESULT_IN_PROGRESS)):
+            # Whoever asked (HITL setup on a shared link, a console): the link drop that follows is expected.
+            self._reboot_told_at = _mono_ms()
         if t in _ADDRESSED and not addressed_to_gs(msg):
             # PX4 answering another sender on our link. Its mission transfer is
             # not ours to join, but PX4 has one transfer slot, and an upload it
@@ -3651,7 +3689,8 @@ class Bridge:
             # Confirmed only when the value the MPPT reports back is the value sent.
             said = self._mppt_said[0] if self._mppt_said and now - self._mppt_said[1] < MPPT_SAID_MS else None
             ok, text = _mppt.ack_text(done["params"], msg.result, getattr(msg, "result_param2", 0) or 0, said)
-            self._report(cid, ok=ok, result=msg.result, text=text)
+            self._report(cid, ok=ok, result=msg.result, text=text,
+                         level="warning" if _mppt.readback_differs(msg.result, ok) else None)
         else:
             self._report(cid, ok=ok, result=msg.result, text=result_text(msg.result))
 
@@ -4527,7 +4566,7 @@ class Bridge:
     def _emit_ack(self, event: dict[str, Any]) -> None:
         final = event.get("final", True)
         self._cmd_log(event["id"], "final" if final else "interim",
-                      {k: event[k] for k in ("ok", "result", "text")})
+                      {k: event[k] for k in ("ok", "result", "text", "level") if k in event})
         mav = next((m for m, held in self._relay_cmd.items() if held[0] == event["id"]), None)
         if mav is not None and event.get("final", True):
             # A real timeout (sent, never answered) holds the next pack command
@@ -4930,7 +4969,10 @@ class Bridge:
             print(f"[gs] link {self._last_link_state} -> {state}"
                   + ("" if state == "alive" or age is None else f" (no vehicle data for {age / 1000:.0f}s)"))
             # lastMsgMs is a wall-clock figure: convert the monotonic watermark back.
-            link = dumps({"type": "link", "state": state, "lastMsgMs": wall - age if age is not None else 0})
+            link_msg: dict[str, Any] = {"type": "link", "state": state, "lastMsgMs": wall - age if age is not None else 0}
+            if state != "alive" and self._rebooting(mono):
+                link_msg["expected"] = "reboot"     # the vehicle was told to reboot: a drop is expected
+            link = dumps(link_msg)
             if self._clients:
                 websockets.broadcast(self._clients, link)
             if self.relay is not None:

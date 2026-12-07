@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "@nanostores/react";
 
 import { $statusTexts } from "@/log/log.store";
+import { levelOf, type Level } from "@/log/level";
 import { logFeedBox, logFeedFit, LOG_FEED_LEFT, LOG_FEED_TOP } from "@/scene/hudGeometry";
 
 // The live autopilot feed, top-left: the last STATUSTEXT lines, coloured by severity, pointer-events-none.
@@ -11,11 +12,10 @@ import { logFeedBox, logFeedFit, LOG_FEED_LEFT, LOG_FEED_TOP } from "@/scene/hud
 // Also bounded by space (scene/hudGeometry.ts logFeedBox): sixteen lines is 320 px and drew over the airspeed tape on a 760 px window.
 const TAIL = 16;
 
-function sevClass(sev: number): string {
-	if (sev <= 3) return "text-red-400";
-	if (sev === 4) return "text-amber-300";
-	return "text-emerald-400";
-}
+// gs's level (log/level.ts), not the bare severity: red only for what needs action now.
+const LEVEL_CLASS: Record<Level, string> = {
+	error: "text-red-400", warning: "text-amber-300", info: "text-emerald-400", quiet: "text-emerald-400/60",
+};
 
 const hhmmss = (t: number) => new Date(t).toLocaleTimeString([], { hour12: false });
 
@@ -57,7 +57,7 @@ export function LogFeed() {
 					className="flex gap-1.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
 				>
 					<span className="shrink-0 text-emerald-400/60">{hhmmss(e.t)}</span>
-					<span className={`${sevClass(e.severity)} break-words`}>{e.text}</span>
+					<span className={`${LEVEL_CLASS[levelOf(e)]} break-words`}>{e.text}{(e.repeat ?? 1) > 1 ? ` ×${e.repeat}` : ""}</span>
 				</div>
 			))}
 		</div>

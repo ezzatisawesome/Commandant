@@ -706,6 +706,30 @@ not know has neither field; the console shows `why` bold, `fix` under it and
   "fix": "Switch Pack 2 On (its tile in Commandant → On).", "checks": ["Battery 2: failed to arm."], "t": 1730000000000 }
 ```
 
+**How loud (gs `loudness.py`, the one table).** Every statustext also carries
+`level` (`error` | `warning` | `info` | `quiet`: red, amber, plain, log only),
+`repeat` (1 for the first, n for the n-th of the same message within 10 min of the
+last) and `same` (the key repeats share), and `levelWhy` when `level` is not what
+`severity` alone says. `severity` stays as PX4 or gs said it. The rules: PX4's
+words at severity 3 or worse while disarmed are `warning` (they block the next
+arm, nothing is flying) unless an operator's ARM through gs is being refused
+after the estimator's first minute, which stays `error`; armed (or armed
+unknown), PX4's severity stands. A pack that goes silent while disarmed is
+`warning` (armed: `error`); a pack restart right after the vehicle was told to
+reboot, or restarted, is `info`; gs's "no battery report for pack N" while
+disarmed is `info` and "no real pack is reporting" `warning`. The console's one
+reading of it is `log/level.ts` (`present`): an amber repeat does not interrupt
+again and collapses into one line "×n"; a red one is raised again. The event log
+keeps every one, tagged.
+
+**A drop gs expected.** A `link` message for a state other than `alive` carries
+`"expected": "reboot"` within 45 s of gs seeing the vehicle told to reboot (the
+COMMAND_ACK of MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN to any sender, e.g. AircraftSim's
+HITL setup), restart, or while gs flashes it: the console's link dot shows it
+plainly instead of red. A command's `final` cmd_log may carry `level: "warning"`
+for a failure worth knowing rather than a refusal (an MPPT that took the command
+but reads back another value).
+
 ## Parameters
 console → gs:
 ```json

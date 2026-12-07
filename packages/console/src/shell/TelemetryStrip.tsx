@@ -5,7 +5,7 @@ import { useStore } from "@nanostores/react";
 import { Plus, X, ChevronLeft, ChevronRight, Rows3, Pencil, Search } from "lucide-react";
 
 import { $hudFrame, $historyStore } from "@/link/aircraft.store";
-import { $linkState } from "@/link/link.store";
+import { $linkExpected, $linkState } from "@/link/link.store";
 import { $derived } from "@/shell/derived.store";
 import {
 	$visibleFields, $extraRows, $chartedFields, FIELD_BY_KEY, DERIVED_BY_KEY,
@@ -173,6 +173,7 @@ export function TelemetryStrip() {
 	const f = useStore($hudFrame);
 	const history = useStore($historyStore);
 	const linkState = useStore($linkState);
+	const linkExpected = useStore($linkExpected);
 	const d = useStore($derived);
 	const row0 = useStore($visibleFields);
 	const extra = useStore($extraRows);
@@ -202,7 +203,10 @@ export function TelemetryStrip() {
 	// One tile per battery pack gs has heard, always shown (packs/packs.ts); in the cockpit, each opens its commands.
 	const packs = packTiles(f);
 
-	const dot = LINK_DOT[linkState];
+	// A drop gs expected (the board was told to reboot): plain, not red. It goes red if it outlasts the reboot.
+	const dot = linkExpected && linkState !== "alive" && linkState !== "connecting"
+		? { className: "bg-sky-400 animate-pulse", title: `Link down: the vehicle is restarting (${linkExpected}), as it was told to` }
+		: LINK_DOT[linkState];
 	const age = f?.dataAgeMs;
 	const frozen = isNum(age) && age > STALE_DATA_MS;
 

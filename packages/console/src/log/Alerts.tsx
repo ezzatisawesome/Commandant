@@ -5,7 +5,8 @@ import { useStore } from "@nanostores/react";
 import { AlertTriangle, X } from "lucide-react";
 
 import { $statusTexts } from "@/log/log.store";
-import { selectAlerts, dwellMs, SEV_ERROR } from "@/log/alertPolicy";
+import { selectAlerts, dwellMs } from "@/log/alertPolicy";
+import { present } from "@/log/level";
 
 // Transient alerts, top centre: PX4's warnings and errors (STATUSTEXT) must interrupt, not sit in a log.
 // The policy is log/alertPolicy.ts; this draws it.
@@ -41,7 +42,7 @@ export default function Alerts() {
 			timers.current.set(a.id, setTimeout(() => {
 				timers.current.delete(a.id);
 				setDismissed((d) => new Set(d).add(a.id));
-			}, dwellMs(a.severity) ?? 12_000));
+			}, dwellMs(Math.max(a.severity, 4)) ?? 12_000));   // amber: a warning's dwell, whatever PX4's severity
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [visibleKey]);
@@ -63,7 +64,7 @@ export default function Alerts() {
 		<div className="pointer-events-none fixed left-1/2 top-4 z-[60] flex
 			w-[min(32rem,calc(100vw-6rem))] -translate-x-1/2 flex-col gap-1">
 			{alerts.map((a) => {
-				const bad = a.severity <= SEV_ERROR;
+				const bad = present(a).level === "error";
 				return (
 					<div
 						key={a.id}

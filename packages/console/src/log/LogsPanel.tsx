@@ -11,6 +11,7 @@ import { Button } from "@/shell/button";
 import { Line } from "@/log/Line";
 import { BAR, CAPTION, PANE, SMALL_BTN, TITLE } from "@/shell/ui";
 import { useStickToBottom } from "@/log/stick";
+import { levelOf } from "@/log/level";
 
 // Which kinds this viewer picked, kept in this browser only.
 const KINDS_KEY = "cmdt:logs:kinds";
@@ -34,7 +35,7 @@ export function LogsPanel({ endpoint }: { endpoint: string | null }) {
 	// Keyed on the newest line, not the count: once the list is capped the count stops changing.
 	useStickToBottom(list, shown[shown.length - 1]?.key ?? null);
 	const toggle = useCallback((k: string) => setOpen((o) => (o === k ? null : k)), []);
-	const failure = warning && ((warning.sev ?? 4) <= 3 || warning.kind === "fail");
+	const failure = warning && levelOf(warning) === "error";
 
 	return (
 		<section aria-label="Logs" className={`${PANE} flex-1`}>

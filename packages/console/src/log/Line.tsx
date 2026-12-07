@@ -3,6 +3,7 @@
 import { memo } from "react";
 
 import { MARK, clock, type ConsoleLine, type WhoTone } from "@/commands/lines";
+import { LEVEL_TONE, levelOf } from "@/log/level";
 
 // One log or command line: time · who · mark · text · meta. A click opens its detail.
 
@@ -10,10 +11,9 @@ const KIND_TONE = { sent: "text-white", ok: "text-emerald-400", wait: "text-sky-
 const WHO_TONE: Record<WhoTone, string> = { px4: "text-sky-300", script: "text-yellow-400", fault: "text-fuchsia-400", you: "text-sky-400", gs: "text-white/45", other: "text-white/70" };
 
 export function lineTone(l: ConsoleLine): string {
-	if (l.kind === "px4") {
-		const sev = l.sev ?? 6;
-		return sev <= 3 ? "text-red-400" : sev === 4 ? "text-amber-400" : "text-white/70";
-	}
+	if (l.kind === "px4") return LEVEL_TONE[levelOf(l)];
+	// A failure gs calls worth knowing (an MPPT readback), or a command this console declined to send, is amber.
+	if (l.kind === "fail" && l.level === "warning") return LEVEL_TONE.warning;
 	return KIND_TONE[l.kind];
 }
 
@@ -36,7 +36,10 @@ export const Line = memo(function Line({ line, open, onToggle }: { line: Console
 						<span className="block text-[10px] text-white/35">{line.orig}</span>
 					</span>
 				) : <span className={`[overflow-wrap:anywhere] ${tone} ${line.kind === "sent" ? "font-medium" : ""}`}>{line.text}</span>}
-				<span className="text-white/30 max-sm:hidden">{line.meta}</span>
+				<span className="text-white/30 max-sm:hidden">
+					{(line.repeat ?? 1) > 1 ? <span className="mr-1.5 text-white/60" title="The same message, collapsed: gs's event log has each one">×{line.repeat}</span> : null}
+					{line.meta}
+				</span>
 			</button>
 			{open && line.detail ? (
 				<div className="mx-3 mb-1.5 mt-0.5 whitespace-pre-wrap rounded bg-white/5 px-2.5 py-2 text-white/60 [overflow-wrap:anywhere] sm:ml-[14rem]">
