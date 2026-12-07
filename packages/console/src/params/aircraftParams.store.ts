@@ -1,5 +1,7 @@
 import { atom } from "nanostores";
 
+import type { Controls } from "@/setup/surfaces";
+
 // The aircraft's flight settings as AircraftSim states them: what its `board upload` sends to the board, and the
 // rule it keeps the board's own params by (gs aircraft.py runs AircraftSim's `board params --json` and sends the
 // answer as `aircraft_params`). The console parses no px4.toml of its own: the Setup badges, the params editor's
@@ -14,6 +16,8 @@ export interface AircraftParamsMessage {
 	/** What `board upload` sends, or null with `reason`. */
 	params: Record<string, number> | null;
 	boardOwned: BoardOwnedRule | null;
+	/** The control surfaces' kinematics and outputs (AircraftSim's `controls`), or null: no surface model. */
+	controls?: Controls | null;
 	reason: string | null;
 }
 

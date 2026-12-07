@@ -1,8 +1,8 @@
 // The board's outputs as its own params say: which function each output channel drives (PWM_MAIN_FUNCn,
 // PWM_AUX_FUNCn, HIL_ACT_FUNCn), its PWM limits, and for a servo which control surface it is (CA_SV_CS<k>_TYPE).
 // Read-only: the mapping is AircraftSim's px4.toml's ([[actuators]], "@wiring"), not this page's.
-// And the surfaces' kinematics, which are the AIRFRAME's: [[controls.surface]] in AircraftSim's airframe.toml,
-// PWM -> deflection as measured. Without that table no angle is drawn: never a guessed one.
+// The surfaces' kinematics are the AIRFRAME's ([[controls.surface]] in AircraftSim's airframe.toml, PWM -> deflection
+// as measured), reaching the console through gs (setup/surfaces.ts). Without them no angle is drawn: never a guessed one.
 // Pure.
 
 import { ACTUATOR_TEST_SLOTS, OUTPUT_FUNC_MOTOR1, OUTPUT_FUNC_SERVO1, SURFACE_TYPES } from "@/link/protocol.gen";
@@ -26,6 +26,8 @@ export interface OutputRow {
 	min: number | null;
 	max: number | null;
 	disarmed: number | null;
+	/** PX4 reverses this output (bit ch-1 of <bank>_REV): a servo's +1 drives MIN, not MAX. */
+	reversed: boolean;
 }
 
 export function outputRows(params: Params): OutputRow[] {
@@ -43,6 +45,7 @@ export function outputRows(params: Params): OutputRow[] {
 				surface: type === undefined ? null : SURFACE_TYPES[type] ?? `surface type ${type}`,
 				min: params[`${prefix}_MIN${ch}`] ?? null, max: params[`${prefix}_MAX${ch}`] ?? null,
 				disarmed: params[`${prefix}_DIS${ch}`] ?? null,
+				reversed: ((params[`${prefix}_REV`] ?? 0) & (1 << (ch - 1))) !== 0,
 			});
 		}
 	}
@@ -53,9 +56,11 @@ export function funcName(row: OutputRow): string {
 	return row.kind === "motor" ? `Motor ${row.n}` : row.kind === "servo" ? `Servo ${row.n}` : `function ${row.func}`;
 }
 
-/** The PWM PX4 drives for a test value: a servo -1..1 spans MIN..MAX; a motor 0..1 spans MIN..MAX. */
+/** The PWM PX4 drives for a test value: a servo -1..1 spans MIN..MAX; a motor 0..1 spans MIN..MAX; a reversed output
+ *  the other way (MAX..MIN). */
 export function testPwm(row: OutputRow, value: number): number | null {
 	if (row.min === null || row.max === null) return null;
-	const f = row.kind === "motor" ? value : (value + 1) / 2;
+	let f = row.kind === "motor" ? value : (value + 1) / 2;
+	if (row.reversed) f = 1 - f;
 	return Math.round(row.min + f * (row.max - row.min));
 }

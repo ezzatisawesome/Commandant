@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 
 import { outputRows, testPwm } from "@/setup/outputs";
-import { readSrc } from "@/test/source";
 import { mpptPrecheck } from "@/setup/mppt";
 
 describe("the board's outputs, from its params", () => {
@@ -26,15 +25,6 @@ describe("the board's outputs, from its params", () => {
 		expect(testPwm(motor, 0.25)).toBe(1250);
 		expect(testPwm(rudder, 0)).toBe(1500);
 		expect(testPwm(rudder, -1)).toBe(1100);
-	});
-});
-
-describe("the Actuators view parses no airframe file", () => {
-	it("has no surface parser: the view draws surfaces neutral until AircraftSim states the kinematics", async () => {
-		const mod = await import("@/setup/outputs");
-		expect(Object.keys(mod)).not.toContain("surfaceModels");
-		expect(readSrc("setup/ActuatorsTab.tsx")).toContain("<SurfaceViewer deg={NEUTRAL} />");
-		expect(readSrc("setup/ActuatorsTab.tsx")).not.toMatch(/controls\.surface|rateDegS|lagS/);
 	});
 });
 
