@@ -84,7 +84,7 @@ describe("short verbs, and the long forms still work", () => {
 	});
 
 	it("flight short forms", () => {
-		expect(args("mode assisted")).toEqual({ main: 3, sub: 0 });
+		expect(args("mode assisted")).toEqual({ main: 2, sub: 0 });   // the switch's middle: Altitude (COM_FLTMODE4 = 1)
 		expect(args("mode manual")).toEqual({ main: 1, sub: 0 });
 		expect(args("mode loiter")).toEqual({ main: 4, sub: 3 });
 		expect(act("arm")).toMatchObject({ name: "arm" });
@@ -128,7 +128,7 @@ describe("how each command is confirmed", () => {
 		expect(c("disarm", { ...CTX, armed: true, landedState: "on_ground" })).toBe("enter:DISARM");
 		expect(c("disarm", { ...CTX, armed: true, landedState: "in_air" })).toBe("word:DISARM");
 		expect(c("mode manual", { ...CTX, armed: false, landedState: "on_ground" })).toBe("enter:MANUAL");
-		expect(c("mode assisted", { ...CTX, armed: true, landedState: "in_air" })).toBe("word:POSCTL");
+		expect(c("mode assisted", { ...CTX, armed: true, landedState: "in_air" })).toBe("word:ALTCTL");
 	});
 });
 

@@ -62,7 +62,7 @@ export const MODE_CHOICES: { word: string; what: string; sticks?: true }[] = [
 	{ word: "land", what: "auto land" },
 	{ word: "takeoff", what: "auto takeoff" },
 	{ word: "manual", what: "the sticks fly the surfaces directly", sticks: true },
-	{ word: "assisted", what: "the sticks fly it, PX4 holds course and height (posctl)", sticks: true },
+	{ word: "assisted", what: "the sticks ask for bank and climb rate, PX4 holds height and caps the throttle (altctl: the switch's middle)", sticks: true },
 	{ word: "altctl", what: "the sticks fly it, PX4 holds height", sticks: true },
 	{ word: "stabilized", what: "the sticks fly it, PX4 levels the wings", sticks: true },
 	{ word: "acro", what: "the sticks fly rates", sticks: true },

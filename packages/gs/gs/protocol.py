@@ -40,7 +40,9 @@ AUTO_SUBMODES = {1: "READY", 2: "TAKEOFF", 3: "LOITER", 4: "MISSION", 5: "RTL",
 #: Every word an operator types for a mode, lower-case, to (main, sub).
 MODE_WORDS = {
     "manual": (1, 0), "altctl": (2, 0), "altitude": (2, 0), "posctl": (3, 0),
-    "position": (3, 0), "assisted": (3, 0), "acro": (5, 0), "offboard": (6, 0), "stabilized": (7, 0),
+    "position": (3, 0),
+    # this aircraft's "Assisted" switch position is Altitude (rev7 px4.toml COM_FLTMODE4 = 1)
+    "assisted": (2, 0), "acro": (5, 0), "offboard": (6, 0), "stabilized": (7, 0),
     "ready": (4, 1), "takeoff": (4, 2), "hold": (4, 3), "loiter": (4, 3),
     "mission": (4, 4), "auto": (4, 4), "rtl": (4, 5), "land": (4, 6), "precland": (4, 9),
 }
