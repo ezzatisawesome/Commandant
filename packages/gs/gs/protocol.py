@@ -40,7 +40,7 @@ AUTO_SUBMODES = {1: "READY", 2: "TAKEOFF", 3: "LOITER", 4: "MISSION", 5: "RTL",
 #: Every word an operator types for a mode, lower-case, to (main, sub).
 MODE_WORDS = {
     "manual": (1, 0), "altctl": (2, 0), "altitude": (2, 0), "posctl": (3, 0),
-    "position": (3, 0), "acro": (5, 0), "offboard": (6, 0), "stabilized": (7, 0),
+    "position": (3, 0), "assisted": (3, 0), "acro": (5, 0), "offboard": (6, 0), "stabilized": (7, 0),
     "ready": (4, 1), "takeoff": (4, 2), "hold": (4, 3), "loiter": (4, 3),
     "mission": (4, 4), "auto": (4, 4), "rtl": (4, 5), "land": (4, 6), "precland": (4, 9),
 }
@@ -305,6 +305,9 @@ FEED_FRAME_KEY = "feed"
 FEED_PX4_BATTERY_KEY = "px4Battery"
 #: The frame key listing the MPPT node per declared slot (--mppts): a slot not listed has no MPPT.
 MPPT_NODES_FRAME_KEY = "mpptNodes"
+#: The frame key listing the pack CAN node ids gs was told the aircraft flies on (--packs), in that order; null when
+#: none were declared. The console names packs by unit (node - 39) and `packs` means these.
+PACK_NODES_FRAME_KEY = "packNodes"
 
 
 # --- the console's copy ---------------------------------------------------------------
@@ -405,6 +408,7 @@ def typescript() -> str:
         f"export const FEED_FRAME_KEY = {_js(FEED_FRAME_KEY)};",
         f"export const FEED_PX4_BATTERY_KEY = {_js(FEED_PX4_BATTERY_KEY)};",
         f"export const MPPT_NODES_FRAME_KEY = {_js(MPPT_NODES_FRAME_KEY)};",
+        f"export const PACK_NODES_FRAME_KEY = {_js(PACK_NODES_FRAME_KEY)};",
         "",
         f"export const MESSAGE_IDS: Record<string, number> = {_js(msg_ids)};",
         f"export const STREAM_CHOICES = {_js(list(STREAM_CHOICES))} as const;",

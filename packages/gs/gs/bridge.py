@@ -4921,6 +4921,7 @@ class Bridge:
         frame["type"] = "telemetry"
         frame["vehicleSource"] = self.vehicle_source
         frame[P.MPPT_NODES_FRAME_KEY] = list(self.mppts)      # the declared slots: the only MPPTs shown
+        frame[P.PACK_NODES_FRAME_KEY] = None if self.packs_declared is None else list(self.packs_declared)
         frame["t"] = wall
         frame["upMs"] = mono - _MONO_ORIGIN_MS      # the clock a CLIENT should difference
         frame["linkState"] = state

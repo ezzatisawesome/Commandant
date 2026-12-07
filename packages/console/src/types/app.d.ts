@@ -67,6 +67,8 @@ export interface TelemetryFrame extends MpptFrame, PackFrame, RadioFrame {
     },
     /** The MPPT node in each slot gs was told about (--mppts): slot n is entry n-1; no entry, no MPPT. */
     mpptNodes?: number[],
+    /** The pack CAN node ids gs was told the aircraft flies on (--packs), in order; null: none declared. */
+    packNodes?: number[] | null,
     // Power decomposition (the sim's JSON feed): solar vs load vs propulsion.
     genW?: number,          // W     solar array output
     loadW?: number,         // W     total electrical load

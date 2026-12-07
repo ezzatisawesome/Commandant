@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 
-import { complete, dangerOf, describeAction, helpLines, mavCmdOf, parseCommand, toWire, tracksCmdLog, type Action } from "@/commands/parse";
+import { dangerOf, describeAction, helpLines, mavCmdOf, parseCommand, toWire, tracksCmdLog, type Action } from "@/commands/parse";
+import { complete } from "@/commands/suggest";
 
 const ok = (text: string, ctx = {}) => {
 	const p = parseCommand(text, ctx);
@@ -45,7 +46,7 @@ describe("console command line: verbs to messages", () => {
 	it("says takeoff's altitude is AMSL", () => {
 		expect(err("takeoff")).toMatch(/m AMSL/);
 		expect(err("takeoff 30 40")).toMatch(/takeoff <alt m AMSL>/);
-		expect(helpLines("takeoff")[0]).toMatch(/^takeoff <alt m AMSL>/);
+		expect(helpLines("takeoff")[0]).toMatch(/^takeoff 120 .*—\s+takeoff to metres above sea level/);
 	});
 
 	it("takeoff, land, rtl, hold, goto", () => {
@@ -69,7 +70,8 @@ describe("console command line: verbs to messages", () => {
 		expect(ok("param get NAV_DLL_ACT").action).toEqual({ kind: "param_get", name: "NAV_DLL_ACT" });
 		expect(wire("param refresh")).toEqual({ type: "param_refresh", id: "ID" });
 		expect(err("param set A_VERY_LONG_PARAM_NAME 1")).toMatch(/not a parameter name/);
-		expect(err("param frob")).toMatch(/param set/);
+		expect(ok("param frob").action).toEqual({ kind: "param_get", name: "FROB" });   // the short form reads it
+		expect(err("param")).toMatch(/param which/);
 	});
 
 	it("stream by name or id", () => {
@@ -80,8 +82,9 @@ describe("console command line: verbs to messages", () => {
 
 	it("pack, mission", () => {
 		expect(wire("pack 41 off")).toEqual({ type: "command", id: "ID", name: "pack", args: { node: 41, action: "off" } });
-		expect(err("pack 2 on")).toMatch(/40\.\.51/);
-		expect(err("pack 41 toggle")).toMatch(/on, off or clear/);
+		expect(wire("pack 2 on")?.args).toEqual({ node: 41, action: "on" });   // unit 2 is node 41
+		expect(err("pack 13 on")).toMatch(/unit 1\.\.12 or node 40\.\.51/);
+		expect(err("pack 41 toggle")).toMatch(/not a pack command: on, off, clear, status/);
 		expect(wire("mission pull")).toEqual({ type: "mission_pull", id: "ID" });
 		expect(wire("mission set 3")).toEqual({ type: "mission_set_current", id: "ID", seq: 3 });
 	});
@@ -186,9 +189,9 @@ describe("tracking and descriptions", () => {
 describe("tab completion", () => {
 	it("completes verbs, sub-verbs and param names", () => {
 		expect(complete("ar").text).toBe("arm ");
-		expect(complete("m").options).toEqual(["mode", "mppt", "mission"]);
+		expect(complete("m").options).toEqual(["mppts", "mppt", "mode", "mission"]);
 		expect(complete("param s").text).toBe("param set ");
-		const names = ["FW_AIRSPD_MAX", "FW_AIRSPD_MIN", "FW_AIRSPD_TRIM", "NAV_DLL_ACT"];
+		const names = { params: Object.fromEntries(["FW_AIRSPD_MAX", "FW_AIRSPD_MIN", "FW_AIRSPD_TRIM", "NAV_DLL_ACT"].map((n) => [n, { value: 1, ptype: 9 }])) };
 		const c = complete("param set fw_airspd", names);
 		expect(c.options).toEqual(["FW_AIRSPD_MAX", "FW_AIRSPD_MIN", "FW_AIRSPD_TRIM"]);
 		expect(c.text).toBe("param set FW_AIRSPD_");

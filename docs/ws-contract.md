@@ -147,7 +147,10 @@ model that makes it. The console marks PX4's battery (`voltage`, `current`,
 follow the feed only while `feed.fields` names them: when the run ends the 3D
 view returns to the real time and full day. Every frame carries
 **`mpptNodes`** (`MPPT_NODES_FRAME_KEY`), the MPPT node in each slot gs was told
-about (`--mppts`); a slot not listed shows nothing.
+about (`--mppts`); a slot not listed shows nothing. Every frame also carries **`packNodes`**
+(`PACK_NODES_FRAME_KEY`), the pack CAN node ids gs was told the aircraft flies on
+(`--packs`), or `null` when none were: the console's `packs` means these, and
+`mppt a` is the first entry of `mpptNodes`.
 
 **Link health is attributed per source.** Only MAVLink speaks for the vehicle:
 once any MAVLink vehicle has been seen, only MAVLink freshness sets
@@ -1197,3 +1200,19 @@ most 64 KiB. A save is an event-log line. Every console is sent a fresh
 `scripts` (no `id`) after a save. The console runs a script itself, one line
 at a time, each line waiting for its `final` (or its `wait`) before the next;
 it stops on the first `ok: false`, and on losing command.
+
+### Names, short forms and confirmations (console only; nothing new on the wire)
+`mppt a` is the first node of `mpptNodes`, `pack 5` is unit 5 (CAN node 44),
+`mppts` / `packs` are every declared one (`packNodes`); node ids still work. A
+line that names several devices goes out as one `command` per device, each
+waiting for its `final`. `mppt a on` is the console's sequence, not gs's: when
+`cmd_log` shows no confirmed `vout_set` for that MPPT since its last confirmed
+output off, it first sends `vout_set` = the board's `UAVCAN_MPPT_VMAX` (from
+the parameter table; nothing is sent when it was not read), then `output` 1;
+an output DENIED although a limit was thought held sends the limit once and
+tries again. gs's gates apply to each step as usual (a `vout_set` while armed
+is refused). A confirmation is either Enter on an empty prompt (an MPPT
+setting, a pack off while another stays on the bus, a stick mode or disarm on
+the ground) or its word typed (arm, force, a motor test, a pack off that may
+leave the bus without one, a raw command, disarm or a stick mode while it may
+be flying); typing another command instead cancels it and runs that one.

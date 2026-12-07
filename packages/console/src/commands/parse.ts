@@ -7,8 +7,11 @@ import type { PlannedFault } from "@/ops/ops";
 import { parseDuration, parseScript, parseSlash } from "@/ops/faultScript";
 import {
 	ACTUATOR_FUNC_MOTOR1, ACTUATOR_FUNC_SERVO1, ACTUATOR_TEST_MAX_S, ACTUATOR_TEST_SLOTS, CALIBRATIONS, COMMANDS, FORCE_ARM_MAGIC, MAV_CMD_NAMES, MESSAGE_IDS,
-	MODE_WORDS, MOTOR_TEST_CONFIRM, MPPT_FIELDS, MPPT_UNITS, STICK_MODES, type Px4Mode,
+	MODE_WORDS, MOTOR_TEST_CONFIRM, MPPT_ALGORITHMS, MPPT_FIELDS, MPPT_UNITS, STICK_MODES, type Px4Mode,
 } from "@/link/protocol.gen";
+import {
+	CHARGE_WORDS, MODE_CHOICES, MPPT_MODES, MPPT_VERBS, PACK_VERBS, mpptVmax, packLabel, resolveMppts, resolvePacks, type Device,
+} from "@/commands/words";
 
 /** A mode by any of its names: "loiter", "HOLD", "AUTO.LOITER", "auto.rtl". */
 export function px4Mode(word: string): Px4Mode | null {
@@ -27,7 +30,9 @@ export function mavCmdLabel(n: number): string {
 }
 
 export type Action =
-	| { kind: "command"; name: CommandName; args: Record<string, unknown> }
+	| { kind: "command"; name: CommandName; args: Record<string, unknown>; target?: string }
+	| { kind: "batch"; title: string; items: BatchItem[] }
+	| { kind: "status"; what: "all" | "mppts" | "packs"; nodes?: number[] }
 	| { kind: "raw"; command: number; params: number[] }
 	| { kind: "param_set"; name: string; value: number; ptype?: number }
 	| { kind: "param_get"; name: string }
@@ -43,9 +48,24 @@ export type Action =
 	| { kind: "wait_alt"; op: ">" | "<"; m: number; timeoutS: number }
 	| { kind: "wait"; s: number };
 
-/** A command that must be confirmed by typing `word` before it is sent. */
+export type CommandAction = Extract<Action, { kind: "command" }>;
+
+/** One device's part of a command that names several (`mppts on`, `packs off`), or an MPPT's `on`. */
+export interface BatchItem {
+	/** "MPPT A (node 124)". */
+	label: string;
+	action: CommandAction;
+	/** An MPPT output on: PX4 takes it only after a confirmed vout_set, so the console sends the board's
+	 *  UAVCAN_MPPT_VMAX first when PX4 needs it (batch.ts). */
+	mpptOn?: true;
+}
+
+/** A command that must be confirmed before it is sent. `enter`: Enter on an empty prompt (or the word) sends it;
+ *  `word`: only the word typed exactly (arming, a motor test, the bus losing its last pack, a raw command, the
+ *  motor stopped or the sticks handed over while it may be flying). */
 export interface Confirm {
 	word: string;
+	level: "enter" | "word";
 	/** One line: what is about to happen. */
 	title: string;
 	/** Why it needs a person. */
@@ -64,6 +84,13 @@ export interface ParseContext {
 	inScript?: boolean;
 	/** Id for a live fault (tests pass a fixed one). */
 	newFaultId?: () => string;
+	/** The MPPT node per slot gs was told (frame `mpptNodes`): `mppt a` is the first. */
+	mppts?: number[] | null;
+	/** The pack nodes gs was told the aircraft flies on (frame `packNodes`): `packs`. */
+	packs?: number[] | null;
+	/** Packs whose BMS last said it is on with its discharge switch closed (powering the bus), by node; null:
+	 *  not known. A pack off that leaves none of these on the bus needs its word typed. */
+	packsOn?: number[] | null;
 }
 
 export type Parsed =
@@ -71,27 +98,31 @@ export type Parsed =
 	| { ok: false; text: string; error: string };
 
 /** Every verb, for Tab and `help`. */
-export const VERBS: { verb: string; usage: string; what: string; scriptOnly?: true }[] = [
-	{ verb: "arm", usage: "arm [force]", what: "arm the motor (confirm: ARM; force: FORCE)" },
-	{ verb: "disarm", usage: "disarm [force]", what: "disarm (confirm while armed: DISARM; force: FORCE)" },
-	{ verb: "mode", usage: "mode <hold|loiter|mission|rtl|land|takeoff|posctl|altctl|manual|stabilized|acro|offboard>", what: "set the flight mode (manual, altctl, posctl, acro, stabilized: confirm with the mode's name)" },
-	{ verb: "takeoff", usage: "takeoff <alt m AMSL>", what: "auto takeoff to an altitude, metres above mean sea level (not above home)" },
-	{ verb: "land", usage: "land", what: "auto land" },
-	{ verb: "rtl", usage: "rtl", what: "return to launch" },
-	{ verb: "hold", usage: "hold", what: "loiter where it is" },
-	{ verb: "goto", usage: "goto <lat> <lon> [alt m AMSL]", what: "fly to a point and loiter (reposition)" },
-	{ verb: "param", usage: "param set <NAME> <value> | param get <NAME> | param refresh", what: "write, read or re-read parameters" },
-	{ verb: "stream", usage: "stream <MSG name or id> <hz>", what: "set a message's rate (0 stops it)" },
-	{ verb: "pack", usage: "pack <node 40..51> on|off|clear", what: "switch a battery pack (off: confirm OFF)" },
-	{ verb: "mppt", usage: "mppt <node> output on|off | mppt <node> vout_set|cvt_set <V> | mppt <node> dcdc_en 0|1 | mppt <node> algorithm 0|2|3", what: "set a solar MPPT through PX4 (output off: confirm OFF; a setpoint: confirm SET)" },
-	{ verb: "calibrate", usage: "calibrate gyro|mag|accel|level|airspeed | calibrate cancel", what: "run one of PX4's sensor calibrations (disarmed only)" },
-	{ verb: "actuator", usage: "actuator motor|servo <n> <value> [seconds]", what: "hold one output at a value for up to 3 s (disarmed only; a motor: confirm PROPOFF)" },
-	{ verb: "mission", usage: "mission pull | mission set <n>", what: "read the mission, or jump to item n" },
-	{ verb: "fault", usage: "fault <fault> | fault clear | fault stop", what: "practice: break something now, e.g. fault gps loss 30s expect LOITER within 20s" },
-	{ verb: "cmd", usage: "cmd <MAV_CMD#> [p1..p7]", what: "a raw COMMAND_LONG (confirm: SEND; gs must allow it)" },
-	{ verb: "run", usage: "run <script.cmd>", what: "run a script from gs's scripts folder" },
-	{ verb: "help", usage: "help [verb]", what: "this list" },
-	{ verb: "wait", usage: "wait mode <MODE> [dur] | wait alt>m [dur] | wait <dur>", what: "scripts only: wait for a mode, an altitude or a time", scriptOnly: true },
+export type VerbGroup = "packs" | "MPPTs" | "flight" | "setup";
+export const VERBS: { verb: string; usage: string; what: string; group: VerbGroup; scriptOnly?: true }[] = [
+	{ verb: "packs", usage: "packs [on|off|clear]", group: "packs", what: "every pack gs was told about (--packs); alone: their state" },
+	{ verb: "pack", usage: "pack <4|5|…> on|off|clear|status", group: "packs", what: "one pack by its unit number (or node id 40..51)" },
+	{ verb: "mppts", usage: "mppts [on|off|mode|limit|charge]", group: "MPPTs", what: "every MPPT gs was told about (--mppts); alone: their state" },
+	{ verb: "mppt", usage: "mppt <a|b|…> on|off|mode|limit|charge|status", group: "MPPTs", what: "one MPPT by its slot letter (or DroneCAN node id)" },
+	{ verb: "status", usage: "status", group: "setup", what: "one line per pack and MPPT, from what gs has" },
+	{ verb: "arm", usage: "arm [force]", group: "flight", what: "arm the motor (type ARM; force: FORCE)" },
+	{ verb: "disarm", usage: "disarm [force]", group: "flight", what: "disarm (Enter on the ground; DISARM typed if it may be flying)" },
+	{ verb: "mode", usage: "mode mission|loiter|rtl|land|manual|assisted|…", group: "flight", what: "set the flight mode (a stick mode: Enter on the ground, its name typed if it may be flying)" },
+	{ verb: "takeoff", group: "flight", usage: "takeoff <alt m AMSL>", what: "auto takeoff to an altitude, metres above mean sea level (not above home)" },
+	{ verb: "land", group: "flight", usage: "land", what: "auto land" },
+	{ verb: "rtl", group: "flight", usage: "rtl", what: "return to launch" },
+	{ verb: "hold", group: "flight", usage: "hold", what: "loiter where it is" },
+	{ verb: "goto", group: "flight", usage: "goto <lat> <lon> [alt m AMSL]", what: "fly to a point and loiter (reposition)" },
+	{ verb: "param", group: "setup", usage: "param <NAME> [value] | param refresh", what: "read a parameter, or write it with a value; refresh re-reads the table" },
+	{ verb: "stream", group: "setup", usage: "stream <MSG name or id> <hz>", what: "set a message's rate (0 stops it)" },
+	{ verb: "calibrate", group: "setup", usage: "calibrate gyro|mag|accel|level|airspeed | calibrate cancel", what: "run one of PX4's sensor calibrations (disarmed only)" },
+	{ verb: "actuator", group: "setup", usage: "actuator motor|servo <n> <value> [seconds]", what: "hold one output at a value for up to 3 s (disarmed only; a motor: confirm PROPOFF)" },
+	{ verb: "mission", group: "flight", usage: "mission pull | mission set <n>", what: "read the mission, or jump to item n" },
+	{ verb: "fault", group: "setup", usage: "fault <fault> | fault clear | fault stop", what: "practice: break something now, e.g. fault gps loss 30s expect LOITER within 20s" },
+	{ verb: "cmd", group: "setup", usage: "cmd <MAV_CMD#> [p1..p7]", what: "a raw COMMAND_LONG (confirm: SEND; gs must allow it)" },
+	{ verb: "run", group: "setup", usage: "run <script.cmd>", what: "run a script from gs's scripts folder" },
+	{ verb: "help", group: "setup", usage: "help [verb]", what: "this list" },
+	{ verb: "wait", group: "setup", usage: "wait mode <MODE> [dur] | wait alt>m [dur] | wait <dur>", what: "scripts only: wait for a mode, an altitude or a time", scriptOnly: true },
 ];
 
 const DEFAULT_WAIT_MODE_S = 60;
@@ -108,8 +139,12 @@ function num(word: string | undefined, what: string): number {
 	return n;
 }
 
-function noMore(w: string[], usage: string) {
-	if (w.length) bad(`did not understand "${w.join(" ")}" (usage: ${usage})`);
+function noMore(w: string[], after: string) {
+	if (w.length) bad(`did not understand "${w.join(" ")}": nothing goes after ${after}`);
+}
+
+function need<T>(r: T | string): T {
+	return typeof r === "string" ? bad(r) : r;
 }
 
 function isAirborne(ctx: ParseContext): boolean {
@@ -135,9 +170,9 @@ function parseAction(w: string[], ctx: ParseContext): Action {
 			return { kind: "command", name: verb, args: { force } };
 		}
 		case "mode": {
-			const word = w.shift() ?? bad("mode what? e.g. mode loiter");
-			const m = px4Mode(word) ?? bad(`"${word}" is not a PX4 mode (hold, loiter, mission, rtl, land, takeoff, posctl, altctl, manual, stabilized, acro, offboard)`);
-			noMore(w, "mode <name>");
+			const word = w.shift() ?? bad(`mode what? ${MODE_CHOICES.map((c) => c.word).join(", ")}`);
+			const m = px4Mode(word) ?? bad(`"${word}" is not a PX4 mode (${MODE_CHOICES.map((c) => c.word).join(", ")})`);
+			noMore(w, `mode ${word}`);
 			return { kind: "command", name: "set_mode", args: { main: m.main, sub: m.sub } };
 		}
 		case "takeoff": {
@@ -163,9 +198,14 @@ function parseAction(w: string[], ctx: ParseContext): Action {
 			return { kind: "command", name: "reposition", args: { lat, lon, alt } };
 		}
 		case "param": {
-			const sub = (w.shift() ?? "").toLowerCase();
+			let sub = (w.shift() ?? "").toLowerCase();
 			if (sub === "refresh") { noMore(w, "param refresh"); return { kind: "param_refresh" }; }
-			if (sub !== "set" && sub !== "get") return bad("param set <NAME> <value>, param get <NAME> or param refresh");
+			if (sub !== "set" && sub !== "get") {
+				// The short forms: `param NAME` reads it, `param NAME value` writes it.
+				if (!sub) bad("param which? a name like FW_AIRSPD_TRIM, or param refresh");
+				w.unshift(sub);
+				sub = w.length > 1 ? "set" : "get";
+			}
 			const raw = w.shift() ?? bad(`param ${sub} which? a name like FW_AIRSPD_TRIM`);
 			if (!PARAM_NAME.test(raw)) bad(`"${raw}" is not a parameter name (letters, digits and _, at most 16)`);
 			const name = raw.toUpperCase();
@@ -187,23 +227,23 @@ function parseAction(w: string[], ctx: ParseContext): Action {
 			noMore(w, "stream <MSG> <hz>");
 			return { kind: "command", name: "set_message_interval", args: { msgId, hz } };
 		}
-		case "pack": {
-			const node = num(w.shift(), "pack node id (40..51)");
-			if (!Number.isInteger(node) || node < 40 || node > 51) bad(`pack node is the CAN node id, 40..51 (got ${node})`);
-			const action = (w.shift() ?? "").toLowerCase();
-			if (action !== "on" && action !== "off" && action !== "clear") bad("pack <node> on, off or clear");
-			noMore(w, "pack <node> on|off|clear");
-			return { kind: "command", name: "pack", args: { node, action } };
+		case "pack":
+		case "packs": {
+			const devs = need(verb === "packs" ? resolvePacks("all", ctx.packs)
+				: resolvePacks(w.shift() ?? bad(`pack which? ${packHint(ctx)}`), ctx.packs));
+			return packAction(devs, w, verb);
 		}
-		case "mppt": {
-			const node = num(w.shift(), "mppt node id");
-			if (!Number.isInteger(node) || node < 1 || node > 127) bad(`mppt node is the DroneCAN node id, 1..127 (got ${node})`);
-			const field = (w.shift() ?? "").toLowerCase();
-			if (!Object.hasOwn(MPPT_FIELDS, field)) bad(`mppt <node> ${Object.keys(MPPT_FIELDS).join("|")} <value>`);
-			const raw = (w.shift() ?? "").toLowerCase();
-			const value = field === "output" && (raw === "on" || raw === "off") ? (raw === "on" ? 1 : 0) : num(raw || undefined, `mppt ${field} value`);
-			noMore(w, `mppt <node> ${field} <value>`);
-			return { kind: "command", name: "mppt", args: { node, field, value } };
+		case "mppt":
+		case "mppts": {
+			const devs = need(verb === "mppts" ? resolveMppts("all", ctx.mppts)
+				: resolveMppts(w.shift() ?? bad(`mppt which? ${mpptHint(ctx)}`), ctx.mppts));
+			return mpptAction(devs, w, ctx, verb);
+		}
+		case "status": {
+			const what = (w.shift() ?? "all").toLowerCase();
+			if (what !== "all" && what !== "mppts" && what !== "packs") bad(`status, status mppts or status packs (not "${what}")`);
+			noMore(w, `status ${what}`);
+			return { kind: "status", what: what as "all" | "mppts" | "packs" };
 		}
 		case "calibrate": {
 			const what = (w.shift() ?? "").toLowerCase();
@@ -265,6 +305,92 @@ function parseAction(w: string[], ctx: ParseContext): Action {
 	}
 }
 
+function packHint(ctx: ParseContext): string {
+	return ctx.packs?.length ? `${ctx.packs.map((n) => n - 39).join(", ")} (its unit number), or packs for all` : "its unit number, e.g. pack 4";
+}
+
+function mpptHint(ctx: ParseContext): string {
+	return ctx.mppts?.length ? `${ctx.mppts.map((_, i) => "abcd"[i]).join(", ")}, or mppts for all` : "its node id (gs was told no MPPTs: --mppts)";
+}
+
+/** One command per device: the command itself for one, a batch for several. */
+function perDevice(devs: Device[], title: string, make: (d: Device) => CommandAction): Action {
+	if (devs.length === 1) return make(devs[0]);
+	return { kind: "batch", title, items: devs.map((d) => ({ label: d.label, action: make(d) })) };
+}
+
+const devicesTitle = (devs: Device[]) => devs.map((d) => d.label).join(" and ");
+
+function packAction(devs: Device[], w: string[], verb: string): Action {
+	const sub = (w.shift() ?? "status").toLowerCase();
+	const said = `${verb}${verb === "pack" ? ` ${devs[0] ? devs[0].node - 39 : ""}` : ""} ${sub}`;
+	if (sub === "status") { noMore(w, said); return { kind: "status", what: "packs", nodes: devs.map((d) => d.node) }; }
+	if (!PACK_VERBS.some((v) => v.word === sub)) bad(`"${sub}" is not a pack command: ${PACK_VERBS.map((v) => v.word).join(", ")}`);
+	noMore(w, said);
+	return perDevice(devs, `${devicesTitle(devs)} ${sub}`, (d) => ({ kind: "command", name: "pack", args: { node: d.node, action: sub }, target: packLabel(d.node) }));
+}
+
+function mpptAction(devs: Device[], w: string[], ctx: ParseContext, verb: string): Action {
+	const sub = (w.shift() ?? "status").toLowerCase();
+	const said = (s: string) => `${verb === "mppts" ? "mppts" : "mppt …"} ${s}`;
+	const one = (field: string, value: number) => (d: Device): CommandAction => {
+		const named = d.label !== `MPPT node ${d.node}`;
+		return { kind: "command", name: "mppt", args: { node: d.node, field, value }, ...(named ? { target: d.label } : {}) };
+	};
+	const volts = (field: string, word: string | undefined) => {
+		const v = num(word, `${field === "vout_set" ? "limit" : field} (V)`);
+		if (!(v > 0)) bad(`a voltage is above 0 (got ${v})`);
+		const vmax = mpptVmax(ctx.params);
+		if (vmax !== null && v > vmax) bad(`${v} V is above UAVCAN_MPPT_VMAX (${vmax} V): PX4 refuses it. At most ${vmax}`);
+		return v;
+	};
+	const title = (what: string) => `${devicesTitle(devs)} ${what}`;
+	switch (sub) {
+		case "status":
+			noMore(w, said("status"));
+			return { kind: "status", what: "mppts", nodes: devs.map((d) => d.node) };
+		case "on":
+			noMore(w, said("on"));
+			return { kind: "batch", title: title("on"), items: devs.map((d) => ({ label: d.label, action: one("output", 1)(d), mpptOn: true })) };
+		case "off":
+			noMore(w, said("off"));
+			return perDevice(devs, title("output off"), one("output", 0));
+		case "mode": {
+			const word = (w.shift() ?? bad(`mode what? ${Object.keys(MPPT_MODES).join(", ")}`)).toLowerCase();
+			const m = Object.hasOwn(MPPT_MODES, word) ? MPPT_MODES[word].value
+				: /^\d+$/.test(word) && Object.hasOwn(MPPT_ALGORITHMS, Number(word)) ? Number(word)
+				: bad(`"${word}" is not an MPPT mode: ${Object.entries(MPPT_MODES).map(([k, v]) => `${k} (${v.value})`).join(", ")}`);
+			noMore(w, said(`mode ${word}`));
+			return perDevice(devs, title(`mode ${word}`), one("algorithm", m));
+		}
+		case "limit": {
+			const v = volts("vout_set", w.shift());
+			noMore(w, said(`limit ${v}`));
+			return perDevice(devs, title(`limit ${v} V`), one("vout_set", v));
+		}
+		case "charge": {
+			const word = (w.shift() ?? bad(`charge when? ${Object.keys(CHARGE_WORDS).join(" or ")}`)).toLowerCase();
+			const c = Object.hasOwn(CHARGE_WORDS, word) ? CHARGE_WORDS[word].value
+				: word === "1" || word === "0" ? Number(word)
+				: bad(`"${word}" is not when to charge: always (dcdc_en 1) or armed (dcdc_en 0)`);
+			noMore(w, said(`charge ${word}`));
+			return perDevice(devs, title(`charge ${word}`), one("dcdc_en", c));
+		}
+	}
+	if (!Object.hasOwn(MPPT_FIELDS, sub)) {
+		bad(`"${sub}" is not an MPPT command: ${MPPT_VERBS.filter((v) => !v.long).map((v) => v.word).join(", ")}`);
+	}
+	const raw = (w.shift() ?? "").toLowerCase();
+	let value: number;
+	if (sub === "vout_set" || sub === "cvt_set") value = volts(sub, raw || undefined);
+	else if (sub === "output" && (raw === "on" || raw === "off")) value = raw === "on" ? 1 : 0;
+	else value = num(raw || undefined, `mppt ${sub} value`);
+	if ((sub === "output" || sub === "dcdc_en") && value !== 0 && value !== 1) bad(`${sub} is 1 or 0 (got ${value})`);
+	if (sub === "algorithm" && !Object.hasOwn(MPPT_ALGORITHMS, value)) bad(`algorithm is ${Object.keys(MPPT_ALGORITHMS).join(", ")} (got ${value})`);
+	noMore(w, said(`${sub} ${raw}`));
+	return perDevice(devs, title(`${sub} ${value}`), one(sub, value));
+}
+
 function parseFault(w: string[], ctx: ParseContext): Action {
 	const rest = w.join(" ").trim();
 	if (!rest) bad("fault what? e.g. fault gust 8 m/s from 270 hold 30s");
@@ -315,52 +441,93 @@ export function isConfirmWord(text: string): boolean {
 	return CONFIRM_WORDS.has(text.trim());
 }
 
-/** What a dangerous action needs typed before it goes, or null. Decided against the vehicle's state NOW. */
+const typed = (word: string, title: string, why: string): Confirm => ({ word, level: "word", title, why });
+const enter = (word: string, title: string, why: string): Confirm => ({ word, level: "enter", title, why });
+
+/** Would switching these packs off leave the bus with no pack on it? Unknown counts as yes. */
+function cutsBus(off: number[], ctx: ParseContext): boolean {
+	if (!ctx.packsOn) return true;
+	return !ctx.packsOn.some((n) => !off.includes(n));
+}
+
+/** What a dangerous action needs before it goes, or null. Decided against the vehicle's state NOW. */
 export function dangerOf(action: Action, ctx: ParseContext): Confirm | null {
+	if (action.kind === "batch") return batchDanger(action, ctx);
+	return commandDanger(action, ctx, null);
+}
+
+function commandDanger(action: Action, ctx: ParseContext, packsOff: number[] | null): Confirm | null {
 	if (action.kind === "raw") {
-		return { word: "SEND", title: `cmd ${action.command}: ${mavCmdLabel(action.command)} ${paramsText(action.params)}`,
-			why: "A raw command skips every check this console makes." };
+		return typed("SEND", `cmd ${action.command}: ${mavCmdLabel(action.command)} ${paramsText(action.params)}`,
+			"A raw command skips every check this console makes.");
 	}
 	if (action.kind !== "command") return null;
 	const a = action.args;
 	switch (action.name) {
 		case "arm":
 			return a.force
-				? { word: "FORCE", title: "arm force", why: "Arms with PX4's preflight checks skipped, and spins the prop." }
-				: { word: "ARM", title: "arm", why: "Arming spins the prop." };
-		case "disarm":
-			if (a.force) return { word: "FORCE", title: `disarm force${isAirborne(ctx) ? " · the aircraft may be airborne" : ""}`, why: "Stops the motor whatever PX4's checks say, in flight too." };
+				? typed("FORCE", "arm force", "Arms with PX4's preflight checks skipped, and spins the prop.")
+				: typed("ARM", "arm", "Arming spins the prop.");
+		case "disarm": {
+			const flying = isAirborne(ctx);
+			if (a.force) return typed("FORCE", `disarm force${flying ? " · the aircraft may be airborne" : ""}`, "Stops the motor whatever PX4's checks say, in flight too.");
 			// Armed always asks: a fixed-wing can report "on the ground" in the air (a false landing), so the
-			// landed state only changes the title, never whether a person confirms. Armed unknown (no telemetry)
-			// asks too: only a frame that says disarmed skips the word.
-			if (ctx.armed !== false) return { word: "DISARM", title: `disarm${isAirborne(ctx) ? " · the aircraft may be airborne" : ""}`, why: "Disarming stops the motor, in the air too." };
-			return null;
+			// landed state only changes how (the word, when it may be flying), never whether a person confirms.
+			// Armed unknown (no telemetry) asks too: only a frame that says disarmed skips it.
+			if (ctx.armed === false) return null;
+			return flying
+				? typed("DISARM", "disarm · the aircraft may be airborne", "Disarming stops the motor, in the air too.")
+				: enter("DISARM", "disarm", "Disarming stops the motor.");
+		}
 		case "set_mode": {
 			const main = Number(a.main);
 			if (!Object.hasOwn(STICK_MODES, main)) return null;
 			const word = STICK_MODES[main];
-			return { word, title: `mode ${word.toLowerCase()}`, why: "The RC sticks fly it: is someone holding them?" };
+			const why = "The RC sticks fly it: is someone holding them?";
+			return isAirborne(ctx) ? typed(word, `mode ${word.toLowerCase()} · the aircraft may be airborne`, why) : enter(word, `mode ${word.toLowerCase()}`, why);
 		}
-		case "pack":
-			return a.action === "off" ? { word: "OFF", title: `pack ${a.node} off`, why: "Switching a pack off removes its power from the bus." } : null;
-		case "mppt":
+		case "pack": {
+			if (a.action !== "off") return null;
+			const who = action.target ?? `pack node ${a.node}`;
+			const off = packsOff ?? [Number(a.node)];
+			return cutsBus(off, ctx)
+				? typed("OFF", `${who} off · no other pack is known to be on the bus`, "Switching it off can leave the bus with no battery.")
+				: enter("OFF", `${who} off`, "Switching a pack off removes its power from the bus.");
+		}
+		case "mppt": {
+			const who = action.target ?? `MPPT ${a.node}`;
 			if (a.field === "output") {
-				return a.value === 0 ? { word: "OFF", title: `MPPT ${a.node} output off`, why: "Switching an MPPT's output off removes its charge from the bus." } : null;
+				return a.value === 0 ? enter("OFF", `${who} output off`, "Its charge leaves the bus.") : null;
 			}
-			return { word: "SET", title: `MPPT ${a.node} ${a.field} = ${a.value}${MPPT_UNITS[String(a.field)] ? ` ${MPPT_UNITS[String(a.field)]}` : ""}`,
-				why: "The MPPT does not report its setpoint, so this cannot be shown against the value it holds now; PX4 refuses what is out of range." };
+			const unit = MPPT_UNITS[String(a.field)];
+			return enter("SET", `${who} ${a.field} = ${a.value}${unit ? ` ${unit}` : ""}`,
+				"The MPPT does not report its setpoint, so this cannot be shown against the value it holds now; PX4 refuses what is out of range.");
+		}
 		case "actuator_test":
 			return a.kind === "motor"
-				? { word: MOTOR_TEST_CONFIRM, title: `motor ${a.n} at ${a.value} for ${a.seconds} s`, why: "The motor spins. Is the propeller OFF?" }
+				? typed(MOTOR_TEST_CONFIRM, `motor ${a.n} at ${a.value} for ${a.seconds} s`, "The motor spins. Is the propeller OFF?")
 				: null;
 		default:
 			return null;
 	}
 }
 
+function batchDanger(b: Extract<Action, { kind: "batch" }>, ctx: ParseContext): Confirm | null {
+	const packsOff = b.items.filter((i) => i.action.name === "pack" && i.action.args.action === "off").map((i) => Number(i.action.args.node));
+	const cs = b.items.map((i) => commandDanger(i.action, ctx, packsOff)).filter((c): c is Confirm => c !== null);
+	if (cs.length === 0) return null;
+	const strict = cs.find((c) => c.level === "word");
+	const lead = strict ?? cs[0];
+	const cut = strict && strict.word === "OFF" && packsOff.length > 0;
+	return { word: lead.word, level: strict ? "word" : "enter",
+		title: `${b.title}${cut ? " · no pack is known to stay on the bus" : ""}`,
+		why: [...new Set(cs.map((c) => c.why))].join(" ") };
+}
+
 /** Parse one typed line. A leading `?` is a dry run: parsed and shown, never sent. */
 export function parseCommand(input: string, ctx: ParseContext = {}): Parsed {
-	let text = input.trim();
+	// A stray control or zero-width character (a paste, a dead key) is not part of a word.
+	let text = input.replace(/[\u0000-\u001f\u007f\u00a0]/g, " ").replace(/[\u200b-\u200f\u2060\ufeff]/g, "").trim();
 	let dry = false;
 	if (text.startsWith("?")) { dry = true; text = text.slice(1).trim(); }
 	const words = text.split(/\s+/).filter(Boolean);
@@ -388,7 +555,7 @@ export function toWire(action: Action, id: string, via?: string | null): ({ type
 		case "mission_set": return { type: "mission_set_current", id, seq: action.seq };
 		case "fault": return { type: "fault_inject", id, fault: action.fault };
 		case "practice_stop": return { type: "practice_stop", id };
-		default: return null;
+		default: return null;   // batch: each item goes out as its own command (batch.ts); status: local
 	}
 }
 
@@ -448,47 +615,61 @@ export function describeAction(action: Action): string {
 		case "wait_mode": return `wait until the mode is ${action.mode}, at most ${action.timeoutS}s`;
 		case "wait_alt": return `wait until the altitude above home is ${action.op} ${action.m} m, at most ${action.timeoutS}s`;
 		case "wait": return `wait ${action.s}s`;
+		case "batch": return action.items.map((i) => `${i.label}: ${i.mpptOn
+			? `${describeAction(i.action)}, after a vout_set of UAVCAN_MPPT_VMAX when PX4 needs one`
+			: describeAction(i.action)}`).join("; ");
+		case "status": return "one line per device from what gs has (nothing sent)";
 	}
 }
 
-/** `help` / `help <verb>` as lines. */
+/** `help`'s table: the short forms, grouped. Every `example` parses (consoleParse.test.ts), so help cannot
+ *  name a form the parser does not take. */
+export const HELP_ROWS: { group: VerbGroup; form: string; what: string; example: string }[] = [
+	{ group: "packs", form: "packs", what: "one line per pack: on/off, cells, faults", example: "packs" },
+	{ group: "packs", form: "packs on | packs off", what: "every pack gs was told about (--packs)", example: "packs on" },
+	{ group: "packs", form: "pack 5 on | off | clear", what: "one pack, by its unit number (node 44 works too)", example: "pack 5 off" },
+	{ group: "MPPTs", form: "mppts", what: "one line per MPPT: power in and out, what was last set", example: "mppts" },
+	{ group: "MPPTs", form: "mppts on | mppts off", what: "every MPPT gs was told about (--mppts)", example: "mppts off" },
+	{ group: "MPPTs", form: "mppt a on", what: "output on; sends the limit (UAVCAN_MPPT_VMAX) first when PX4 needs it", example: "mppt a on" },
+	{ group: "MPPTs", form: "mppt a off", what: "output off", example: "mppt b off" },
+	{ group: "MPPTs", form: "mppt a mode track | cv | po", what: "algorithm: adaptive (3), constant voltage (2), perturb and observe (0)", example: "mppt a mode track" },
+	{ group: "MPPTs", form: "mppt a limit 25.2", what: "output voltage cap (vout_set), at most UAVCAN_MPPT_VMAX", example: "mppt a limit 25.2" },
+	{ group: "MPPTs", form: "mppt a charge always | armed", what: "charge while disarmed too, or only armed (dcdc_en 1/0)", example: "mppt a charge always" },
+	{ group: "flight", form: "arm | disarm", what: "arm asks for ARM typed", example: "arm" },
+	{ group: "flight", form: "mode mission | loiter | rtl | land", what: "auto modes", example: "mode loiter" },
+	{ group: "flight", form: "mode manual | assisted", what: "stick modes: someone must hold the sticks", example: "mode assisted" },
+	{ group: "flight", form: "takeoff 120 | land | rtl | hold", what: "takeoff to metres above sea level", example: "takeoff 120" },
+	{ group: "flight", form: "goto <lat> <lon> [alt]", what: "fly there and loiter", example: "goto 34.1 -117.2 150" },
+	{ group: "flight", form: "mission pull | mission set 3", what: "read the plan, or jump to an item", example: "mission set 3" },
+	{ group: "setup", form: "status", what: "one line per pack and MPPT", example: "status" },
+	{ group: "setup", form: "param NAME | param NAME 12", what: "read a parameter, or write it", example: "param FW_AIRSPD_TRIM 12" },
+	{ group: "setup", form: "param refresh", what: "re-read the whole table", example: "param refresh" },
+	{ group: "setup", form: "calibrate gyro | mag | accel | level | airspeed", what: "PX4's calibrations (disarmed)", example: "calibrate gyro" },
+	{ group: "setup", form: "actuator servo 1 0.5", what: "hold one output for up to 3 s (a motor asks PROPOFF)", example: "actuator servo 1 0.5" },
+	{ group: "setup", form: "stream VFR_HUD 10", what: "a message's rate (0 stops it)", example: "stream VFR_HUD 10" },
+	{ group: "setup", form: "run preflight", what: "run a script from gs's scripts folder", example: "run preflight" },
+	{ group: "setup", form: "? <command>", what: "dry run: show what would be sent, send nothing", example: "? mppt a on" },
+];
+
+const HELP_GROUPS: VerbGroup[] = ["packs", "MPPTs", "flight", "setup"];
+
+/** `help` / `help <verb or group>` as lines: a table, grouped. */
 export function helpLines(topic?: string): string[] {
+	// The log collapses runs of spaces, so the columns are a dash, not padding.
+	const row = (r: { form: string; what: string }) => `${r.form}  —  ${r.what}`;
 	if (topic) {
-		const v = VERBS.find((x) => x.verb === topic);
-		return v ? [`${v.usage}  —  ${v.what}`] : [`no verb "${topic}"; help lists them`];
+		const t = topic.toLowerCase();
+		const group = HELP_GROUPS.find((g) => g.toLowerCase() === t);
+		const rows = HELP_ROWS.filter((r) => (group ? r.group === group : r.form.split(/\s+/)[0] === t || r.form.split(/\s+/)[0] === `${t}s`));
+		const v = VERBS.find((x) => x.verb === t);
+		if (!rows.length && !v) return [`no verb "${topic}": try help, or one of ${HELP_GROUPS.join(", ")}`];
+		return [...rows.map(row), ...(v && !rows.length ? [row({ form: v.usage, what: v.what })] : [])];
 	}
-	return [
-		...VERBS.map((v) => `${v.usage}  —  ${v.what}`),
-		"? <command>  —  dry run: show what would be sent, send nothing",
-	];
-}
-
-/** Tab completion: the word under the cursor completed against verbs, sub-verbs, modes, messages or param names. */
-export function complete(input: string, paramNames: string[] = []): { text: string; options: string[] } {
-	const lead = input.match(/^\s*\??\s*/)?.[0] ?? "";
-	const body = input.slice(lead.length);
-	const words = body.split(/\s+/);
-	const last = words[words.length - 1] ?? "";
-	const before = words.slice(0, -1);
-	let pool: string[] = [];
-	let upper = false;   // names that are upper-case on the wire (params, messages)
-	const verb = before[0]?.toLowerCase();
-	if (before.length === 0) pool = VERBS.filter((v) => !v.scriptOnly).map((v) => v.verb);
-	else if (verb === "param" && before.length === 1) pool = ["set", "get", "refresh"];
-	else if (verb === "param" && before.length === 2 && /^(set|get)$/i.test(before[1])) { pool = paramNames; upper = true; }
-	else if (verb === "mode" && before.length === 1) pool = Object.keys(MODE_WORDS);
-	else if (verb === "stream" && before.length === 1) { pool = Object.keys(MESSAGE_IDS); upper = true; }
-	else if (verb === "mission" && before.length === 1) pool = ["pull", "set"];
-	else if ((verb === "arm" || verb === "disarm") && before.length === 1) pool = ["force"];
-	else if (verb === "pack" && before.length === 2) pool = ["on", "off", "clear"];
-	else if (verb === "mppt" && before.length === 2) pool = Object.keys(MPPT_FIELDS);
-	else if (verb === "calibrate" && before.length === 1) pool = [...Object.keys(CALIBRATIONS), "cancel"];
-	else if (verb === "actuator" && before.length === 1) pool = ["motor", "servo"];
-	const options = pool.filter((p) => (upper ? p.toUpperCase().startsWith(last.toUpperCase()) : p.startsWith(last.toLowerCase())));
-	if (options.length === 0) return { text: input, options };
-	let common = options[0];
-	for (const o of options) { while (!o.startsWith(common)) common = common.slice(0, -1); }
-	const done = options.length === 1;
-	const word = done ? options[0] : (common.length >= last.length ? common : last);
-	return { text: `${lead}${[...before, word].join(" ")}${done ? " " : ""}`, options };
+	const out: string[] = [];
+	for (const g of HELP_GROUPS) {
+		out.push(`${g.toUpperCase()} ─────`);
+		for (const r of HELP_ROWS.filter((x) => x.group === g)) out.push(row(r));
+	}
+	out.push("Tab completes · ↑↓ pick a suggestion · Esc closes it · fault, cmd, wait: help <verb>");
+	return out;
 }

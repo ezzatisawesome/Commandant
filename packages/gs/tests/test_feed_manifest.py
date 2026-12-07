@@ -124,3 +124,8 @@ def test_the_manifest_may_say_the_run_gives_px4_its_battery_and_the_frame_carrie
 def test_the_frame_lists_the_declared_mppts():
     b = stub_bridge(json_port=0, mppts=(124, 125))
     assert b._frame()[P.MPPT_NODES_FRAME_KEY] == [124, 125]
+
+
+def test_the_frame_lists_the_declared_packs():
+    assert stub_bridge(json_port=0, packs=(43, 44))._frame()[P.PACK_NODES_FRAME_KEY] == [43, 44]
+    assert stub_bridge(json_port=0)._frame()[P.PACK_NODES_FRAME_KEY] is None

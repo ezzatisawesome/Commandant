@@ -30,7 +30,7 @@ vi.mock("@/link/telemetry", () => ({
 	},
 }));
 
-import { CONFIRM_TTL_MS, inFlightNow, startConsoleSession, startScript, submit, takeCommand, vehicleContext } from "@/commands/consoleSession";
+import { CONFIRM_TTL_MS, cancelConfirm, inFlightNow, startConsoleSession, startScript, submit, takeCommand, vehicleContext } from "@/commands/consoleSession";
 import { $aircraftStore } from "@/link/aircraft.store";
 import { $commander, $gsReachable, loseCommand } from "@/link/link.store";
 import { $tokenRequired } from "@/link/token.store";
@@ -287,5 +287,82 @@ describe("armed unknown (review finding 6)", () => {
 		submit("disarm");
 		expect($promptConfirm.get()?.word).toBe("DISARM");
 		expect(fake.sent).toHaveLength(0);
+	});
+});
+
+describe("the inline confirmation: Enter, Esc, or typing on", () => {
+	beforeEach(() => {
+		frame({ armed: false, landedState: "on_ground", mpptNodes: [124, 125], packNodes: [43, 44] });
+	});
+
+	it("an everyday one goes on Enter with the prompt empty", () => {
+		submit("mppt a off");
+		expect($promptConfirm.get()).toMatchObject({ level: "enter", word: "OFF", title: "MPPT A (node 124) output off" });
+		expect(fake.sent).toHaveLength(0);
+		submit("");
+		expect(fake.sent[0]).toMatchObject({ name: "mppt", args: { node: 124, field: "output", value: 0 } });
+		expect($promptConfirm.get()).toBeNull();
+	});
+
+	it("Esc cancels it", () => {
+		submit("mppt a off");
+		cancelConfirm();
+		expect($promptConfirm.get()).toBeNull();
+		submit("");
+		expect(fake.sent).toHaveLength(0);
+	});
+
+	it("typing the next command cancels it, says so, and runs the new line as usual", () => {
+		submit("mppt a off");
+		submit("mppt b mode track");
+		expect($localLines.get().some((l) => l.text === "Cancelled the pending mppt a off: nothing sent")).toBe(true);
+		expect(fake.sent).toHaveLength(0);
+		expect($promptConfirm.get()).toMatchObject({ text: "mppt b mode track", level: "enter", word: "SET" });
+		submit("");
+		expect(fake.sent[0]).toMatchObject({ args: { node: 125, field: "algorithm", value: 3 } });
+	});
+
+	it("a dangerous one keeps its word: an empty Enter does nothing, the word sends it", () => {
+		submit("arm");
+		expect($promptConfirm.get()).toMatchObject({ level: "word", word: "ARM" });
+		submit("");
+		expect(fake.sent).toHaveLength(0);
+		expect($promptConfirm.get()?.word).toBe("ARM");
+		submit("ARM");
+		expect(fake.sent[0]).toMatchObject({ name: "arm" });
+	});
+
+	it("the echo names the device", async () => {
+		submit("pack 5 on");
+		const id = fake.sent[0].id as string;
+		const { $mine } = await import("@/commands/console.store");
+		expect($mine.get()[id]).toBe("pack 5 on · pack 5 (node 44)");
+	});
+});
+
+describe("mppt a on through the session: the limit, then the output", () => {
+	it("sends vout_set = the board's UAVCAN_MPPT_VMAX, waits for its final, then output on, and says both", async () => {
+		const { $params } = await import("@/params/params.store");
+		$params.set({ UAVCAN_MPPT_VMAX: { name: "UAVCAN_MPPT_VMAX", value: 25.2, ptype: 9, index: 0 } });
+		frame({ armed: false, landedState: "on_ground", mpptNodes: [124, 125] });
+		submit("mppt a on");
+		expect($promptConfirm.get()).toBeNull();
+		await flush();
+		expect(fake.sent).toHaveLength(1);
+		expect(fake.sent[0]).toMatchObject({ name: "mppt", args: { node: 124, field: "vout_set", value: 25.2 } });
+		const a = fake.sent[0].id as string;
+		fake.push({ type: "cmd_log", cmd: a, phase: "sent", mavCmd: 31010, params: [124, 2, 25.2, 0, 0, 0, 0], t: 1 });
+		fake.replies.get(a)!({ ok: true, text: "confirmed" });
+		fake.push({ type: "cmd_log", cmd: a, phase: "final", ok: true, result: 0, text: "confirmed", t: 2 });
+		await flush(); await flush();
+		expect(fake.sent).toHaveLength(2);
+		expect(fake.sent[1]).toMatchObject({ args: { node: 124, field: "output", value: 1 } });
+		const b = fake.sent[1].id as string;
+		fake.push({ type: "cmd_log", cmd: b, phase: "sent", mavCmd: 31010, params: [124, 1, 1, 0, 0, 0, 0], t: 3 });
+		fake.replies.get(b)!({ ok: true, text: "confirmed" });
+		fake.push({ type: "cmd_log", cmd: b, phase: "final", ok: true, result: 0, text: "confirmed", t: 4 });
+		await flush(); await flush();
+		expect(lastLocal()).toBe("MPPT A (node 124) on: limit 25.2 V ✓ → output on ✓");
+		$params.set({});
 	});
 });

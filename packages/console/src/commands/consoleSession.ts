@@ -14,8 +14,12 @@ import { $opsDraft, $opsShared, $practice } from "@/ops/ops.store";
 import type { PracticeState } from "@/ops/ops";
 import {
 	dangerOf, describeAction, helpLines, isConfirmWord, mavCmdOf, parseCommand, toWire, tracksCmdLog,
-	type Action, type ParseContext,
+	type Action, type CommandAction, type ParseContext,
 } from "@/commands/parse";
+import { helpfulError, type SuggestContext } from "@/commands/suggest";
+import { limitHeld, runBatch, type StepOutcome } from "@/commands/batch";
+import { packsOn, statusLines } from "@/commands/status";
+import { mpptVmax } from "@/commands/words";
 import { inFlight, practiceLines, readCmdLog, type CmdLog, type WhoTone } from "@/commands/lines";
 import { addLog } from "@/log/log.store";
 import { CONFIRM_TTL_MS, FINAL_TIMEOUT_MS, ScriptRunner, type RunSnapshot, type RunnerTransport } from "@/commands/runner";
@@ -39,7 +43,15 @@ export function vehicleContext(): ParseContext {
 	const params: Record<string, { value: number; ptype: number }> = {};
 	for (const [k, p] of Object.entries($params.get())) params[k] = { value: p.value, ptype: p.ptype };
 	// Unknown stays undefined (not false): dangerOf asks for DISARM unless a frame says disarmed.
-	return { armed: typeof f?.armed === "boolean" ? f.armed : undefined, landedState: f?.landedState ?? null, alt: f?.alt ?? null, params };
+	return {
+		armed: typeof f?.armed === "boolean" ? f.armed : undefined, landedState: f?.landedState ?? null, alt: f?.alt ?? null, params,
+		mppts: f?.mpptNodes ?? null, packs: f?.packNodes ?? null, packsOn: packsOn(f as Record<string, unknown> | null),
+	};
+}
+
+/** The vehicle plus what the dropdown shows beside each choice: the frame and gs's command log. */
+export function suggestContext(): SuggestContext {
+	return { ...vehicleContext(), frame: $aircraftStore.get() as Record<string, unknown> | null, logs: $cmdLogs.get() };
 }
 
 // --- this console's name ----------------------------------------------------------
@@ -100,6 +112,12 @@ export async function execute(action: Action, id: string, via: string | null): P
 		}
 		case "help":
 			return { ok: true, text: helpLines(action.topic).join("\n") };
+		case "status": {
+			const f = $aircraftStore.get();
+			return { ok: true, text: statusLines(action.what, action.nodes, {
+				frame: f as Record<string, unknown> | null, mppts: f?.mpptNodes, packs: f?.packNodes, logs: $cmdLogs.get(),
+			}).join("\n") };
+		}
 		case "param_refresh": {
 			telemetryClient.refreshParams();
 			return paramRefreshDone(PARAM_REFRESH_TIMEOUT_MS);
@@ -164,7 +182,53 @@ async function perform(action: Action, text: string, who: string, tone: WhoTone,
 	}
 }
 
+/** One command of a batch, sent as its own request and waited on to its final cmd_log (every console sees it as
+ *  an ordinary command line). */
+async function sendStep(action: CommandAction, label: string, who: string, tone: WhoTone, via: string | null): Promise<StepOutcome> {
+	const mav = mavCmdOf(action);
+	if (mav !== null) {
+		const busy = inFlightNow().get(mav);
+		if (busy) return { ok: false, text: `MAV_CMD ${mav} is still waiting for its answer (#${busy.slice(0, 4)}); not sent` };
+	}
+	const id = uuidv4();
+	if (!via) markMine(id, label);
+	const fin = finalOf(id);
+	const ack = await perform(action, label, who, tone, via, id);
+	if (!$cmdLogs.get().some((c) => c.cmd === id)) { fin.cancel(); return ack; }   // never sent, or an older gs
+	const f = await fin.done;
+	return f ? { ok: f.ok === true && f.phase === "final", text: f.text ?? f.phase, result: f.result ?? null }
+		: { ok: false, text: `no final answer in ${FINAL_TIMEOUT_MS / 1000} s` };
+}
+
+/** The final (or refused) cmd_log of request `id`, or null after FINAL_TIMEOUT_MS. */
+function finalOf(id: string): { done: Promise<CmdLog | null>; cancel: () => void } {
+	let cancel = () => {};
+	const done = new Promise<CmdLog | null>((resolve) => {
+		const find = () => $cmdLogs.get().find((c) => c.cmd === id && (c.phase === "final" || c.phase === "refused"));
+		const stop = () => { off(); clearTimeout(timer); };
+		const off = $cmdLogs.listen(() => { const f = find(); if (f) { stop(); resolve(f); } });
+		const timer = setTimeout(() => { stop(); resolve(null); }, FINAL_TIMEOUT_MS);
+		cancel = () => { stop(); resolve(null); };
+	});
+	return { done, cancel };
+}
+
 async function performInner(action: Action, text: string, who: string, tone: WhoTone, via: string | null, id: string, tracked: boolean, t0: number): Promise<Outcome> {
+	if (action.kind === "batch") {
+		addLocal({ who, tone, kind: "sent", text, meta: via ? via.replace(/^script \S+ run \d+ /, "") : `${action.items.length} step${action.items.length > 1 ? "s" : ""}`, detail: describeAction(action) });
+		const r = await runBatch(action.items, {
+			send: (a, label) => sendStep(a, label, who, tone, via),
+			vmax: () => mpptVmax($params.get()),
+			limitHeld: (node) => limitHeld($cmdLogs.get(), node, mpptVmax($params.get())),
+		});
+		addLocal({ who: "console", tone: "gs", kind: r.ok ? "ok" : "fail", text: r.text, meta: `${Date.now() - t0} ms`, detail: describeAction(action) });
+		return r;
+	}
+	if (action.kind === "status") {
+		const r = await execute(action, id, via);
+		for (const line of r.text.split("\n")) addLocal({ who: "status", tone: "gs", kind: "px4", text: line, meta: "", detail: "from what gs has; nothing sent" });
+		return r;
+	}
 	if (!tracked && action.kind !== "help" && action.kind !== "param_get") {
 		addLocal({ who, tone, kind: action.kind === "fault" ? "fault" : "sent", text, meta: via ? via.replace(/^script \S+ run \d+ /, "") : "", detail: describeAction(action) });
 	}
@@ -210,13 +274,14 @@ function sendNow(action: Action, text: string): string | null {
 	if (mav !== null) {
 		const busy = inFlightNow().get(mav);
 		if (busy) {
-			addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `${text}: MAV_CMD ${mav} is still waiting for its answer (#${busy.slice(0, 4)}); nothing sent`, meta: "not sent", detail: "One command per MAV_CMD number is in flight at a time." });
+			addLocal({ who: "console", tone: "gs", kind: "fail", text: `${text}: MAV_CMD ${mav} is still waiting for its answer (#${busy.slice(0, 4)}); nothing sent`, meta: "not sent", detail: "One command per MAV_CMD number is in flight at a time." });
 			return null;
 		}
 	}
-	if (action.kind !== "help" && action.kind !== "param_get") addSessionLine(text);
+	if (action.kind !== "help" && action.kind !== "param_get" && action.kind !== "status") addSessionLine(text);
 	const id = uuidv4();
-	if (tracksCmdLog(action)) markMine(id, text);
+	const target = action.kind === "command" ? action.target : undefined;
+	if (tracksCmdLog(action)) markMine(id, target ? `${text} · ${target}` : text);
 	void perform(action, text, myWho(), "you", null, id);
 	return id;
 }
@@ -232,7 +297,7 @@ function askConfirm(pc: Omit<PromptConfirm, "at">) {
 		confirmTimer = null;
 		if ($promptConfirm.get() !== asked) return;
 		$promptConfirm.set(null);
-		addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${asked.text} not sent`, meta: "expired",
+		addLocal({ who: "console", tone: "gs", kind: "fail", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${asked.text} not sent`, meta: "expired",
 			detail: "The vehicle may have changed since it was asked. Type the command again to be asked again." });
 	}, CONFIRM_TTL_MS);
 }
@@ -249,30 +314,33 @@ export function submit(typed: string): string | null {
 	const text = typed.trim();
 	const pc = $promptConfirm.get();
 	if (pc) {
+		const answers = text === pc.word || (pc.level === "enter" && text === "");
+		if (!answers && text === "") return null;     // a typed word is asked: an empty Enter waits for it
 		clearConfirm();
-		if (Date.now() - pc.at >= CONFIRM_TTL_MS) {
-			addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${pc.text} not sent`, meta: "expired", detail: "Type the command again to be asked again." });
-			return null;
+		if (!answers) {
+			// Anything else typed is the next command: the pending one is dropped and this one runs as usual.
+			addLocal({ who: "console", tone: "gs", kind: "fail", text: `Cancelled the pending ${pc.text}: nothing sent`, meta: "cancelled", detail: `"${text}" was typed instead of confirming it.` });
+		} else {
+			if (Date.now() - pc.at >= CONFIRM_TTL_MS) {
+				addLocal({ who: "console", tone: "gs", kind: "fail", text: `Confirmation expired after ${CONFIRM_TTL_MS / 1000} s: ${pc.text} not sent`, meta: "expired", detail: "Type the command again to be asked again." });
+				return null;
+			}
+			// Decided again against the vehicle as it is NOW: if what it needs changed, ask again rather than send.
+			const now = dangerOf(pc.action, vehicleContext());
+			if (now && (now.word !== pc.word || now.title !== pc.title || now.level !== pc.level)) {
+				addLocal({ who: "console", tone: "gs", kind: "fail", text: `The vehicle changed while asking: ${pc.text} now needs ${now.level === "word" ? `${now.word} typed` : "Enter"} (${now.title}); not sent`, meta: "ask again", detail: now.why });
+				askConfirm({ ...now, text: pc.text, action: pc.action });
+				return null;
+			}
+			return sendNow(pc.action, pc.text);
 		}
-		if (text !== pc.word) {
-			addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Typed "${text}", not ${pc.word}: ${pc.text} not sent`, meta: "cancelled", detail: "A dangerous command goes only when its word is typed exactly." });
-			return null;
-		}
-		// Decided again against the vehicle as it is NOW: if what it needs changed, ask again rather than send.
-		const now = dangerOf(pc.action, vehicleContext());
-		if (now && (now.word !== pc.word || now.title !== pc.title)) {
-			addLocal({ who: "console", tone: "gs", kind: "fail", text: `The vehicle changed while asking: ${pc.text} now needs ${now.word} (${now.title}); not sent`, meta: "ask again", detail: now.why });
-			askConfirm({ ...now, text: pc.text, action: pc.action });
-			return null;
-		}
-		return sendNow(pc.action, pc.text);
 	}
 	const run = $run.get();
 	const scriptWaits = run?.state === "confirm" && run.confirm ? run.confirm : null;
 	if (scriptWaits && run) {
-		if (text === scriptWaits.word) {
+		if (text === scriptWaits.word || (scriptWaits.level === "enter" && text === "")) {
 			// The runner re-checks the question's age and the vehicle; a lapse or a changed question it says itself.
-			runner().confirmWord(text);
+			runner().confirmWord(scriptWaits.word);
 			return null;
 		}
 		if (!text) return null;
@@ -291,17 +359,16 @@ export function submit(typed: string): string | null {
 		runner().abort(`"${p.text}" typed at the prompt instead of ${scriptWaits.word}`);
 	}
 	if (!p.ok) {
-		// A typo or a parse refusal is the operator's to fix: amber in the command list, never an alert (log/level.ts).
-		addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: p.error, meta: "not sent", detail: `"${text}" was parsed in the console; nothing went to the aircraft.` });
+		addLocal({ who: "console", tone: "gs", kind: "fail", text: helpfulError(text, p.error, suggestContext()), meta: "not sent", detail: `"${text}" was parsed in the console; nothing went to the aircraft.` });
 		return null;
 	}
 	if (p.dry) {
 		const wire = toWire(p.action, "<id>", null);
 		addLocal({ who: myWho(), tone: "you", kind: "sent", text: `? ${p.text}  →  would send ${describeAction(p.action)}`, meta: "dry run · nothing sent",
-			detail: `${wire ? JSON.stringify(wire, null, 1) : "nothing goes to gs: the console does this itself"}${p.confirm ? `\nneeds ${p.confirm.word} typed: ${p.confirm.why}` : ""}` });
+			detail: `${wire ? JSON.stringify(wire, null, 1) : "nothing goes to gs: the console does this itself"}${p.confirm ? `\nneeds ${p.confirm.level === "word" ? `${p.confirm.word} typed` : "Enter to confirm"}: ${p.confirm.why}` : ""}` });
 		return null;
 	}
-	const local = p.action.kind === "help" || p.action.kind === "param_get";
+	const local = p.action.kind === "help" || p.action.kind === "param_get" || p.action.kind === "status";
 	if (!local && IS_VIEW) {
 		addLocal({ who: "console", tone: "gs", kind: "fail", text: `read-only view: "${p.text}" not sent; commanding happens on the hub`, meta: "not sent", detail: "This build only watches." });
 		return null;
@@ -322,7 +389,7 @@ export function cancelConfirm() {
 	const pc = $promptConfirm.get();
 	if (pc) {
 		clearConfirm();
-		addLocal({ who: "console", tone: "gs", kind: "fail", level: "warning", text: `Cancelled  ${pc.text}`, meta: "not sent", detail: "Esc at the confirmation: nothing was sent." });
+		addLocal({ who: "console", tone: "gs", kind: "fail", text: `Cancelled  ${pc.text}`, meta: "not sent", detail: "Esc at the confirmation: nothing was sent." });
 		return;
 	}
 	const run = $run.get();
